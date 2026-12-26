@@ -1118,8 +1118,55 @@ def test_a_swapped_in_live_record_is_not_unlinked(
         ):
             worker_identity.write_identity_record(bad_rec_sock, root, strict_parent=True)
 
-    # (c) write_identity_record anchors temp creation and os.replace() under the canonical parent
-    #     returned by ensure_private_dir while preserving identity_record_path(socket_path) spelling.
+    # C26-WI-05: ensure_private_dir(Path(".")) in a 0o700 CWD returns CWD's canonical realpath.
+    cwd_0700 = tmp_path / "c26-wi-05-cwd"
+    cwd_0700.mkdir(mode=0o700)
+    os.chmod(cwd_0700, 0o700)
+    with monkeypatch.context() as mp_dot_cwd:
+        mp_dot_cwd.chdir(cwd_0700)
+        assert worker_identity.ensure_private_dir(Path(".")) == cwd_0700.resolve(strict=True)
+
+    # C26-WI-06a / C26-WI-06b / C26-WI-06c: write_identity_record rejects non-pathlike, bytes/empty,
+    # and NUL/lone-surrogate socket_path upfront BEFORE ensure_private_dir/pruning/open and writes nothing.
+    with pytest.raises(worker_identity.PrivateDirError, match="not representable"):
+        worker_identity.write_identity_record(123, root, strict_parent=True)  # type: ignore[arg-type]
+    for bad_empty_or_bytes in (b"/tmp/worker.sock", ""):
+        with pytest.raises(worker_identity.PrivateDirError, match="non-empty text"):
+            worker_identity.write_identity_record(
+                bad_empty_or_bytes, root, strict_parent=True  # type: ignore[arg-type]
+            )
+    c26_guard_dir = tmp_path / "c26-wi-06c-dir"
+    c26_guard_dir.mkdir(mode=0o700)
+    os.chmod(c26_guard_dir, 0o700)
+    c26_side_effects: list[str] = []
+    with monkeypatch.context() as mp_wi_06c:
+        mp_wi_06c.setattr(
+            worker_identity,
+            "ensure_private_dir",
+            lambda *_a, **_kw: c26_side_effects.append("ensure_private_dir"),
+        )
+        mp_wi_06c.setattr(
+            worker_identity,
+            "_prune_dead_identity_records",
+            lambda *_a, **_kw: c26_side_effects.append("prune"),
+        )
+        for bad_upfront_sock in (
+            c26_guard_dir / "bad\ud800.sock",
+            c26_guard_dir / "bad\x00.sock",
+        ):
+            with pytest.raises(
+                worker_identity.PrivateDirError,
+                match="NUL or lone UTF-16 surrogate",
+            ):
+                worker_identity.write_identity_record(
+                    bad_upfront_sock, root, strict_parent=True
+                )
+    assert c26_side_effects == [], c26_side_effects
+    assert list(c26_guard_dir.iterdir()) == []
+
+    # (c) write_identity_record anchors temp creation, dead-record pruning (C26-WI-07c), and
+    #     os.replace() under the canonical parent returned by ensure_private_dir while preserving
+    #     identity_record_path(socket_path) spelling.
     r109_phys_parent = tmp_path / "r109-phys-parent"
     r109_phys_parent.mkdir(mode=0o700)
     os.chmod(r109_phys_parent, 0o700)
@@ -1128,8 +1175,10 @@ def test_a_swapped_in_live_record_is_not_unlinked(
     r109_alias_sock = r109_alias_root / "canon-anchor.sock"
     r109_opened_paths: list[Path] = []
     r109_replaced_pairs: list[tuple[Path, Path]] = []
+    r109_pruned_paths: list[Path] = []
     r109_real_open = worker_identity.os.open
     r109_real_replace = worker_identity.os.replace
+    r109_real_prune = worker_identity._prune_dead_identity_records
 
     def _spy_r109_open(path_arg: object, *args: object, **kwargs: object) -> int:
         p = Path(os.fspath(path_arg))
@@ -1141,6 +1190,10 @@ def test_a_swapped_in_live_record_is_not_unlinked(
         r109_replaced_pairs.append((Path(os.fspath(src_arg)), Path(os.fspath(dst_arg))))
         r109_real_replace(src_arg, dst_arg)
 
+    def _spy_r109_prune(sock_arg: Path) -> None:
+        r109_pruned_paths.append(sock_arg)
+        r109_real_prune(sock_arg)
+
     with monkeypatch.context() as mp_canon_write:
         mp_canon_write.setattr(
             worker_identity,
@@ -1149,10 +1202,14 @@ def test_a_swapped_in_live_record_is_not_unlinked(
         )
         mp_canon_write.setattr(worker_identity.os, "open", _spy_r109_open)
         mp_canon_write.setattr(worker_identity.os, "replace", _spy_r109_replace)
+        mp_canon_write.setattr(
+            worker_identity, "_prune_dead_identity_records", _spy_r109_prune
+        )
         written_rec = worker_identity.write_identity_record(
             r109_alias_sock, root, strict_parent=True
         )
     assert written_rec == worker_identity.identity_record_path(r109_alias_sock)
+    assert r109_pruned_paths == [r109_phys_parent.resolve() / "canon-anchor.sock"]
     assert len(r109_opened_paths) == 1
     assert r109_opened_paths[0].parent == r109_phys_parent.resolve()
     assert len(r109_replaced_pairs) == 1
@@ -1389,9 +1446,19 @@ def test_r17_n1_stale_findings_for_socket_detects_non_sock_under_worker_dir_and_
     loop_b.symlink_to(loop_a)
     cyclic_plugin = loop_a / "plugin"
     missing_dotdot_cyclic = loop_root / "missing" / ".." / "a"
+    (loop_root / "okdir").mkdir()
+    sym_bypass_cyclic = loop_root / "sym_bypass"
+    sym_bypass_cyclic.symlink_to("missing/../a/../okdir")
     with pytest.raises((OSError, RuntimeError)):
         cyclic_plugin.resolve(strict=True)
-    for bad_plugin_root in (cyclic_plugin, loop_a, missing_dotdot_cyclic, missing_dotdot_cyclic / "plugin"):
+    for bad_plugin_root in (
+        cyclic_plugin,
+        loop_a,
+        missing_dotdot_cyclic,
+        missing_dotdot_cyclic / "plugin",
+        missing_dotdot_cyclic / "..",
+        sym_bypass_cyclic,
+    ):
         for fn in (
             worker_identity.tree_stamp,
             worker_identity.digest_of,

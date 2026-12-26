@@ -415,6 +415,8 @@ def _is_tightenable_warm_parent(
     same_parent: bool,
     created_parent: bool,
     parent_mode: int | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
 ) -> bool:
     """True when an owned permissive warm-socket parent dir may be tightened to ``0700``.
 
@@ -426,7 +428,7 @@ def _is_tightenable_warm_parent(
     """
     if not created_parent and parent_mode is not None and (parent_mode & 0o022) != 0:
         return False
-    return not _is_cwd_or_home(parent_dir) and (
+    return not _is_cwd_or_home(parent_dir, env=env, home=home) and (
         created_parent
         or same_parent
         or (parent_dir.name == "pact-harness" and parent_dir != Path("."))
@@ -451,6 +453,8 @@ def _validate_warm_socket(
     *,
     state_root: Path | None = None,
     allow_missing_permissive_owned_parent: bool = False,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
 ) -> bool:
     """Verify a warm socket and its parent directory are safe, same-UID, non-sticky, and ``0700``/``0600``-only.
 
@@ -479,6 +483,8 @@ def _validate_warm_socket(
             if allow_missing_permissive_owned_parent
             else frozenset()
         ),
+        env=env,
+        home=home,
     ) as parent_fd:
         if parent_fd is None:
             return False
@@ -503,6 +509,8 @@ def _validate_warm_socket(
                     same_parent=same_parent,
                     created_parent=False,
                     parent_mode=parent_mode,
+                    env=env,
+                    home=home,
                 )
                 and _is_missing_or_legacy_private_socket(parent_fd, socket_path.name)
             ):

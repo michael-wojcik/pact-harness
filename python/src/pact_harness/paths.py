@@ -16,8 +16,10 @@ interpreter DeepSeek Harness ships, which is the one we measured at 3.12.14.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -74,15 +76,80 @@ def _scrub_surrogates(text: str) -> str:
     return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in text)
 
 
-def _resolve_reject_eloop(candidate: Path) -> Path:
+def _realpath_allow_missing_fallback(candidate: Path) -> Path:
+    """Pure-stdlib ``ALLOW_MISSING`` fallback when ``os.path.ALLOW_MISSING`` is absent."""
+    raw = os.fspath(candidate)
+    if os.path.isabs(raw):
+        base = os.sep
+        rest = raw.lstrip(os.sep)
+    else:
+        base = os.path.realpath(os.getcwd(), strict=True)
+        rest = raw
+    seen: dict[str, str | None] = {}
+
+    def _walk(path: str, remaining: str) -> str:
+        while remaining:
+            name, _, remaining = remaining.partition(os.sep)
+            if not name or name == ".":
+                continue
+            if name == "..":
+                try:
+                    parent_st = os.lstat(path)
+                except FileNotFoundError:
+                    pass
+                else:
+                    if not stat.S_ISDIR(parent_st.st_mode):
+                        raise NotADirectoryError(
+                            errno.ENOTDIR, os.strerror(errno.ENOTDIR), path
+                        )
+                path = os.path.dirname(path)
+                continue
+            newpath = os.path.join(path, name)
+            try:
+                st = os.lstat(newpath)
+            except FileNotFoundError:
+                path = newpath
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                if newpath in seen:
+                    cached = seen[newpath]
+                    if cached is None:
+                        raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), newpath)
+                    path = cached
+                    continue
+                seen[newpath] = None
+                target = os.readlink(newpath)
+                if os.path.isabs(target):
+                    resolved_target = _walk(os.sep, target.lstrip(os.sep))
+                else:
+                    resolved_target = _walk(path, target)
+                seen[newpath] = resolved_target
+                path = resolved_target
+            else:
+                path = newpath
+        return path
+
+    return Path(_walk(base, rest))
+
+
+_NATIVE_ALLOW_MISSING = (
+    getattr(os.path, "ALLOW_MISSING", None)
+    if sys.version_info >= (3, 14)
+    else None
+)
+
+
+def resolve_reject_eloop(candidate: Path) -> Path:
     """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14."""
     try:
         return candidate.resolve(strict=True)
     except FileNotFoundError:
-        resolved = candidate.resolve(strict=False)
-        if hasattr(os.path, "ALLOW_MISSING"):
-            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
-        return resolved
+        if _NATIVE_ALLOW_MISSING is not None:
+            return Path(os.path.realpath(candidate, strict=_NATIVE_ALLOW_MISSING))
+        return _realpath_allow_missing_fallback(candidate)
+
+
+_resolve_reject_eloop = resolve_reject_eloop
 
 
 def resolve_safe_home(
@@ -206,21 +273,27 @@ def expand_tilde_path_strict(
     return Path(raw_text)
 
 
-def is_cwd_or_home(directory: Path) -> bool:
+def is_cwd_or_home(
+    directory: Path,
+    *,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> bool:
     """True when ``directory`` resolves to the filesystem root, process CWD, or user home directory."""
     try:
-        resolved = _resolve_reject_eloop(directory)
+        resolved = resolve_reject_eloop(directory)
     except (OSError, ValueError, RuntimeError):
         return True
     if resolved == Path(resolved.anchor):
         return True
     try:
-        if resolved == _resolve_reject_eloop(Path.cwd()):
+        if resolved == resolve_reject_eloop(Path.cwd()):
             return True
     except (OSError, ValueError, RuntimeError):
         pass
     try:
-        if resolved == _resolve_reject_eloop(resolve_safe_home()):
+        resolved_home = resolve_reject_eloop(resolve_safe_home(env=env, home=home))
+        if resolved == resolved_home:
             return True
     except (OSError, ValueError, RuntimeError):
         pass
@@ -489,13 +562,13 @@ def is_temp_root(state_root: Path) -> bool:
     two would break the G-06 lane.
     """
     try:
-        target = _resolve_reject_eloop(Path(state_root))
+        target = resolve_reject_eloop(Path(state_root))
     except (OSError, RuntimeError, ValueError):
         return False
     bases = [tempfile.gettempdir(), *TEMP_ROOT_CANDIDATES]
     for base in bases:
         try:
-            resolved = _resolve_reject_eloop(Path(base))
+            resolved = resolve_reject_eloop(Path(base))
         except (OSError, RuntimeError, ValueError):
             continue
         if target == resolved or resolved in target.parents:

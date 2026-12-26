@@ -48,6 +48,7 @@ from .paths import (
     resolve_memory_dir,
     resolve_plugin_root,
     resolve_python,
+    resolve_reject_eloop as _resolve_reject_eloop,
     resolve_safe_home,
     resolve_state_root,
 )
@@ -172,17 +173,6 @@ def _safe_print(line: str, *, file: Any = None) -> None:
 def _has_lone_surrogate(value: str) -> bool:
     """Return True when ``value`` contains a lone UTF-16 surrogate (U+D800..U+DFFF)."""
     return any(0xD800 <= ord(ch) <= 0xDFFF for ch in value)
-
-
-def _resolve_reject_eloop(candidate: Path) -> Path:
-    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14 (R108-COD-B2/R109-COD-B1)."""
-    try:
-        return candidate.resolve(strict=True)
-    except FileNotFoundError:
-        resolved = candidate.resolve(strict=False)
-        if hasattr(os.path, "ALLOW_MISSING"):
-            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
-        return resolved
 
 
 def capabilities_for(adapter: str) -> CapabilitySet:

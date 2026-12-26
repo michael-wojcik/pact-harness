@@ -20246,7 +20246,9 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
 
         euid_tmp_dir = (
             "/tmp"
-            if len(tempfile.gettempdir()) > 40 and os.access("/tmp", os.W_OK)
+            if len(tempfile.gettempdir()) > 40
+            and Path("/tmp").is_dir()
+            and os.access("/tmp", os.W_OK)
             else None
         )
         with tempfile.TemporaryDirectory(
@@ -20408,6 +20410,111 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
                             )
             finally:
                 os.close(leg_fd)
+
+            # COLD-R110-N4: _validate_warm_socket and _open_safe_dir_fd thread explicit
+            # env= and home= kwargs to is_cwd_or_home so permissive HOME directories named
+            # pact-harness fail closed even when ambient os.environ["HOME"] differs.
+            from pact_harness.adapters._antigravity_state import _open_safe_dir_fd
+
+            alt_home_st = Path(euid_tmp) / "alt-home-st"
+            alt_home_st.mkdir(mode=0o700)
+            os.chmod(alt_home_st, 0o700)
+            alt_home_ph = alt_home_st / "pact-harness"
+            alt_home_ph.mkdir(mode=0o755)
+            os.chmod(alt_home_ph, 0o755)
+            alt_home_sock = alt_home_ph / "worker.sock"
+            assert (
+                _validate_warm_socket(
+                    alt_home_sock,
+                    state_root=alt_home_st,
+                    allow_missing_permissive_owned_parent=True,
+                )
+                is False
+            )
+            with pytest.raises(UnsafeStatePathError, match="CWD or HOME"):
+                _validate_warm_socket(
+                    alt_home_sock,
+                    state_root=alt_home_st,
+                    allow_missing_permissive_owned_parent=True,
+                    env={"HOME": str(alt_home_ph)},
+                )
+            with pytest.raises(UnsafeStatePathError, match="CWD or HOME"):
+                _validate_warm_socket(
+                    alt_home_sock,
+                    state_root=alt_home_st,
+                    allow_missing_permissive_owned_parent=True,
+                    home=alt_home_ph,
+                )
+            # Also cover anchored not-rel_parts (state_root=None) and _is_tightenable_warm_parent directly.
+            from pact_harness.adapters._antigravity_warm import _is_tightenable_warm_parent
+
+            assert (
+                _validate_warm_socket(
+                    alt_home_sock,
+                    state_root=None,
+                    allow_missing_permissive_owned_parent=True,
+                )
+                is False
+            )
+            with pytest.raises(UnsafeStatePathError, match="CWD or HOME"):
+                _validate_warm_socket(
+                    alt_home_sock,
+                    state_root=None,
+                    allow_missing_permissive_owned_parent=True,
+                    env={"HOME": str(alt_home_ph)},
+                )
+            with pytest.raises(UnsafeStatePathError, match="CWD or HOME"):
+                _validate_warm_socket(
+                    alt_home_sock,
+                    state_root=None,
+                    allow_missing_permissive_owned_parent=True,
+                    home=alt_home_ph,
+                )
+            assert (
+                _is_tightenable_warm_parent(
+                    alt_home_ph,
+                    same_parent=True,
+                    created_parent=False,
+                    parent_mode=0o755,
+                )
+                is True
+            )
+            assert (
+                _is_tightenable_warm_parent(
+                    alt_home_ph,
+                    same_parent=True,
+                    created_parent=False,
+                    parent_mode=0o755,
+                    env={"HOME": str(alt_home_ph)},
+                )
+                is False
+            )
+            assert (
+                _is_tightenable_warm_parent(
+                    alt_home_ph,
+                    same_parent=True,
+                    created_parent=False,
+                    parent_mode=0o755,
+                    home=alt_home_ph,
+                )
+                is False
+            )
+            with pytest.raises(UnsafeStatePathError, match="CWD or HOME"):
+                _open_safe_dir_fd(
+                    alt_home_ph,
+                    anchor=alt_home_st,
+                    create=False,
+                    allow_legacy_read_exec_roots=frozenset({"pact-harness"}),
+                    env={"HOME": str(alt_home_ph)},
+                )
+            with pytest.raises(UnsafeStatePathError, match="CWD or HOME"):
+                _open_safe_dir_fd(
+                    alt_home_ph,
+                    anchor=alt_home_st,
+                    create=False,
+                    allow_legacy_read_exec_roots=frozenset({"pact-harness"}),
+                    home=alt_home_ph,
+                )
     finally:
         os.chmod(ph_leg_files, 0o700)
 
@@ -20503,6 +20610,102 @@ def test_r66_r67_r68_symlink_loop_resolve_nul_identity_and_trailing_space_warm(
     r66_loop_b.symlink_to(r66_loop_a)
     with pytest.raises((OSError, RuntimeError)):
         (r66_loop_a / "proj").resolve(strict=True)
+
+    # R110-SEC-L1 / R110-COD-S2 / R110-COD-B1: _normalize_python_setting and _optional_path
+    # probe via os.lstat (failing closed on ELOOP and 0o000 EACCES parents, including under
+    # mode="off"), and _validate_cli_config_value rejects sym -> missing/../loop/../okdir.
+    from pact_harness.adapters._antigravity_config import (
+        _normalize_python_setting,
+        _optional_path,
+    )
+
+    r110_okdir = r66_loop_root / "okdir"
+    r110_okdir.mkdir(mode=0o700)
+    r110_sym_bypass = r66_loop_root / "sym_bypass"
+    r110_sym_bypass.symlink_to("missing/../a/../okdir")
+    r110_py_selfloop = r66_loop_root / "python3"
+    r110_py_selfloop.symlink_to("python3")
+    r110_noexec_dir = r66_loop_root / "noexec-000"
+    r110_noexec_dir.mkdir(mode=0o700)
+    (r110_noexec_dir / "sub").mkdir(mode=0o700)
+    os.chmod(r110_noexec_dir, 0o000)
+    try:
+        with pytest.raises(ValueError, match="could not be inspected"):
+            _normalize_python_setting(str(r66_loop_a / "python3"))
+        with pytest.raises(ValueError, match="could not be resolved"):
+            _normalize_python_setting(str(r110_py_selfloop))
+        if os.geteuid() != 0:
+            with pytest.raises(ValueError, match="could not be inspected"):
+                _normalize_python_setting(str(r110_noexec_dir / "python3"))
+        with pytest.raises(ValueError, match="invalid state_root path"):
+            _optional_path(
+                str(r66_loop_a / "sub"),
+                "state_root",
+                reject_dot_segments=True,
+                reject_symlink=True,
+                require_absolute=True,
+            )
+        if os.geteuid() != 0:
+            with pytest.raises(ValueError, match="invalid state_root path"):
+                _optional_path(
+                    str(r110_noexec_dir / "sub"),
+                    "state_root",
+                    reject_dot_segments=True,
+                    reject_symlink=True,
+                    require_absolute=True,
+                )
+            with pytest.raises(ValueError, match="invalid warm_socket path"):
+                _optional_path(
+                    str(r110_noexec_dir / "sub" / "worker.sock"),
+                    "warm_socket",
+                    reject_dot_segments=True,
+                    reject_symlink=True,
+                    reject_parent_symlink=True,
+                    require_absolute=True,
+                )
+            with pytest.raises(ValueError, match="invalid warm_socket parent path"):
+                _optional_path(
+                    str(r110_noexec_dir / "sub" / "worker.sock"),
+                    "warm_socket",
+                    reject_dot_segments=True,
+                    reject_symlink=False,
+                    reject_parent_symlink=True,
+                    require_absolute=True,
+                )
+        with pytest.raises(ValueError, match="invalid warm_socket parent path"):
+            _optional_path(
+                str(r66_loop_a / "sub" / "worker.sock"),
+                "warm_socket",
+                reject_dot_segments=True,
+                reject_symlink=False,
+                reject_parent_symlink=True,
+                require_absolute=True,
+            )
+        off_bad_cfg_path = r66_loop_root / "off-bad-cfg.json"
+        for bad_off_payload in (
+            {"mode": "off", "python": str(r66_loop_a / "python3")},
+            {"mode": "off", "stateRoot": str(r66_loop_a / "sub")},
+            *(
+                [
+                    {"mode": "off", "python": str(r110_noexec_dir / "python3")},
+                    {"mode": "off", "stateRoot": str(r110_noexec_dir / "sub")},
+                ]
+                if os.geteuid() != 0
+                else []
+            ),
+        ):
+            off_bad_cfg_path.write_text(
+                json.dumps(bad_off_payload) + "\n", encoding="utf-8"
+            )
+            os.chmod(off_bad_cfg_path, 0o600)
+            with pytest.raises(ValueError):
+                bridge_mod.load_bridge_config(off_bad_cfg_path)
+        bypass_cfg_err = bridge_mod._validate_cli_config_value(
+            str(r110_sym_bypass / "sub" / "pact-config.json")
+        )
+        assert bypass_cfg_err is not None and "invalid --config path:" in bypass_cfg_err
+    finally:
+        os.chmod(r110_noexec_dir, 0o700)
 
     # (1) _is_same_session_antigravity_board_team returns None cleanly on symlink-loop cwd
     #     AND on symlink-loop canonical_path in legacy-project.json.

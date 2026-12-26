@@ -19,6 +19,7 @@ from .paths import (
     resolve_backlog_dir,
     resolve_compat_root,
     resolve_memory_dir,
+    resolve_reject_eloop as _resolve_reject_eloop,
     resolve_safe_home,
 )
 
@@ -227,7 +228,7 @@ CONTRACT: tuple[ContractRow, ...] = (
     ),
     ContractRow(
         path="antigravity bridge state",
-        resolved_under="`PACT_HOME/pact-harness/` (`antigravity-activation.json`, `antigravity-pending-<session>.jsonl`, `antigravity-shadow.jsonl`, `antigravity-shadow.jsonl.1`, `antigravity-roles.json`, `ag-<hash>.sock` / `antigravity.sock`, `*.identity.json`, `.antigravity-pending.lock`, `.antigravity-roles.json.lock`, `.antigravity-shadow.jsonl.lock`, `.antigravity-worker.start.lock`, `.legacy-projection.lock`, transient `.*.tmp` / `*.tmp` / `.antigravity-pending-<session>.jsonl.drain.*`)",
+        resolved_under="`PACT_HOME/pact-harness/` (`antigravity-activation.json`, `antigravity-pending-<session>.jsonl`, `antigravity-shadow.jsonl`, `antigravity-shadow.jsonl.1`, `antigravity-roles.json`, `ag-<hash>.sock` / `antigravity.sock`, `*.identity.json`, `.antigravity-pending.lock`, `.antigravity-roles.json.lock`, `.antigravity-shadow.jsonl.lock`, `.antigravity-worker.start.lock`, `.legacy-projection.lock`, transient `.*.tmp` / `*.tmp`)",
         owner=PACT_HOME,
         mechanism="written by the Antigravity bridge (0600, symlinks refused); pending queue drained atomically on PreInvocation and PostInvocation; warm-worker socket/identity/start-lock and shared legacy-projection lock live here",
         evidence="`adapters/antigravity_bridge.py`; `mcp/board_legacy.py`; `cli.py` doctor reads `antigravity-activation.json` and worker identity",
@@ -329,17 +330,6 @@ class Resolved:
         if self.target is not None:
             payload["target"] = self.target
         return payload
-
-
-def _resolve_reject_eloop(candidate: Path) -> Path:
-    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14."""
-    try:
-        return candidate.resolve(strict=True)
-    except FileNotFoundError:
-        resolved = candidate.resolve(strict=False)
-        if hasattr(os.path, "ALLOW_MISSING"):
-            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
-        return resolved
 
 
 def _kind(path: Path) -> tuple[bool, str, str | None]:

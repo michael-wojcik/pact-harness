@@ -33,6 +33,7 @@ from .paths import (
     find_harness_root,
     plugin_dir,
     resolve_plugin_root,
+    resolve_reject_eloop as _resolve_reject_eloop,
     resolve_safe_home,
     resolve_state_root,
 )
@@ -73,17 +74,6 @@ def _safe_print(line: str, *, file: Any = None) -> None:
             print(safe_line)
         else:
             print(safe_line, file=file)
-
-
-def _resolve_reject_eloop(candidate: Path) -> Path:
-    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14 (R108-COD-B2/R109-COD-B1)."""
-    try:
-        return candidate.resolve(strict=True)
-    except FileNotFoundError:
-        resolved = candidate.resolve(strict=False)
-        if hasattr(os.path, "ALLOW_MISSING"):
-            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
-        return resolved
 
 
 def _validate_explicit_cli_path(value: str) -> tuple[Path | None, str | None]:
@@ -1149,7 +1139,7 @@ def _validate_antigravity_mcp_env_state_path(
             env=env,
         )
     except (_AgEnvInstallErr, ValueError, OSError) as exc:
-        return None, _sanitize_diagnostic_text(str(exc))
+        return None, _sanitize_diagnostic_text(str(exc), bound=1024)
     if any(ch != " " and ch.isspace() for ch in str(expanded_raw)):
         return (
             None,
@@ -1164,7 +1154,7 @@ def _validate_antigravity_mcp_env_state_path(
         return (
             None,
             f"mcp_config.json pact server {env_key} cannot be inspected: "
-            f"{_sanitize_diagnostic_text(str(exc))}",
+            f"{_sanitize_diagnostic_text(str(exc), bound=1024)}",
         )
     if stat.S_ISLNK(st.st_mode):
         return (
@@ -2249,7 +2239,7 @@ def _doctor_antigravity_plugin_with_paths(
     except AntigravityInstallError as exc:
         payload["plugin_dir"] = _sanitize_path_display(raw_env_agy, bound=512)
         errors.append(
-            f"antigravity_home_invalid: {_sanitize_diagnostic_text(str(exc))}"
+            f"antigravity_home_invalid: {_sanitize_diagnostic_text(str(exc), bound=1024)}"
         )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
 
@@ -2272,7 +2262,7 @@ def _doctor_antigravity_plugin_with_paths(
     except (OSError, ValueError) as exc:
         errors.append(
             f"antigravity_home_invalid: {_sanitize_path_display(str(plugin_dir), bound=240)}: "
-            f"{_sanitize_diagnostic_text(str(exc))}"
+            f"{_sanitize_diagnostic_text(str(exc), bound=1024)}"
         )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
     if agy_home_is_sym:
@@ -2317,7 +2307,7 @@ def _doctor_antigravity_plugin_with_paths(
         else:
             errors.append(
                 f"antigravity_home_unreadable: {_sanitize_path_display(str(agy_home), bound=240)}: "
-                f"{_sanitize_diagnostic_text(str(exc))}"
+                f"{_sanitize_diagnostic_text(str(exc), bound=1024)}"
             )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
 
@@ -2338,7 +2328,7 @@ def _doctor_antigravity_plugin_with_paths(
             else:
                 errors.append(
                     f"antigravity_plugin_unreadable: {_sanitize_path_display(str(plugins_dir), bound=240)}: "
-                    f"{_sanitize_diagnostic_text(str(exc))}"
+                    f"{_sanitize_diagnostic_text(str(exc), bound=1024)}"
                 )
             return payload, _AntigravityPluginPaths(effective_state_root=state_root)
     finally:
@@ -2364,7 +2354,7 @@ def _doctor_antigravity_plugin_with_paths(
             else:
                 errors.append(
                     f"antigravity_plugin_unreadable: {_sanitize_path_display(str(plugin_dir), bound=240)}: "
-                    f"{_sanitize_diagnostic_text(str(exc))}"
+                    f"{_sanitize_diagnostic_text(str(exc), bound=1024)}"
                 )
             return payload, _AntigravityPluginPaths(effective_state_root=state_root)
     finally:
@@ -2380,7 +2370,7 @@ def _doctor_antigravity_plugin_with_paths(
         except OSError as exc:
             errors.append(
                 f"antigravity_plugin_unreadable: {_sanitize_path_display(str(plugin_dir), bound=240)}: "
-                f"{_sanitize_diagnostic_text(str(exc))}"
+                f"{_sanitize_diagnostic_text(str(exc), bound=1024)}"
             )
             return payload, _AntigravityPluginPaths(effective_state_root=effective_state_root)
         if not stat.S_ISDIR(dir_st.st_mode):
@@ -2468,7 +2458,7 @@ def _doctor_antigravity_plugin_with_paths(
             except (ValueError, OSError, PactHarnessError) as exc:
                 parse_cfg_err = str(exc)
                 errors.append(
-                    f"antigravity_config_invalid: {_sanitize_diagnostic_text(parse_cfg_err)}"
+                    f"antigravity_config_invalid: {_sanitize_diagnostic_text(parse_cfg_err, bound=1024)}"
                 )
                 config_valid = False
 
@@ -2530,7 +2520,7 @@ def _doctor_antigravity_plugin_with_paths(
                     except (AntigravityInstallError, ValueError, OSError) as exc:
                         if not any("state_root" in err or "stateRoot" in err for err in errors):
                             errors.append(
-                                f"antigravity_config_invalid: {_sanitize_diagnostic_text(str(exc))}"
+                                f"antigravity_config_invalid: {_sanitize_diagnostic_text(str(exc), bound=1024)}"
                             )
                         config_valid = False
                         config_state_root_invalid = True
@@ -2549,6 +2539,15 @@ def _doctor_antigravity_plugin_with_paths(
                     payload["effective_state_root"] = _sanitize_path_display(
                         str(effective_state_root), bound=512
                     )
+
+            # COLD-R110-N3: anchor warmSocket validation at pact-config.json's pinned
+            # stateRoot whenever present (matching runtime _resolve_state_root(config)),
+            # even when `--state-root <other>` overrode effective_state_root on the CLI.
+            warm_socket_state_root = (
+                raw_config_state_root
+                if raw_config_state_root is not None
+                else effective_state_root
+            )
 
             if bridge_cfg is not None:
                 effective_warm_worker = bool(bridge_cfg.warm_worker)
@@ -2600,10 +2599,11 @@ def _doctor_antigravity_plugin_with_paths(
                             )
                             _validate_warm_socket(
                                 candidate_ws,
-                                state_root=effective_state_root,
+                                state_root=warm_socket_state_root,
                                 allow_missing_permissive_owned_parent=bool(
                                     effective_warm_worker
                                 ),
+                                env=environ,
                             )
                             normalized_cfg_warm_socket = candidate_ws
                     except (
@@ -2613,7 +2613,7 @@ def _doctor_antigravity_plugin_with_paths(
                         OSError,
                     ) as exc:
                         if not any("warm_socket" in err or "warmSocket" in err for err in errors):
-                            detail = _sanitize_diagnostic_text(str(exc))
+                            detail = _sanitize_diagnostic_text(str(exc), bound=1024)
                             if "warmSocket" in detail or "warm_socket" in detail:
                                 errors.append(f"antigravity_config_invalid: {detail}")
                             else:
@@ -2652,7 +2652,7 @@ def _doctor_antigravity_plugin_with_paths(
                     except (AntigravityInstallError, ValueError, OSError) as exc:
                         if not any("plugin_root" in err or "pluginRoot" in err for err in errors):
                             errors.append(
-                                f"antigravity_config_invalid: {_sanitize_diagnostic_text(str(exc))}"
+                                f"antigravity_config_invalid: {_sanitize_diagnostic_text(str(exc), bound=1024)}"
                             )
                         config_valid = False
                     else:
@@ -2664,7 +2664,7 @@ def _doctor_antigravity_plugin_with_paths(
                             except (OSError, ValueError) as exc:
                                 errors.append(
                                     "antigravity_plugin_root_missing: pact-config.json pluginRoot "
-                                    f"cannot be inspected: {_sanitize_diagnostic_text(str(exc))}"
+                                    f"cannot be inspected: {_sanitize_diagnostic_text(str(exc), bound=1024)}"
                                 )
                             else:
                                 if not has_cfg_hooks:
@@ -2990,7 +2990,7 @@ def _doctor_antigravity_plugin_with_paths(
                                         except (_AgInstallErr, ValueError, OSError) as exc:
                                             errors.append(
                                                 "antigravity_mcp_plugin_root_missing: "
-                                                f"{_sanitize_diagnostic_text(str(exc))}"
+                                                f"{_sanitize_diagnostic_text(str(exc), bound=1024)}"
                                             )
                                             mcp_shape_ok = False
                                         else:
@@ -3023,7 +3023,7 @@ def _doctor_antigravity_plugin_with_paths(
                                         except (_AgInstallErr, ValueError, OSError) as exc:
                                             errors.append(
                                                 "antigravity_mcp_args_invalid: "
-                                                f"{_sanitize_diagnostic_text(str(exc))}"
+                                                f"{_sanitize_diagnostic_text(str(exc), bound=1024)}"
                                             )
                                             mcp_shape_ok = False
 

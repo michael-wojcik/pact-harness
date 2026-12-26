@@ -148,6 +148,8 @@ def _validate_existing_anchored_dir(
     allow_legacy_read_exec_roots: frozenset[str],
     dedicated_root: str | None,
     strict_leaf_name_for_legacy_read: bool,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
 ) -> None:
     """Validate (and when permitted on create=True, tighten) an existing anchored state dir (R28-B1 / R29-B1)."""
     cur_mode = stat.S_IMODE(cur_st.st_mode)
@@ -162,7 +164,7 @@ def _validate_existing_anchored_dir(
         )
     if (cur_mode & 0o077) == 0:
         return
-    if _is_cwd_or_home(cur_path):
+    if _is_cwd_or_home(cur_path, env=env, home=home):
         raise UnsafeStatePathError(
             f"refusing overly permissive state directory (CWD or HOME) mode {oct(cur_mode)}: {cur_path}"
         )
@@ -197,6 +199,8 @@ def _open_safe_dir_fd(
     created_leaf: list[bool] | None = None,
     allow_tighten_preexisting: bool = True,
     allow_legacy_read_exec_roots: frozenset[str] = frozenset(),
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
 ) -> int | None:
     """Open (and optionally create) ``directory`` via component-by-component O_DIRECTORY|O_NOFOLLOW walk.
 
@@ -294,6 +298,8 @@ def _open_safe_dir_fd(
                     allow_legacy_read_exec_roots=allow_legacy_read_exec_roots,
                     dedicated_root=start_dedicated,
                     strict_leaf_name_for_legacy_read=True,
+                    env=env,
+                    home=home,
                 )
 
         cur_path = start
@@ -383,6 +389,8 @@ def _open_safe_dir_fd(
                     allow_legacy_read_exec_roots=allow_legacy_read_exec_roots,
                     dedicated_root=step_dedicated,
                     strict_leaf_name_for_legacy_read=(step_dedicated == "pact-harness"),
+                    env=env,
+                    home=home,
                 )
 
         if created_leaf is not None:
@@ -407,6 +415,8 @@ def _safe_dir_fd(
     created_leaf: list[bool] | None = None,
     allow_tighten_preexisting: bool = True,
     allow_legacy_read_exec_roots: frozenset[str] = frozenset(),
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
 ) -> Iterator[int | None]:
     """Context manager yielding an open safe ``dir_fd`` (or ``None`` when absent and ``create=False``)."""
     dir_fd = _open_safe_dir_fd(
@@ -416,6 +426,8 @@ def _safe_dir_fd(
         created_leaf=created_leaf,
         allow_tighten_preexisting=allow_tighten_preexisting,
         allow_legacy_read_exec_roots=allow_legacy_read_exec_roots,
+        env=env,
+        home=home,
     )
     try:
         yield dir_fd

@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from ..errors import PactHarnessError
+from ..paths import resolve_reject_eloop as _resolve_reject_eloop
 from .record_read import RecordReadError, read_regular_file
 
 #: The state-root subdirectory the DSH bridge keeps its worker sockets in.
@@ -159,17 +160,6 @@ def _validate_existing_private_dir_fd(path: Path, expected_uid: int) -> None:
         raise
     except (OSError, ValueError) as exc:
         raise _private_dir_error(path, str(exc), exc) from exc
-
-
-def _resolve_reject_eloop(candidate: Path) -> Path:
-    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14."""
-    try:
-        return candidate.resolve(strict=True)
-    except FileNotFoundError:
-        resolved = candidate.resolve(strict=False)
-        if hasattr(os.path, "ALLOW_MISSING"):
-            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
-        return resolved
 
 
 def _has_relative_dot_segment(raw_text: str) -> bool:

@@ -1608,6 +1608,8 @@ def _validate_preserved_warm_socket(
             warm_path,
             state_root=validation_state_root,
             allow_missing_permissive_owned_parent=bool(warm_worker),
+            env=env,
+            home=home,
         )
     except (UnsafeStatePathError, OSError, ValueError) as exc:
         raise AntigravityInstallError(
@@ -2569,7 +2571,6 @@ def install_antigravity(
                     scope="global",
                     checkout_src=effective_checkout_src,
                     state_root=effective_state_root,
-                    mcp_state_root=effective_state_root,
                 )
             else:
                 mcp_payload = _render_mcp_config(
@@ -2578,7 +2579,6 @@ def install_antigravity(
                     scope="workspace",
                     checkout_src=None,
                     state_root=effective_state_root,
-                    mcp_state_root=None,
                 )
             _write_text_nofollow(
                 mcp_config_path,

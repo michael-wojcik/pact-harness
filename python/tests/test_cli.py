@@ -724,6 +724,28 @@ def test_paths_json_reports_separate_memory(
         assert doc_fhr_none["plugin_root"] == expected_pr, (fhr_none_lbl, doc_fhr_none)
         assert fhr_none_calls == ["cli"], (fhr_none_lbl, fhr_none_calls)
 
+    # C26-CLI-03: when find_harness_root() returns None and cli.resolve_plugin_root is
+    # monkeypatched, _plugin_root_from MUST invoke the monkeypatched resolve_plugin_root
+    # instead of bypassing directly to read_dev_link().
+    c26_rpr_calls: list[Path | None] = []
+
+    def _spy_c26_resolve_plugin_root(*, harness_root: Path | None = None, **_kw: Any) -> Path:
+        c26_rpr_calls.append(harness_root)
+        return r107_clean_target
+
+    with monkeypatch.context() as mp_c26_cli03:
+        mp_c26_cli03.delenv("PACT_PLUGIN_ROOT", raising=False)
+        mp_c26_cli03.setenv("PACT_DEV_LINK", str(r109_missing_devlink))
+        mp_c26_cli03.setattr(cli, "find_harness_root", lambda *_a, **_kw: None)
+        mp_c26_cli03.setattr(cli, "resolve_plugin_root", _spy_c26_resolve_plugin_root)
+        rc_c26_cli03 = cli.main(["paths", "--json"])
+        cap_c26_cli03 = capsys.readouterr()
+    assert rc_c26_cli03 == cli.EXIT_OK, cap_c26_cli03
+    doc_c26_cli03 = json.loads(cap_c26_cli03.out)
+    assert doc_c26_cli03["harness_root"] is None, doc_c26_cli03
+    assert doc_c26_cli03["plugin_root"] == str(r107_clean_target), doc_c26_cli03
+    assert c26_rpr_calls == [None], c26_rpr_calls
+
     # C25-CLI-08: find_harness_root() raising OSError/RuntimeError/ValueError in _cmd_paths
     # fails closed with sanitized "pact: ..." stderr and EXIT_PROBLEM.
     for fhr_exc_cls in (OSError, RuntimeError, ValueError):
@@ -764,6 +786,12 @@ def test_paths_json_reports_separate_memory(
         "pact: invalid PACT_PLUGIN_ROOT: cannot resolve path:"
     ), cap_r109_eloop
     assert "Traceback" not in cap_r109_eloop.err, cap_r109_eloop
+    # R110-SEC-M1 / R110-COD-B1 / R110-TEST-B1 / R110-TEST-S2: cli.py and cli_antigravity.py
+    # share paths.resolve_reject_eloop as SSOT (no duplicate _resolve_reject_eloop definitions).
+    from pact_harness import cli_antigravity as _cli_ag_ssot
+
+    assert cli._resolve_reject_eloop is paths.resolve_reject_eloop
+    assert _cli_ag_ssot._resolve_reject_eloop is paths.resolve_reject_eloop
 
     # Positive control (R108-TEST-B2): ordinary ASCII space in canonical plugin root target passes.
     r108_space_target = r107_paths_root / "clean ascii space" / "pact-plugin"
@@ -7224,6 +7252,44 @@ def test_r21_s3_unexpandable_tilde_and_poisoned_home_never_crash_doctor_install_
         assert expected_substr in cap_s1.err, (s1_label, cap_s1.err)
         assert not dest_agy.exists(), f"{s1_label} wrote destination files despite preflight failure"
 
+    # C26-CAG-04: regular file at --antigravity-home or default $HOME/.gemini/config reports
+    # "exists and is not a directory" (NOT "cannot be inspected" from unhandled NotADirectoryError).
+    c26_reg_agy_home = tmp_path / "c26-cag04-agy-home-file"
+    c26_reg_agy_home.write_text("not-a-directory\n", encoding="utf-8")
+    c26_reg_cfg_home = tmp_path / "c26-cag04-home"
+    (c26_reg_cfg_home / ".gemini").mkdir(parents=True)
+    (c26_reg_cfg_home / ".gemini" / "config").write_text("not-a-directory\n", encoding="utf-8")
+    for cag04_lbl, cag04_home, cag04_argv in (
+        (
+            "explicit_antigravity_home_file",
+            tmp_path / "c26-cag04-clean-home",
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(c26_reg_agy_home),
+                "--no-skills",
+                "--no-mcp",
+            ],
+        ),
+        (
+            "default_home_gemini_config_file",
+            c26_reg_cfg_home,
+            ["install", "antigravity", "--no-skills", "--no-mcp"],
+        ),
+    ):
+        cag04_home.mkdir(exist_ok=True)
+        with monkeypatch.context() as mp_cag04:
+            mp_cag04.delenv("PACT_HOME", raising=False)
+            mp_cag04.delenv("ANTIGRAVITY_CONFIG_DIR", raising=False)
+            mp_cag04.setenv("HOME", str(cag04_home))
+            rc_cag04 = cli.main(cag04_argv)
+            cap_cag04 = capsys.readouterr()
+        assert rc_cag04 == cli.EXIT_PROBLEM, (cag04_lbl, cap_cag04)
+        assert "Traceback" not in cap_cag04.err, (cag04_lbl, cap_cag04)
+        assert "exists and is not a directory" in cap_cag04.err, (cag04_lbl, cap_cag04.err)
+        assert "cannot be inspected" not in cap_cag04.err, (cag04_lbl, cap_cag04.err)
+
     # Positive controls: clean missing $HOME/.pact and clean existing directory $HOME/.pact install cleanly
     for ok_label, precreate_dot_pact in (("missing_dot_pact", False), ("existing_dir_dot_pact", True)):
         ok_home = tmp_path / f"r88-s1-ok-home-{ok_label}"
@@ -9022,7 +9088,8 @@ def test_r29_s3_doctor_verifies_hook_shim_nofollow_and_nonempty(
         assert rc_b == cli.EXIT_PROBLEM, doc_b
         assert doc_b["antigravity_plugin"]["config_warm_socket"] is None, doc_b["antigravity_plugin"]
         assert any(
-            e.startswith("antigravity_config_invalid:") and "warmSocket" in e
+            e.startswith("antigravity_config_invalid:")
+            and ("warmSocket" in e or "warm_socket" in e)
             for e in doc_b["errors"]
         ), doc_b["errors"]
         assert doc_b["worker_identity"]["unreadable"] is None
@@ -10336,6 +10403,40 @@ def test_r46_doctor_and_install_reject_regular_file_and_enotdir_state_root(
                 cap_zw_pr.err,
             )
 
+    # C26-CAG-02: --plugin-root / PACT_PLUGIN_ROOT traversing a symlink loop (leaf_parts=())
+    # fails closed with "cannot be inspected" (NOT "is not an existing directory") on Py3.12 & Py3.14.
+    c26_pr_loop_dir = tmp_path / "c26-cag02-pr-eloop"
+    c26_pr_loop_dir.mkdir()
+    c26_pr_loop_a = c26_pr_loop_dir / "loop-a"
+    c26_pr_loop_b = c26_pr_loop_dir / "loop-b"
+    c26_pr_loop_a.symlink_to(c26_pr_loop_b)
+    c26_pr_loop_b.symlink_to(c26_pr_loop_a)
+    c26_pr_loop_candidate = c26_pr_loop_a / "sub"
+    for cag02_via_env in (False, True):
+        with monkeypatch.context() as mp_cag02:
+            cmd_cag02 = [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(empty_agy_r46),
+                "--no-skills",
+                "--no-mcp",
+            ]
+            if cag02_via_env:
+                mp_cag02.setenv("PACT_PLUGIN_ROOT", str(c26_pr_loop_candidate))
+            else:
+                mp_cag02.delenv("PACT_PLUGIN_ROOT", raising=False)
+                cmd_cag02.extend(["--plugin-root", str(c26_pr_loop_candidate)])
+            rc_cag02 = cli.main(cmd_cag02)
+            cap_cag02 = capsys.readouterr()
+        assert rc_cag02 == cli.EXIT_PROBLEM, (cag02_via_env, cap_cag02)
+        assert "Traceback" not in cap_cag02.err, (cag02_via_env, cap_cag02)
+        assert "cannot be inspected" in cap_cag02.err, (cag02_via_env, cap_cag02.err)
+        assert "is not an existing directory" not in cap_cag02.err, (
+            cag02_via_env,
+            cap_cag02.err,
+        )
+
     # R101-TST-S3: \u200b/\ufeff regular-file stateRoot in pact-config.json is sanitized in
     # decoded doctor JSON errors (cli_antigravity.py:2315).
     try:
@@ -10360,6 +10461,57 @@ def test_r46_doctor_and_install_reject_regular_file_and_enotdir_state_root(
             and "sr---file" in e
             for e in doc_zw_cfg_sr["errors"]
         ), doc_zw_cfg_sr["errors"]
+
+        # R110-TEST-S1: long (>200-char) paths in pact-config.json preserve trailing failure
+        # reasons ("exists and is not a directory" / "is a symlink") without 240-char truncation.
+        r110_long_dir = tmp_path / ("a" * 55) / ("b" * 55) / ("c" * 55) / ("d" * 55)
+        r110_long_dir.mkdir(parents=True)
+        r110_long_file = r110_long_dir / "long-sr-file"
+        r110_long_file.write_text("not-a-dir\n", encoding="utf-8")
+        r110_long_sym_sr = r110_long_dir / "long-sr-symlink"
+        r110_long_sym_sr.symlink_to(pinned_state, target_is_directory=True)
+        r110_long_sym_ws = r110_long_dir / "long-ws-symlink.sock"
+        r110_long_sym_ws.symlink_to(r110_long_file)
+        assert len(str(r110_long_file)) > 220
+        assert len(str(r110_long_sym_sr)) > 220
+        assert len(str(r110_long_sym_ws)) > 220
+        for r110_s1_lbl, r110_s1_extra, r110_s1_reason in (
+            (
+                "long_state_root_file",
+                {"stateRoot": str(r110_long_file)},
+                "exists and is not a directory",
+            ),
+            (
+                "long_state_root_symlink",
+                {"stateRoot": str(r110_long_sym_sr)},
+                "is a symlink",
+            ),
+            (
+                "long_warm_socket_symlink",
+                {"warmSocket": str(r110_long_sym_ws)},
+                "is a symlink",
+            ),
+            (
+                "long_warm_socket_symlink_after_sr_err",
+                {"stateRoot": "relative-sr", "warmSocket": str(r110_long_sym_ws)},
+                "is a symlink",
+            ),
+        ):
+            r110_s1_cfg = json.loads(orig_cfg_r46)
+            r110_s1_cfg.update(r110_s1_extra)
+            cfg_path_r46.write_text(json.dumps(r110_s1_cfg, indent=2) + "\n", encoding="utf-8")
+            with monkeypatch.context() as mp_r110_s1:
+                mp_r110_s1.setenv("PACT_HOME", str(pinned_state))
+                rc_r110_s1 = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                cap_r110_s1 = capsys.readouterr()
+            assert rc_r110_s1 == cli.EXIT_PROBLEM, (r110_s1_lbl, cap_r110_s1)
+            doc_r110_s1 = json.loads(cap_r110_s1.out)
+            assert any(
+                e.startswith("antigravity_config_invalid:")
+                and r110_s1_reason in e
+                and not e.endswith("[truncated]")
+                for e in doc_r110_s1["errors"]
+            ), (r110_s1_lbl, doc_r110_s1["errors"])
     finally:
         cfg_path_r46.write_text(orig_cfg_r46, encoding="utf-8")
 
@@ -10645,7 +10797,9 @@ def test_r46_c_s1_doctor_rejects_relative_and_symlink_warm_socket_and_plugin_roo
 
         ws_tmp_base = (
             "/tmp"
-            if len(_tempfile_mod.gettempdir()) > 40 and os.access("/tmp", os.W_OK)
+            if len(_tempfile_mod.gettempdir()) > 40
+            and Path("/tmp").is_dir()
+            and os.access("/tmp", os.W_OK)
             else None
         )
         with _tempfile_mod.TemporaryDirectory(prefix="pws-", dir=ws_tmp_base) as _short_ws_tmp:
@@ -10853,6 +11007,22 @@ def test_r46_c_s1_doctor_rejects_relative_and_symlink_warm_socket_and_plugin_roo
                     for err in doc_home_ph["errors"]
                 ), doc_home_ph["errors"]
 
+                # COLD-R110-N4: programmatic _doctor_antigravity_plugin(..., env=custom_env)
+                # threads env into _validate_warm_socket so custom env["HOME"]=<dir>/pact-harness
+                # (0o755) is rejected even when ambient os.environ["HOME"] points elsewhere.
+                assert os.environ.get("HOME") != str(home_ph)
+                doc_home_ph_prog = cli._doctor_antigravity_plugin(
+                    short_root / "prog-sr",
+                    env={**os.environ, "HOME": str(home_ph)},
+                )
+                assert doc_home_ph_prog["config_warm_socket"] is None, doc_home_ph_prog
+                assert any(
+                    err.startswith("antigravity_config_invalid:")
+                    and "warmSocket" in err
+                    and "cwd or home" in err.lower()
+                    for err in doc_home_ph_prog["errors"]
+                ), doc_home_ph_prog["errors"]
+
                 # R108-SEC-M3 parity case 3: symlinked intermediate directory under effective stateRoot
                 # (settled from pact-config.json stateRoot BEFORE warmSocket validation) is rejected!
                 cfg_sr_mid = short_root / "cfg-sr-mid"
@@ -10883,6 +11053,38 @@ def test_r46_c_s1_doctor_rejects_relative_and_symlink_warm_socket_and_plugin_roo
                     and "mid-link" in err
                     for err in doc_mid["errors"]
                 ), doc_mid["errors"]
+
+                # COLD-R110-N3: passing `--state-root <sr_other>` overrides doctor's effective
+                # state root (preserving antigravity_mcp_state_root_mismatch warning) while STILL
+                # anchoring warmSocket validation at pact-config.json's pinned stateRoot (matching
+                # runtime _resolve_state_root(config)) so mid-link is rejected as antigravity_config_invalid.
+                sr_other_n3 = short_root / "cli-sr-other-n3"
+                sr_other_n3.mkdir()
+                rc_mid_other = cli.main(
+                    [
+                        "doctor",
+                        "--adapter",
+                        "antigravity",
+                        "--state-root",
+                        str(sr_other_n3),
+                        "--json",
+                    ]
+                )
+                doc_mid_other = json.loads(capsys.readouterr().out)
+                assert rc_mid_other == cli.EXIT_PROBLEM, doc_mid_other["errors"]
+                assert doc_mid_other["antigravity_plugin"]["config_warm_socket"] is None
+                assert doc_mid_other["state_root"]["path"] == str(sr_other_n3)
+                assert doc_mid_other["antigravity_plugin"]["config_state_root"] == str(cfg_sr_mid)
+                assert any(
+                    err.startswith("antigravity_config_invalid:")
+                    and "warmSocket" in err
+                    and "mid-link" in err
+                    for err in doc_mid_other["errors"]
+                ), doc_mid_other["errors"]
+                assert any(
+                    "antigravity_mcp_state_root_mismatch" in w
+                    for w in doc_mid_other["warnings"]
+                ), doc_mid_other["warnings"]
 
                 # Mocked foreign st_uid AND ALL 3 special bits (0o4000/0o2000/0o1000) on parent via os.fstat
                 # (R108-TEST-B3: kills CAG-17/30/31 unconditionally across Linux & macOS /tmp).

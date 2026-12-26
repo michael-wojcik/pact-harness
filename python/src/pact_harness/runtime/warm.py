@@ -54,7 +54,12 @@ from typing import Any, Mapping
 
 from ..contract import DIRECTIVE_CAPABILITIES, ENVELOPE_VERSIONS, TURN_STOP_CAPABILITY
 from ..errors import PactHarnessError
-from ..paths import expand_tilde_path_strict, is_cwd_or_home, resolve_safe_home
+from ..paths import (
+    expand_tilde_path_strict,
+    is_cwd_or_home,
+    resolve_reject_eloop,
+    resolve_safe_home,
+)
 from .launch import HookResult, hook_name_for, validate_launch_inputs
 from .transport import warm_supported
 from .worker_identity import (
@@ -658,7 +663,7 @@ def _terminate_worker(signum: int, frame: Any) -> None:
 
 def _inside(path: Path, root: Path) -> bool:
     try:
-        path.resolve().relative_to(root.resolve())
+        resolve_reject_eloop(path).relative_to(resolve_reject_eloop(root))
         return True
     except (OSError, RuntimeError, ValueError):
         return False

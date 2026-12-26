@@ -2366,7 +2366,7 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
     assert "\ufffd" in bad_tool_text
 
     # R103-SEC-N1 / R104-TEST-B1 (M20-08e) / R104-COD-S3:
-    # - Depth-10000 JSON triggers RecursionError in json.loads -> -32700 parse error.
+    # - Depth-120000 JSON triggers RecursionError in json.loads -> -32700 parse error.
     # - Genuine JSON-RPC object with depth-1000 nested id parses in json.loads and hits
     #   RecursionError during _scrub_json_surrogates/dispatch -> exact -32600 error.
     # - Direct handle() and handle_message() with depth-1100 list id return exact -32600.
@@ -2474,6 +2474,27 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
         assert ke_resp["result"]["instructions"].startswith(
             "PACT gate verdicts are advisory on this platform."
         )
+
+    # R110-COD-S3: Tier T1 (observed, lacking CONTROL_TOOL_VETO) receives advisory instructions,
+    # never overclaiming native hook enforcement.
+    from pact_harness.capabilities import Capability, CapabilitySet
+
+    class _ObservedT1Adapter:
+        capabilities = CapabilitySet(
+            frozenset({Capability.EVENT_TOOL_PRE, Capability.EVENT_TOOL_POST})
+        )
+
+    assert _ObservedT1Adapter.capabilities.tier.value == "T1"
+    with monkeypatch.context() as mp_t1:
+        mp_t1.setattr(server_mod, "get_adapter", lambda _aid: _ObservedT1Adapter())
+        t1_resp = server_mod.handle_message(
+            {"jsonrpc": "2.0", "id": 112, "method": "initialize", "params": {}},
+            options=ag_server.options,
+        )
+        assert t1_resp is not None
+        t1_instr = t1_resp["result"]["instructions"]
+        assert t1_instr.startswith("PACT gate verdicts are advisory on this platform."), t1_instr
+        assert "native platform hooks" not in t1_instr, t1_instr
 
     original_handle = ag_server.handle
 

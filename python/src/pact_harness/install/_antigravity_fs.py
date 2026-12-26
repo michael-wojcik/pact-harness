@@ -29,7 +29,11 @@ from ..adapters.antigravity_bridge import (
     assert_no_dot_segments as _bridge_assert_no_dot_segments,
 )
 from ..errors import PactHarnessError
-from ..paths import expand_tilde_path_strict, resolve_safe_home
+from ..paths import (
+    expand_tilde_path_strict,
+    resolve_reject_eloop as _resolve_reject_eloop,
+    resolve_safe_home,
+)
 from ..runtime.decode import scrub_surrogates, strip_format_controls
 from .generic import vendored_skills
 from .modes import MODES
@@ -410,17 +414,6 @@ def _validate_safe_asset_name(name: str, label: str) -> str:
     return name
 
 
-def _resolve_reject_eloop(candidate: Path) -> Path:
-    """Resolve ``candidate`` while rejecting symlink loops across Python 3.12 and 3.14+."""
-    try:
-        return candidate.resolve(strict=True)
-    except FileNotFoundError:
-        resolved = candidate.resolve(strict=False)
-        if hasattr(os.path, "ALLOW_MISSING"):
-            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
-        return resolved
-
-
 def _resolve_contained_asset(asset: Path, source_skill_dir: Path) -> Path:
     """Resolve one vendored skill asset and reject symlinks escaping ``source_skill_dir``."""
     try:
@@ -550,6 +543,12 @@ def _assert_non_symlink_config_path(
         )
     try:
         is_leaf_symlink = path.is_symlink()
+        if not is_leaf_symlink:
+            try:
+                leaf_st = os.lstat(path)
+                is_leaf_symlink = stat.S_ISLNK(leaf_st.st_mode)
+            except (FileNotFoundError, NotADirectoryError):
+                pass
     except (OSError, ValueError) as exc:
         raise AntigravityInstallError(
             f"{field_name} path {_sanitize_note_text(path)} is invalid "
@@ -570,6 +569,12 @@ def _assert_non_symlink_config_path(
             )
         try:
             is_parent_symlink = parent.is_symlink()
+            if not is_parent_symlink:
+                try:
+                    parent_st = os.lstat(parent)
+                    is_parent_symlink = stat.S_ISLNK(parent_st.st_mode)
+                except (FileNotFoundError, NotADirectoryError):
+                    pass
         except (OSError, ValueError) as exc:
             raise AntigravityInstallError(
                 f"{field_name} parent {_sanitize_note_text(parent)} is invalid "

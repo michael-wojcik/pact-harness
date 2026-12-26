@@ -21,6 +21,7 @@ Why this file is intentionally pure-stdlib self-contained:
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -162,15 +163,87 @@ def _expand_tilde_strict(raw_val: str) -> Path:
     return Path(raw_val)
 
 
+def _realpath_allow_missing_fallback(candidate: Path) -> Path:
+    """Pure-stdlib ``ALLOW_MISSING`` fallback when ``os.path.ALLOW_MISSING`` is absent."""
+    raw = os.fspath(candidate)
+    if os.path.isabs(raw):
+        base = os.sep
+        rest = raw.lstrip(os.sep)
+    else:
+        base = os.path.realpath(os.getcwd(), strict=True)
+        rest = raw
+    seen: dict[str, str | None] = {}
+
+    def _walk(path: str, remaining: str) -> str:
+        while remaining:
+            name, _, remaining = remaining.partition(os.sep)
+            if not name or name == ".":
+                continue
+            if name == "..":
+                try:
+                    parent_st = os.lstat(path)
+                except FileNotFoundError:
+                    pass
+                else:
+                    if not stat.S_ISDIR(parent_st.st_mode):
+                        raise NotADirectoryError(
+                            errno.ENOTDIR, os.strerror(errno.ENOTDIR), path
+                        )
+                path = os.path.dirname(path)
+                continue
+            newpath = os.path.join(path, name)
+            try:
+                st = os.lstat(newpath)
+            except FileNotFoundError:
+                path = newpath
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                if newpath in seen:
+                    cached = seen[newpath]
+                    if cached is None:
+                        raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), newpath)
+                    path = cached
+                    continue
+                seen[newpath] = None
+                target = os.readlink(newpath)
+                if os.path.isabs(target):
+                    resolved_target = _walk(os.sep, target.lstrip(os.sep))
+                else:
+                    resolved_target = _walk(path, target)
+                seen[newpath] = resolved_target
+                path = resolved_target
+            else:
+                path = newpath
+        return path
+
+    return Path(_walk(base, rest))
+
+
+_NATIVE_ALLOW_MISSING = (
+    getattr(os.path, "ALLOW_MISSING", None)
+    if sys.version_info >= (3, 14)
+    else None
+)
+
+
 def _resolve_reject_eloop(candidate: Path) -> Path:
     """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14."""
     try:
         return candidate.resolve(strict=True)
     except FileNotFoundError:
-        resolved = candidate.resolve(strict=False)
-        if hasattr(os.path, "ALLOW_MISSING"):
-            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
-        return resolved
+        if _NATIVE_ALLOW_MISSING is not None:
+            return Path(os.path.realpath(candidate, strict=_NATIVE_ALLOW_MISSING))
+        return _realpath_allow_missing_fallback(candidate)
+
+
+def _is_symlink_strict(path: Path) -> bool:
+    """Return True if ``path`` is a symlink, propagating ``ELOOP``/``EACCES`` on Python 3.14+."""
+    if path.is_symlink():
+        return True
+    try:
+        return stat.S_ISLNK(os.lstat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
 
 
 def _safe_expand_config_path(raw_val: str) -> Path | None:
@@ -369,7 +442,10 @@ def _valid_python_setting(value: object) -> bool:
         return False
     if is_explicit_path:
         try:
-            exists_on_disk = os.path.lexists(candidate)
+            os.lstat(candidate)
+            exists_on_disk = True
+        except FileNotFoundError:
+            exists_on_disk = False
         except (OSError, ValueError):
             return False
         if exists_on_disk:
@@ -461,9 +537,9 @@ def _validate_cli_overrides(argv: list[str]) -> str | None:
             return f"{label} must be an absolute path"
         if reject_symlink:
             try:
-                if expanded.is_symlink():
+                if _is_symlink_strict(expanded):
                     return f"{label} path is a symlink"
-                if reject_parent_symlink and expanded.parent.is_symlink():
+                if reject_parent_symlink and _is_symlink_strict(expanded.parent):
                     return f"{label} parent path is a symlink"
             except (OSError, ValueError):
                 return f"invalid {label} path"
@@ -508,9 +584,13 @@ def _valid_optional_path(
         return False
     if reject_symlink:
         try:
-            if expanded.is_symlink():
+            if _is_symlink_strict(expanded):
                 return False
-            if reject_parent_symlink and expanded.parent.is_symlink():
+        except (OSError, ValueError):
+            return False
+    if reject_parent_symlink:
+        try:
+            if _is_symlink_strict(expanded.parent):
                 return False
         except (OSError, ValueError):
             return False

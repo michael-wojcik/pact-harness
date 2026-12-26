@@ -18,6 +18,7 @@ from typing import Any, IO, Mapping
 
 from .. import __version__
 from ..adapters.registry import get_adapter
+from ..capabilities import Capability
 from .board_journal import _scrub_json_surrogates
 from .tools import TOOL_DEFINITIONS, ToolOptions, call_tool
 
@@ -49,7 +50,7 @@ def _instructions_for_adapter(adapter_id: str) -> str:
         adapter = get_adapter(adapter_id)
     except (KeyError, NotImplementedError):
         return _ADVISORY_INSTRUCTIONS
-    if adapter.capabilities.tier.value == "T0":
+    if not adapter.capabilities.has(Capability.CONTROL_TOOL_VETO):
         return _ADVISORY_INSTRUCTIONS
     return _NATIVE_HOOKS_INSTRUCTIONS
 

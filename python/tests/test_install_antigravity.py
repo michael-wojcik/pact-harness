@@ -2216,6 +2216,77 @@ def test_blk07_workspace_drops_untrusted_overrides_and_global_validates_paths(
             )
         assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(mock_parent_exc.value))
 
+    # R110-SEC-M1 / R110-COD-B1 / R110-SEC-L1: installer _resolve_reject_eloop uses paths SSOT
+    # and _assert_non_symlink_config_path probes os.lstat so S_ISLNK/ELOOP/EACCES fail closed.
+    from pact_harness.install import _antigravity_render as _ag_render_r110
+
+    assert _ag_fs_r103._resolve_reject_eloop is paths.resolve_reject_eloop
+    assert _ag_render_r110._resolve_reject_eloop is paths.resolve_reject_eloop
+
+    r110_fs_dir = tmp_path / "r110-fs-lstat"
+    r110_fs_dir.mkdir(mode=0o700)
+    r110_loop_a = r110_fs_dir / "loop_a"
+    r110_loop_b = r110_fs_dir / "loop_b"
+    r110_loop_a.symlink_to(r110_loop_b)
+    r110_loop_b.symlink_to(r110_loop_a)
+    r110_regfile = r110_fs_dir / "regfile"
+    r110_regfile.write_text("file\n", encoding="utf-8")
+    r110_real_dir = r110_fs_dir / "real_dir"
+    r110_real_dir.mkdir(mode=0o700)
+    r110_sym_dir = r110_fs_dir / "sym_dir"
+    r110_sym_dir.symlink_to(r110_real_dir, target_is_directory=True)
+    r110_noaccess = r110_fs_dir / "noaccess-000"
+    (r110_noaccess / "sub").mkdir(parents=True)
+    os.chmod(r110_noaccess, 0o000)
+    try:
+        # ELOOP fails closed for both leaf and warmSocket parent
+        for bad_eloop_p, bad_eloop_f in (
+            (r110_loop_a / "child", "stateRoot"),
+            (r110_loop_a / "child", "warmSocket"),
+            (r110_loop_a / "sub" / "worker.sock", "warmSocket"),
+        ):
+            with pytest.raises(AntigravityInstallError, match="is invalid"):
+                _ag_fs_r103._assert_non_symlink_config_path(bad_eloop_p, bad_eloop_f)
+        # 0o000 EACCES fails closed on Python 3.12 & 3.14+
+        if os.geteuid() != 0:
+            for bad_eacces_p, bad_eacces_f in (
+                (r110_noaccess / "state", "stateRoot"),
+                (r110_noaccess / "worker.sock", "warmSocket"),
+                (r110_noaccess / "sub" / "worker.sock", "warmSocket"),
+            ):
+                with pytest.raises(AntigravityInstallError, match="is invalid"):
+                    _ag_fs_r103._assert_non_symlink_config_path(bad_eacces_p, bad_eacces_f)
+        # S_ISLNK fallback catches symlinks even if Path.is_symlink returns False
+        with _mock_r103_s1.patch.object(Path, "is_symlink", return_value=False):
+            with pytest.raises(AntigravityInstallError, match="symlink"):
+                _ag_fs_r103._assert_non_symlink_config_path(r110_sym_dir, "stateRoot")
+            with pytest.raises(AntigravityInstallError, match="symlink"):
+                _ag_fs_r103._assert_non_symlink_config_path(
+                    r110_sym_dir / "worker.sock", "warmSocket"
+                )
+        # Parent-only EACCES on os.lstat fails closed on warmSocket parent check
+        _real_lstat_r110 = os.lstat
+        _parent_probe_target = r110_real_dir / "parent_eacces"
+
+        def _lstat_parent_eacces(target: object, *args: object, **kwargs: object) -> os.stat_result:
+            if Path(os.fspath(target)) == _parent_probe_target:
+                raise PermissionError("simulated parent EACCES")
+            return _real_lstat_r110(target, *args, **kwargs)  # type: ignore[arg-type]
+
+        with _mock_r103_s1.patch.object(_ag_fs_r103.os, "lstat", side_effect=_lstat_parent_eacces):
+            with pytest.raises(AntigravityInstallError, match="warmSocket parent .* is invalid"):
+                _ag_fs_r103._assert_non_symlink_config_path(
+                    _parent_probe_target / "worker.sock", "warmSocket"
+                )
+        # Positive contrasts: FileNotFoundError and NotADirectoryError are permitted here
+        _ag_fs_r103._assert_non_symlink_config_path(r110_fs_dir / "absent_state", "stateRoot")
+        _ag_fs_r103._assert_non_symlink_config_path(r110_regfile / "child", "stateRoot")
+        _ag_fs_r103._assert_non_symlink_config_path(
+            r110_regfile / "sub" / "worker.sock", "warmSocket"
+        )
+    finally:
+        os.chmod(r110_noaccess, 0o700)
+
     # 2) Global reinstall refuses symlinked stateRoot & warmSocket, cleared by --reset
     agy_home = tmp_path / "agy-global"
     first_g = install_antigravity(source, scope="global", antigravity_home=agy_home)
@@ -4036,7 +4107,7 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
         with pytest.raises(ValueError):
             shim_mod._expand_tilde_strict("~tricky/state")
 
-    # (c) M4 / M20-01i: _valid_python_setting() catches UnicodeEncodeError from os.access / os.path.lexists.
+    # (c) M4 / M20-01i: _valid_python_setting() catches UnicodeEncodeError from os.access / os.lstat.
     with mock.patch.object(
         shim_mod.os,
         "access",
@@ -4044,11 +4115,254 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
     ):
         assert shim_mod._valid_python_setting(sys.executable) is False
     with mock.patch.object(
-        shim_mod.os.path,
-        "lexists",
+        shim_mod.os,
+        "lstat",
         side_effect=UnicodeEncodeError("utf-8", "x", 0, 1, "surrogates not allowed"),
     ):
         assert shim_mod._valid_python_setting(sys.executable) is False
+
+    # (c2) R110-SEC-M1 / R110-COD-B1 / R110-TEST-B1 / R110-SEC-L1 / R110-COD-S2:
+    #      standalone shim _resolve_reject_eloop (native + pure-stdlib fallback),
+    #      _valid_python_setting (os.lstat failing closed on ELOOP/EACCES/ENOTDIR),
+    #      and _is_symlink_strict / _validate_cli_overrides / _valid_optional_path /
+    #      _stdlib_pretooluse_enforced under mode="off".
+    expected_native_am = (
+        getattr(os.path, "ALLOW_MISSING", None) if sys.version_info >= (3, 14) else None
+    )
+    assert shim_mod._NATIVE_ALLOW_MISSING == expected_native_am
+
+    r110_shim_dir = tmp_path / "r110-shim-eloop"
+    r110_shim_dir.mkdir(mode=0o700)
+    r110_okdir = r110_shim_dir / "okdir"
+    r110_okdir.mkdir(mode=0o700)
+    r110_regfile = r110_shim_dir / "regfile"
+    r110_regfile.write_text("file\n", encoding="utf-8")
+    r110_loop_a = r110_shim_dir / "loop_a"
+    r110_loop_b = r110_shim_dir / "loop_b"
+    r110_loop_a.symlink_to(r110_loop_b)
+    r110_loop_b.symlink_to(r110_loop_a)
+    r110_sym_bypass = r110_shim_dir / "sym_bypass"
+    r110_sym_bypass.symlink_to("missing/../loop_a/../okdir")
+    r110_abs_loop_sym = r110_shim_dir / "abs_loop_sym"
+    r110_abs_loop_sym.symlink_to(str(r110_shim_dir / "missing" / ".." / "loop_a" / ".." / "okdir"))
+    r110_dangling_rel = r110_shim_dir / "dangling_rel"
+    r110_dangling_rel.symlink_to("does_not_exist")
+    r110_dangling_abs = r110_shim_dir / "dangling_abs"
+    r110_dangling_abs.symlink_to(str(r110_shim_dir / "abs_does_not_exist"))
+    r110_sym_dot = r110_shim_dir / "sym_dot"
+    r110_sym_dot.symlink_to("./missing_dot")
+    r110_dir_link = r110_shim_dir / "dir_link"
+    r110_dir_link.symlink_to(r110_okdir, target_is_directory=True)
+
+    resolved_r110_dir = r110_shim_dir.resolve(strict=True)
+    resolved_r110_okdir = r110_okdir.resolve(strict=True)
+    for use_fallback in (False, True):
+        am_ctx = (
+            mock.patch.object(shim_mod, "_NATIVE_ALLOW_MISSING", None)
+            if use_fallback
+            else mock.patch.object(shim_mod, "_NATIVE_ALLOW_MISSING", shim_mod._NATIVE_ALLOW_MISSING)
+        )
+        with am_ctx:
+            for bad_loop in (
+                r110_loop_a,
+                r110_loop_a / "child",
+                r110_shim_dir / "missing" / ".." / "loop_a",
+                r110_shim_dir / "missing" / ".." / "loop_a" / "..",
+                r110_shim_dir / "missing" / ".." / "loop_a" / ".." / "okdir",
+                r110_sym_bypass,
+                r110_abs_loop_sym,
+            ):
+                with pytest.raises((OSError, RuntimeError)):
+                    shim_mod._resolve_reject_eloop(bad_loop)
+            for bad_enotdir in (
+                r110_shim_dir / "missing" / ".." / "regfile" / ".." / "okdir",
+                r110_shim_dir / "missing" / ".." / "regfile" / "child",
+            ):
+                with pytest.raises(NotADirectoryError):
+                    shim_mod._resolve_reject_eloop(bad_enotdir)
+            assert shim_mod._resolve_reject_eloop(r110_okdir) == resolved_r110_okdir
+            assert (
+                shim_mod._resolve_reject_eloop(r110_shim_dir / "plain_missing")
+                == resolved_r110_dir / "plain_missing"
+            )
+            assert (
+                shim_mod._resolve_reject_eloop(r110_shim_dir / "plain_missing" / ".." / "okdir")
+                == resolved_r110_okdir
+            )
+            assert (
+                shim_mod._resolve_reject_eloop(r110_dangling_rel)
+                == resolved_r110_dir / "does_not_exist"
+            )
+            assert (
+                shim_mod._resolve_reject_eloop(r110_dangling_abs)
+                == resolved_r110_dir / "abs_does_not_exist"
+            )
+            assert (
+                shim_mod._resolve_reject_eloop(r110_sym_dot)
+                == resolved_r110_dir / "missing_dot"
+            )
+            assert (
+                shim_mod._resolve_reject_eloop(
+                    r110_dir_link / "missing" / ".." / ".." / "dir_link" / "missing2"
+                )
+                == resolved_r110_okdir / "missing2"
+            )
+            saved_shim_cwd = os.getcwd()
+            try:
+                os.chdir(r110_shim_dir)
+                assert (
+                    shim_mod._resolve_reject_eloop(Path("rel_missing_shim/sub"))
+                    == resolved_r110_dir / "rel_missing_shim" / "sub"
+                )
+            finally:
+                os.chdir(saved_shim_cwd)
+
+    # _valid_python_setting, _is_symlink_strict, _validate_cli_overrides, _valid_optional_path,
+    # and _stdlib_pretooluse_enforced on ELOOP, ENOTDIR, and 0o000 EACCES parents (including mode="off").
+    r110_noaccess_shim = r110_shim_dir / "noaccess-000"
+    (r110_noaccess_shim / "sub").mkdir(parents=True)
+    os.chmod(r110_noaccess_shim, 0o000)
+    try:
+        assert shim_mod._valid_python_setting(str(r110_loop_a / "python3")) is False
+        assert shim_mod._valid_python_setting(str(r110_regfile / "python3")) is False
+        assert shim_mod._valid_python_setting(str(r110_shim_dir / "plain_missing" / "python3")) is True
+        assert shim_mod._is_symlink_strict(r110_dir_link) is True
+        with mock.patch.object(Path, "is_symlink", return_value=False):
+            assert shim_mod._is_symlink_strict(r110_dir_link) is True
+        assert shim_mod._is_symlink_strict(r110_shim_dir / "plain_missing") is False
+        assert shim_mod._is_symlink_strict(r110_regfile / "child") is False
+        with pytest.raises(OSError):
+            shim_mod._is_symlink_strict(r110_loop_a / "child")
+
+        assert shim_mod._validate_cli_overrides(["--python", str(r110_loop_a / "python3")]) is not None
+        assert shim_mod._validate_cli_overrides(["--python", str(r110_regfile / "python3")]) is not None
+        assert shim_mod._validate_cli_overrides(["--state-root", str(r110_loop_a / "sub")]) is not None
+        assert shim_mod._validate_cli_overrides(["--plugin-root", str(r110_loop_a / "sub")]) is not None
+        assert (
+            shim_mod._validate_cli_overrides(["--warm-socket", str(r110_loop_a / "sub" / "w.sock")])
+            is not None
+        )
+        assert (
+            shim_mod._valid_optional_path(
+                str(r110_loop_a / "sub"),
+                reject_dot_segments=True,
+                reject_symlink=True,
+                require_absolute=True,
+            )
+            is False
+        )
+        assert (
+            shim_mod._valid_optional_path(
+                str(r110_loop_a / "sub" / "w.sock"),
+                reject_dot_segments=True,
+                reject_symlink=False,
+                reject_parent_symlink=True,
+                require_absolute=True,
+            )
+            is False
+        )
+        r110_off_cfg = r110_shim_dir / "off-r110-cfg.json"
+        r110_off_bad_payloads: list[dict[str, object]] = [
+            {"mode": "off", "python": str(r110_loop_a / "python3")},
+            {"mode": "off", "python": str(r110_regfile / "python3")},
+            {"mode": "off", "stateRoot": str(r110_loop_a / "sub")},
+            {"mode": "off", "pluginRoot": str(r110_loop_a / "sub")},
+            {"mode": "off", "warmSocket": str(r110_loop_a / "sub" / "w.sock")},
+        ]
+        if os.geteuid() != 0:
+            assert shim_mod._valid_python_setting(str(r110_noaccess_shim / "python3")) is False
+            with pytest.raises(PermissionError):
+                shim_mod._is_symlink_strict(r110_noaccess_shim / "child")
+            assert (
+                shim_mod._validate_cli_overrides(["--python", str(r110_noaccess_shim / "python3")])
+                is not None
+            )
+            assert (
+                shim_mod._validate_cli_overrides(["--state-root", str(r110_noaccess_shim / "sub")])
+                is not None
+            )
+            assert (
+                shim_mod._validate_cli_overrides(["--plugin-root", str(r110_noaccess_shim / "sub")])
+                is not None
+            )
+            assert (
+                shim_mod._validate_cli_overrides(
+                    ["--warm-socket", str(r110_noaccess_shim / "sub" / "w.sock")]
+                )
+                is not None
+            )
+            assert (
+                shim_mod._valid_optional_path(
+                    str(r110_noaccess_shim / "sub"),
+                    reject_dot_segments=True,
+                    reject_symlink=True,
+                    require_absolute=True,
+                )
+                is False
+            )
+            assert (
+                shim_mod._valid_optional_path(
+                    str(r110_noaccess_shim / "sub" / "w.sock"),
+                    reject_dot_segments=True,
+                    reject_symlink=False,
+                    reject_parent_symlink=True,
+                    require_absolute=True,
+                )
+                is False
+            )
+            r110_off_bad_payloads.extend(
+                [
+                    {"mode": "off", "python": str(r110_noaccess_shim / "python3")},
+                    {"mode": "off", "stateRoot": str(r110_noaccess_shim / "sub")},
+                    {"mode": "off", "pluginRoot": str(r110_noaccess_shim / "sub")},
+                    {"mode": "off", "warmSocket": str(r110_noaccess_shim / "sub" / "w.sock")},
+                ]
+            )
+        for bad_off_payload in r110_off_bad_payloads:
+            r110_off_cfg.write_text(json.dumps(bad_off_payload) + "\n", encoding="utf-8")
+            assert shim_mod._stdlib_pretooluse_enforced(r110_off_cfg) is True, bad_off_payload
+        # Parent-only EACCES on --warm-socket in _validate_cli_overrides
+        _real_shim_lstat = os.lstat
+        _shim_parent_probe = r110_okdir / "parent_eacces"
+
+        def _shim_parent_lstat(target: object, *args: object, **kwargs: object) -> os.stat_result:
+            if Path(os.fspath(target)) == _shim_parent_probe:
+                raise PermissionError("simulated shim parent EACCES")
+            return _real_shim_lstat(target, *args, **kwargs)  # type: ignore[arg-type]
+
+        with mock.patch.object(shim_mod.os, "lstat", side_effect=_shim_parent_lstat):
+            assert (
+                shim_mod._validate_cli_overrides(
+                    ["--warm-socket", str(_shim_parent_probe / "w.sock")]
+                )
+                is not None
+            )
+            assert (
+                shim_mod._valid_optional_path(
+                    str(_shim_parent_probe / "w.sock"),
+                    reject_dot_segments=True,
+                    reject_symlink=True,
+                    reject_parent_symlink=True,
+                    require_absolute=True,
+                )
+                is False
+            )
+        # Positive contrast: mode="off" with clean missing paths allows
+        r110_off_cfg.write_text(
+            json.dumps(
+                {
+                    "mode": "off",
+                    "stateRoot": str(r110_shim_dir / "plain_missing"),
+                    "warmSocket": str(r110_shim_dir / "plain_missing" / "w.sock"),
+                    "python": str(r110_shim_dir / "plain_missing" / "python3"),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        assert shim_mod._stdlib_pretooluse_enforced(r110_off_cfg) is False
+    finally:
+        os.chmod(r110_noaccess_shim, 0o700)
 
     # (d) R104-COD-N1: BrokenPipeError on sys.stderr.write (both primary write and ASCII fallback)
     #     must NEVER abort fail-closed PreToolUse deny JSON emission on stdout.
@@ -5445,6 +5759,47 @@ def test_r5_b2_global_install_avoids_pact_home_split_brain_without_state_root(
     assert mcp_pinned["args"][sr_idx + 1] == str(pinned_state)
     assert mcp_pinned["env"]["PACT_HOME"] == str(pinned_state)
     assert mcp_pinned["env"]["CLAUDE_CONFIG_DIR"] == str(pinned_state)
+
+    # 2b) COLD-R110-N1: _render_mcp_config drops redundant mcp_state_root so args and env stay
+    #     in strict lockstep for both global and workspace scopes.
+    import inspect as _inspect_r110
+    from pact_harness.install import _antigravity_render as _ag_render_r110
+
+    assert "mcp_state_root" not in _inspect_r110.signature(
+        _ag_render_r110._render_mcp_config
+    ).parameters
+    with pytest.raises(TypeError):
+        _ag_render_r110._render_mcp_config(  # type: ignore[call-arg]
+            sys.executable,
+            source,
+            mcp_state_root=pinned_state,
+        )
+    fake_src = tmp_path / "fake-checkout-src"
+    for mcp_scope in ("global", "workspace"):
+        mcp_none = _ag_render_r110._render_mcp_config(
+            sys.executable,
+            source if mcp_scope == "global" else None,
+            scope=mcp_scope,
+            checkout_src=fake_src,
+            state_root=None,
+        )["mcpServers"]["pact"]
+        assert "--state-root" not in mcp_none["args"], mcp_scope
+        assert "PACT_HOME" not in mcp_none["env"], mcp_scope
+        assert "CLAUDE_CONFIG_DIR" not in mcp_none["env"], mcp_scope
+        assert ("PYTHONPATH" in mcp_none["env"]) is (mcp_scope == "global"), mcp_scope
+
+        mcp_set = _ag_render_r110._render_mcp_config(
+            sys.executable,
+            source if mcp_scope == "global" else None,
+            scope=mcp_scope,
+            checkout_src=fake_src,
+            state_root=pinned_state,
+        )["mcpServers"]["pact"]
+        idx_sr = mcp_set["args"].index("--state-root")
+        assert mcp_set["args"][idx_sr + 1] == str(pinned_state), mcp_scope
+        assert mcp_set["env"]["PACT_HOME"] == str(pinned_state), mcp_scope
+        assert mcp_set["env"]["CLAUDE_CONFIG_DIR"] == str(pinned_state), mcp_scope
+        assert ("PYTHONPATH" in mcp_set["env"]) is (mcp_scope == "global"), mcp_scope
 
     # 3) COLD-R89-S2 / COLD-R92-S1: both rules/AGENTS.md and agents/pact-orchestrator.md keep
     #    CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}" when unpinned (global & workspace) and emit
@@ -15542,6 +15897,35 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
                     include_mcp=False,
                 )
 
+        # COLD-R110-N4: programmatic env=/home= forwarding rejects 0o755 <home>/pact-harness
+        # even when ambient os.environ["HOME"] points elsewhere.
+        for prog_env, prog_home in (
+            ({"PACT_HOME": ""}, s1_home_ph),
+            ({"HOME": str(s1_home_ph), "PACT_HOME": ""}, None),
+        ):
+            with pytest.raises(
+                AntigravityInstallError, match=r"preserved warmSocket .*overly permissive.*--reset"
+            ):
+                preflight_install_destination(
+                    scope="global",
+                    antigravity_home=s1_agy_home,
+                    include_skills=False,
+                    include_mcp=False,
+                    env=prog_env,
+                    home=prog_home,
+                )
+            with pytest.raises(
+                AntigravityInstallError, match=r"preserved warmSocket .*overly permissive.*--reset"
+            ):
+                install_antigravity(
+                    source,
+                    antigravity_home=s1_agy_home,
+                    include_skills=False,
+                    include_mcp=False,
+                    env=prog_env,
+                    home=prog_home,
+                )
+
         #      (iii) Symlinked intermediate dir under state_root -> rejected (both preserved & explicit stateRoot)
         s1_state_root = s1_tmp / "s1-sr"
         s1_state_root.mkdir(mode=0o700)
@@ -15747,6 +16131,12 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
                 s1_tmp / "unp-home" / ".pact",
                 {"HOME": str(s1_tmp / "unp-home"), "PACT_HOME": ""},
                 s1_tmp / "unp-home",
+            ),
+            (
+                "explicit_home_only",
+                s1_tmp / "unp-home-only" / ".pact",
+                {"PACT_HOME": ""},
+                s1_tmp / "unp-home-only",
             ),
         ):
             sr_root.mkdir(parents=True, exist_ok=True)
@@ -16604,7 +16994,13 @@ def test_cycle51_r51_c_b2_safe_home_and_r51_b_s1_empty_home(
         with pytest.raises(AntigravityInstallError, match=expected_detail_pat) as detail_exc:
             _safe_expanduser(bad_detail_val, "antigravity_home", env=bad_detail_env)
         assert "unexpandable home prefix" not in str(detail_exc.value)
-    # Relative/empty HOME retains both "unexpandable home prefix" and the underlying reason
+    # Relative/empty HOME retains both "unexpandable home prefix" and the underlying reason;
+    # unexpanded ~user emits "unexpandable home prefix" once (C26-AFS-01: never doubled).
+    with monkeypatch.context() as mp_afs01:
+        mp_afs01.setattr(Path, "expanduser", lambda self: self)
+        with pytest.raises(AntigravityInstallError, match="unexpandable home prefix") as nosuch_exc:
+            _safe_expanduser("~nosuchuser_c26_afs01/x", "antigravity_home")
+    assert str(nosuch_exc.value).lower().count("unexpandable home prefix") == 1
     with pytest.raises(
         AntigravityInstallError, match=r"unexpandable home prefix.*is not absolute"
     ):

@@ -49,7 +49,7 @@ function hasLoneSurrogate(value) {
 }
 
 function hasUnsafeControlChar(value) {
-  return UNSAFE_PATH_CONTROLS.test(value) || hasLoneSurrogate(value);
+  return UNSAFE_PATH_CONTROLS.test(value);
 }
 
 /**

@@ -33,6 +33,7 @@ from ..errors import PactHarnessError
 from ..paths import (
     expand_tilde_path_strict,
     is_cwd_or_home,
+    resolve_reject_eloop,
 )
 from ..runtime.decode import (
     DENY_REASON_MAX_CHARS,
@@ -576,14 +577,17 @@ def _normalize_python_setting(
             f"python executable basename must be a python interpreter name, got: {cleaned!r}"
         )
     try:
-        exists_on_disk = os.path.lexists(candidate)
+        os.lstat(candidate)
+        exists_on_disk = True
+    except FileNotFoundError:
+        exists_on_disk = False
     except (OSError, ValueError) as exc:
         raise ValueError(
             f"python executable path could not be inspected: {cleaned!r} ({scrub_surrogates(str(exc))})"
         ) from exc
     if exists_on_disk:
         try:
-            resolved = cand_path.resolve()
+            resolved = resolve_reject_eloop(cand_path)
             resolved_st = os.lstat(resolved)
         except (OSError, ValueError, RuntimeError) as exc:
             raise ValueError(
@@ -654,6 +658,12 @@ def _optional_path(
     if reject_symlink:
         try:
             expanded_is_symlink = expanded.is_symlink()
+            if not expanded_is_symlink:
+                try:
+                    expanded_st = os.lstat(expanded)
+                    expanded_is_symlink = stat.S_ISLNK(expanded_st.st_mode)
+                except (FileNotFoundError, NotADirectoryError):
+                    pass
         except (OSError, ValueError) as exc:
             raise ValueError(f"invalid {name} path: {scrub_surrogates(str(exc))}") from exc
         if expanded_is_symlink:
@@ -663,6 +673,12 @@ def _optional_path(
     if reject_parent_symlink:
         try:
             parent_is_symlink = expanded.parent.is_symlink()
+            if not parent_is_symlink:
+                try:
+                    parent_st = os.lstat(expanded.parent)
+                    parent_is_symlink = stat.S_ISLNK(parent_st.st_mode)
+                except (FileNotFoundError, NotADirectoryError):
+                    pass
         except (OSError, ValueError) as exc:
             raise ValueError(
                 f"invalid {name} parent path: {scrub_surrogates(str(exc))}"

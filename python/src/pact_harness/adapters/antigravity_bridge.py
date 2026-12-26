@@ -51,6 +51,7 @@ from ..engine import (
 )
 from ..errors import PactHarnessError
 from ..mcp.board import is_lead_impersonating_value
+from ..paths import resolve_reject_eloop as _resolve_reject_eloop
 from ..runtime.decode import (
     BLOCK_REASON_MAX_CHARS,
     CONTEXT_MAX_CHARS,
@@ -2168,17 +2169,6 @@ def _validate_cli_override_value(flag: str, raw_val: str) -> str | None:
     except (OSError, ValueError, RuntimeError) as exc:
         return str(exc)
     return None
-
-
-def _resolve_reject_eloop(candidate: Path) -> Path:
-    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14."""
-    try:
-        return candidate.resolve(strict=True)
-    except FileNotFoundError:
-        resolved = candidate.resolve(strict=False)
-        if hasattr(os.path, "ALLOW_MISSING"):
-            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
-        return resolved
 
 
 def _validate_cli_config_value(raw_val: str) -> str | None:

@@ -27,6 +27,7 @@ from ..adapters.antigravity_bridge import (
     MATRIX_GATE_IDS,
     MAX_STDIN_BYTES,
 )
+from ..paths import resolve_reject_eloop as _resolve_reject_eloop
 from ..playbook.compile import split_frontmatter
 from ..playbook.model import Command, Persona
 from ._antigravity_fs import (
@@ -374,7 +375,6 @@ def _render_mcp_config(
     scope: str = "global",
     checkout_src: Path | None = None,
     state_root: Path | None = None,
-    mcp_state_root: Path | None = None,
 ) -> dict[str, Any]:
     """Render ``mcp_config.json`` for the PACT MCP server.
 
@@ -403,16 +403,11 @@ def _render_mcp_config(
         args.extend(["--state-root", str(state_root)])
 
     env_map: dict[str, str] = {"ANTIGRAVITY_PLUGIN_ROOT": "${PLUGIN_ROOT}"}
-    if scope == "global":
-        resolved_env_state = mcp_state_root if mcp_state_root is not None else state_root
-        if resolved_env_state is not None:
-            env_map["PACT_HOME"] = str(resolved_env_state)
-            env_map["CLAUDE_CONFIG_DIR"] = str(resolved_env_state)
-        if checkout_src is not None:
-            env_map["PYTHONPATH"] = str(checkout_src)
-    elif state_root is not None:
+    if state_root is not None:
         env_map["PACT_HOME"] = str(state_root)
         env_map["CLAUDE_CONFIG_DIR"] = str(state_root)
+    if scope == "global" and checkout_src is not None:
+        env_map["PYTHONPATH"] = str(checkout_src)
 
     server: dict[str, Any] = {
         "command": interpreter,
@@ -1197,17 +1192,6 @@ _PLUGIN_ROOT_CMD_RE = re.compile(r"\{plugin_root\}/commands/([A-Za-z0-9_-]+)\.md
 _RENDER_UNSAFE_PATH_CONTROL_RE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
 )
-
-
-def _resolve_reject_eloop(candidate: Path) -> Path:
-    """Resolve ``candidate`` while rejecting symlink loops across Python 3.12 and 3.14+."""
-    try:
-        return candidate.resolve(strict=True)
-    except FileNotFoundError:
-        resolved = candidate.resolve(strict=False)
-        if hasattr(os.path, "ALLOW_MISSING"):
-            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
-        return resolved
 
 
 def _installed_plugin_base(

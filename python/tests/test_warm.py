@@ -2314,7 +2314,10 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
                 s2_client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 s2_client.settimeout(5.0)
                 s2_client.connect(str(s2_sock))
-                s2_client.sendall(b'{"type": "ping"}\n')
+                try:
+                    s2_client.sendall(b'{"type": "ping"}\n')
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
                 s2_reply = _read_jsonl_frame(s2_client)
             finally:
                 if s2_client is not None:
@@ -2351,6 +2354,25 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
         assert ping_cyc["digest"] == "unreadable", ping_cyc
         assert ping_cyc["pin"] == {}, ping_cyc
         assert ping_cyc["plugin_root"] == str(cyclic_root), ping_cyc
+
+        # R110-COD-S1 / R110-SEC-N1: warm._inside rejects cyclic symlinks, missing/../loop,
+        # missing/../loop/.., and symlink-target bypasses identically across Py3.12 and Py3.14.
+        (r67_loop_dir / "okdir").mkdir()
+        r67_sym_bypass = r67_loop_dir / "sym_bypass"
+        r67_sym_bypass.symlink_to("missing/../a/../okdir")
+        for bad_script in (
+            r67_la,
+            r67_la / "hook.py",
+            r67_loop_dir / "missing" / ".." / "a",
+            r67_loop_dir / "missing" / ".." / "a" / "..",
+            r67_sym_bypass,
+        ):
+            assert warm._inside(bad_script, r67_loop_dir) is False, bad_script
+            refused = warm._handle({"script": str(bad_script)}, r67_loop_dir)
+            assert refused["exit"] is None, (bad_script, refused)
+            assert "script is outside the plugin root:" in str(
+                refused.get("launch_error", "")
+            ), (bad_script, refused)
         gc.collect()
 
 

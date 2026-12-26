@@ -629,6 +629,20 @@ def test_plugin_root_override_wins(
         assert paths.is_cwd_or_home(cwd_dir) is True
         assert paths.is_cwd_or_home(valid_home_dir) is True
         assert paths.is_cwd_or_home(other_dir) is False
+        # COLD-R110-N4: explicit env= and home= kwargs override ambient HOME cleanly.
+        assert paths.is_cwd_or_home(other_dir, env={"HOME": str(other_dir)}) is True
+        assert paths.is_cwd_or_home(valid_home_dir, env={"HOME": str(other_dir)}) is False
+        assert paths.is_cwd_or_home(other_dir, home=other_dir) is True
+        assert (
+            paths.is_cwd_or_home(
+                other_dir, env={"HOME": str(valid_home_dir)}, home=other_dir
+            )
+            is True
+        )
+        sym_home_alias = tmp_path / "r110-sym-home"
+        sym_home_alias.symlink_to(other_dir, target_is_directory=True)
+        assert paths.is_cwd_or_home(other_dir, home=sym_home_alias) is True
+        assert paths.is_cwd_or_home(rel_sub, home=Path("rel-sub")) is False
         mp_cwd.setenv("HOME", "rel-sub")
         assert paths.is_cwd_or_home(rel_sub) is False
 
@@ -650,13 +664,92 @@ def test_plugin_root_override_wins(
     eloop_b = eloop_dir / "loop_b"
     eloop_a.symlink_to(eloop_b)
     eloop_b.symlink_to(eloop_a)
+    eloop_okdir = eloop_dir / "okdir"
+    eloop_okdir.mkdir()
+    eloop_regfile = eloop_dir / "regfile"
+    eloop_regfile.write_text("x", encoding="utf-8")
+    sym_bypass = eloop_dir / "sym_bypass"
+    sym_bypass.symlink_to("missing/../loop_a/../okdir")
+    abs_loop_sym = eloop_dir / "abs_loop_sym"
+    abs_loop_sym.symlink_to(str(eloop_a))
+    dangling_rel = eloop_dir / "dangling_rel"
+    dangling_rel.symlink_to("does_not_exist")
+    dangling_abs = eloop_dir / "dangling_abs"
+    dangling_abs.symlink_to(str(eloop_dir / "abs_does_not_exist"))
+    sym_dot = eloop_dir / "sym_dot"
+    sym_dot.symlink_to("./missing_dot")
+    dir_link = eloop_dir / "dir_link"
+    dir_link.symlink_to(eloop_okdir, target_is_directory=True)
     missing_dotdot_loop = eloop_dir / "missing" / ".." / "loop_a"
+    missing_dotdot_loop_up = eloop_dir / "missing" / ".." / "loop_a" / ".."
+    missing_dotdot_loop_ok = eloop_dir / "missing" / ".." / "loop_a" / ".." / "okdir"
+    missing_regfile_up = eloop_dir / "missing" / ".." / "regfile" / ".." / "okdir"
+    missing_regfile_child = eloop_dir / "missing" / ".." / "regfile" / "child"
+
+    # C26-PTH-05: embedded NUL returns False cleanly instead of raising ValueError.
+    assert paths.is_temp_root(Path("/tmp/bad\x00x")) is False
+
+    # R110-COD-B1 / R110-SEC-M1 / R110-TEST-B1: verify resolve_reject_eloop both via
+    # native os.path.ALLOW_MISSING and via the pure-stdlib fallback (for unpatched Py3.12/3.13).
     assert paths.is_temp_root(eloop_dir) is True
-    for bad_loop in (eloop_a, eloop_a / "child", missing_dotdot_loop):
-        assert paths.is_cwd_or_home(bad_loop) is True, bad_loop
-        assert paths.is_temp_root(bad_loop) is False, bad_loop
-        assert sc_mod._inside(bad_loop, eloop_dir) is False, bad_loop
-        assert sc_mod._inside(eloop_dir / "sub", bad_loop) is False, bad_loop
+    for use_fallback in (False, True):
+        with monkeypatch.context() as mp_am:
+            if use_fallback:
+                mp_am.setattr(paths, "_NATIVE_ALLOW_MISSING", None)
+            for bad_loop in (
+                eloop_a,
+                eloop_a / "child",
+                missing_dotdot_loop,
+                missing_dotdot_loop_up,
+                missing_dotdot_loop_ok,
+                sym_bypass,
+                abs_loop_sym,
+            ):
+                with pytest.raises((OSError, RuntimeError)):
+                    paths.resolve_reject_eloop(bad_loop)
+                assert paths.is_cwd_or_home(bad_loop) is True, (use_fallback, bad_loop)
+                assert paths.is_temp_root(bad_loop) is False, (use_fallback, bad_loop)
+                assert sc_mod._inside(bad_loop, eloop_dir) is False, (use_fallback, bad_loop)
+                assert sc_mod._inside(eloop_dir / "sub", bad_loop) is False, (use_fallback, bad_loop)
+            for bad_enotdir in (missing_regfile_up, missing_regfile_child):
+                with pytest.raises(NotADirectoryError):
+                    paths.resolve_reject_eloop(bad_enotdir)
+            resolved_eloop_dir = eloop_dir.resolve(strict=True)
+            resolved_okdir = eloop_okdir.resolve(strict=True)
+            assert paths.resolve_reject_eloop(eloop_okdir) == resolved_okdir
+            assert (
+                paths.resolve_reject_eloop(eloop_dir / "plain_missing")
+                == resolved_eloop_dir / "plain_missing"
+            )
+            assert (
+                paths.resolve_reject_eloop(eloop_dir / "plain_missing" / ".." / "okdir")
+                == resolved_okdir
+            )
+            assert (
+                paths.resolve_reject_eloop(dangling_rel)
+                == resolved_eloop_dir / "does_not_exist"
+            )
+            assert (
+                paths.resolve_reject_eloop(dangling_abs)
+                == resolved_eloop_dir / "abs_does_not_exist"
+            )
+            assert (
+                paths.resolve_reject_eloop(sym_dot)
+                == resolved_eloop_dir / "missing_dot"
+            )
+            # Re-visiting a cached non-loop symlink succeeds instead of false-flagging ELOOP.
+            assert (
+                paths.resolve_reject_eloop(
+                    dir_link / "missing" / ".." / ".." / "dir_link" / "missing2"
+                )
+                == resolved_okdir / "missing2"
+            )
+            with monkeypatch.context() as mp_rel:
+                mp_rel.chdir(eloop_dir)
+                assert (
+                    paths.resolve_reject_eloop(Path("rel_missing_c109/sub"))
+                    == resolved_eloop_dir / "rel_missing_c109" / "sub"
+                )
 
     sc_home = tmp_path / "r109-sc-home"
     sc_state = tmp_path / "r109-sc-state"

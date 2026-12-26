@@ -44,6 +44,9 @@ def test_doc_and_code_rows_match() -> None:
         for row in state_contract.CONTRACT
     ]
     assert table_rows() == expected
+    # COLD-R110-N2: stale `.drain.*` pattern is removed from both doc and code contract.
+    assert ".drain." not in artifact.read_text(encoding="utf-8")
+    assert all(".drain." not in row.resolved_under for row in state_contract.CONTRACT)
 
 
 def test_contract_has_one_row_per_path_and_a_known_owner() -> None:
@@ -772,3 +775,21 @@ def test_cycle52_r52_n1_tilde_double_slash_contained_in_home(
     assert len(state_contract.CONTRACT) == 27
     assert len(state_contract.COMPAT_WRITES) == 4
     assert len(state_contract.AUDITOR_ALLOWED_TOP) == 17
+
+    # 5) R110-COD-B1 / R110-SEC-M1: state_contract._inside rejects missing/../loop/..
+    #    and symlink-target bypasses on both native ALLOW_MISSING and fallback paths.
+    sc_loop_dir = tmp_path / "r110-sc-eloop"
+    sc_loop_dir.mkdir()
+    (sc_loop_dir / "a").symlink_to("b")
+    (sc_loop_dir / "b").symlink_to("a")
+    (sc_loop_dir / "okdir").mkdir()
+    sc_sym_bypass = sc_loop_dir / "sym_bypass"
+    sc_sym_bypass.symlink_to("missing/../a/../okdir")
+    sc_missing_up = sc_loop_dir / "missing" / ".." / "a" / ".."
+    for use_fallback in (False, True):
+        with monkeypatch.context() as mp_sc_fb:
+            if use_fallback:
+                mp_sc_fb.setattr(paths, "_NATIVE_ALLOW_MISSING", None)
+            for bad_cand in (sc_missing_up, sc_sym_bypass):
+                assert state_contract._inside(bad_cand, sc_loop_dir) is False
+                assert state_contract._inside(sc_loop_dir / "okdir", bad_cand) is False
