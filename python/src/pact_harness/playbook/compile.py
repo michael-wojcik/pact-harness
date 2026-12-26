@@ -46,7 +46,7 @@ _PLUGIN_ROOT_TOKEN = "${CLAUDE_PLUGIN_ROOT}"
 _COMMAND_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 _LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 _UNSAFE_PATH_CONTROL_RE = re.compile(
-    r"[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
 )
 
 _PLATFORM_NOTES = {
@@ -520,19 +520,41 @@ def _read(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")
     except OSError as exc:
-        raise PlaybookError(f"cannot read {path}: {exc}") from exc
+        raise PlaybookError(
+            f"cannot read {_sanitize_playbook_text(path)}: {_sanitize_playbook_text(exc)}"
+        ) from exc
 
 
 def _resolve_contained(path: Path, root: Path) -> Path:
-    """Resolve ``path`` strictly inside ``root``, rejecting escaping or broken symlinks (R43-C-B2)."""
+    """Resolve ``path`` strictly inside ``root``, rejecting escaping/broken symlinks and unsafe path chars (R43-C-B2 / COLD-R108-N1)."""
     try:
         resolved = path.resolve(strict=True)
-    except (OSError, RuntimeError) as exc:
-        raise PlaybookError(f"cannot resolve {path}: {exc}") from exc
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise PlaybookError(
+            f"cannot resolve {_sanitize_playbook_text(path)}: {_sanitize_playbook_text(exc)}"
+        ) from exc
     if not resolved.is_relative_to(root):
         raise PlaybookError(
-            f"playbook source {path} resolves outside {root} ({resolved}); refusing escaping symlink"
+            f"playbook source {_sanitize_playbook_text(path)} resolves outside "
+            f"{_sanitize_playbook_text(root)} ({_sanitize_playbook_text(resolved)}); "
+            "refusing escaping symlink"
         )
+    for candidate in (str(path), str(resolved)):
+        if _LONE_SURROGATE_RE.search(candidate):
+            raise PlaybookError(
+                "playbook source path must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_playbook_text(candidate)}"
+            )
+        if _UNSAFE_PATH_CONTROL_RE.search(candidate):
+            raise PlaybookError(
+                "playbook source path must not contain control or bidi characters: "
+                f"{_sanitize_playbook_text(candidate)}"
+            )
+        if any(ch != " " and ch.isspace() for ch in candidate):
+            raise PlaybookError(
+                "playbook source path must not contain non-ASCII-space whitespace: "
+                f"{_sanitize_playbook_text(candidate)!r}"
+            )
     return resolved
 
 

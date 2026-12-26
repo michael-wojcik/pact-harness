@@ -498,6 +498,13 @@ def test_r43_c_b2_compile_playbook_rejects_escaping_agent_and_command_symlinks(
         ("bidi_alm", "bad\u061cdir", "control or bidi", "\u061c"),
         ("newline", "bad\ndir", "control or bidi", "\n"),
         ("del", "bad\x7fdir", "control or bidi", "\x7f"),
+        # R108-ARCH-S1 / R108-SEC-L1 / R108-COD-S1: C1 controls (\x80-\x9f) and \u2028/\u2029
+        ("c1_csi", "bad\x9b31mdir", "control or bidi", "\x9b"),
+        ("c1_start", "bad\x80dir", "control or bidi", "\x80"),
+        ("c1_nel", "bad\x85dir", "control or bidi", "\x85"),
+        ("c1_end", "bad\x9fdir", "control or bidi", "\x9f"),
+        ("line_sep", "bad\u2028dir", "control or bidi", "\u2028"),
+        ("para_sep", "bad\u2029dir", "control or bidi", "\u2029"),
     ):
         bad_target = _make_minimal_plugin(f"{bad_dir_name}/pact-plugin")
         bad_link = tmp_path / f"clean-link-{label}"
@@ -507,11 +514,128 @@ def test_r43_c_b2_compile_playbook_rejects_escaping_agent_and_command_symlinks(
         if forbidden_ch is not None:
             assert forbidden_ch not in str(bad_exc.value), (label, repr(str(bad_exc.value)))
 
+    # Unresolvable root with C1 CSI and \u2028 must strip both via _sanitize_playbook_text
+    with pytest.raises(PlaybookError, match="cannot resolve plugin root") as missing_c1_exc:
+        compile_playbook(Path(f"{tmp_path}/missing\x9b31m\u2028\u2029root"), platform="antigravity")
+    missing_c1_msg = str(missing_c1_exc.value)
+    assert "\x9b" not in missing_c1_msg, repr(missing_c1_msg)
+    assert "\u2028" not in missing_c1_msg, repr(missing_c1_msg)
+    assert "\u2029" not in missing_c1_msg, repr(missing_c1_msg)
+
+    # 13) COLD-R108-N1: child source filenames under agents/, commands/, skills/, protocols/,
+    #     reference/ must reject lone UTF-16 surrogates, C1/C0/bidi/\u2028/\u2029 controls, and
+    #     non-ASCII-space whitespace (both raw entry path and resolved internal symlink target),
+    #     with sanitized PlaybookError output.
+    child_surr_root = _make_minimal_plugin("child-surr-agent")
+    child_surr_bytes = os.fsencode(child_surr_root) + b"/agents/bad_\x80.md"
+    child_surr_created = False
+    try:
+        with open(child_surr_bytes, "wb") as fh:
+            fh.write(b"---\nname: bad-agent\ndescription: bad\n---\nBody.\n")
+        child_surr_created = True
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+    if child_surr_created:
+        with pytest.raises(PlaybookError, match="lone UTF-16 surrogate") as child_surr_exc:
+            compile_playbook(child_surr_root, platform="antigravity")
+        child_surr_msg = str(child_surr_exc.value)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in child_surr_msg), repr(child_surr_msg)
+        assert "\ufffd" in child_surr_msg, repr(child_surr_msg)
+
+        # Internal symlink with raw surrogate name pointing to a clean file -> rejected on raw path
+        raw_sym_root = _make_minimal_plugin("child-surr-raw-sym")
+        os.symlink(
+            b"pact-backend-coder.md",
+            os.fsencode(raw_sym_root) + b"/agents/bad_raw_\x80.md",
+        )
+        with pytest.raises(PlaybookError, match="lone UTF-16 surrogate") as raw_sym_exc:
+            compile_playbook(raw_sym_root, platform="antigravity")
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(raw_sym_exc.value))
+        assert "\ufffd" in str(raw_sym_exc.value)
+
+        # Clean symlink pointing to an internal file with a surrogate target name -> rejected on resolved path
+        res_sym_root = _make_minimal_plugin("child-surr-res-sym")
+        os.makedirs(os.fsencode(res_sym_root) + b"/internal", exist_ok=True)
+        res_target = os.fsencode(res_sym_root) + b"/internal/target_\x80.md"
+        with open(res_target, "wb") as fh:
+            fh.write(b"---\nname: target-agent\ndescription: t\n---\nBody.\n")
+        os.symlink(res_target, os.fsencode(res_sym_root) + b"/agents/clean-link.md")
+        with pytest.raises(PlaybookError, match="lone UTF-16 surrogate") as res_sym_exc:
+            compile_playbook(res_sym_root, platform="antigravity")
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(res_sym_exc.value))
+        assert "\ufffd" in str(res_sym_exc.value)
+
+        # Broken surrogate child symlink -> sanitized cannot-resolve error with zero raw surrogates
+        dangling_surr_root = _make_minimal_plugin("child-surr-dangling")
+        os.symlink(b"missing_\x80.md", os.fsencode(dangling_surr_root) + b"/agents/dangling_\x80.md")
+        with pytest.raises(PlaybookError, match="cannot resolve") as dang_surr_exc:
+            compile_playbook(dangling_surr_root, platform="antigravity")
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(dang_surr_exc.value))
+        assert "\ufffd" in str(dang_surr_exc.value)
+
+        # Escaping surrogate child symlink -> sanitized resolves-outside error with zero raw surrogates
+        esc_surr_root = _make_minimal_plugin("child-surr-escaping")
+        os.symlink(
+            os.fsencode(outside_agent),
+            os.fsencode(esc_surr_root) + b"/agents/escaping_\x80.md",
+        )
+        with pytest.raises(PlaybookError, match="resolves outside") as esc_surr_exc:
+            compile_playbook(esc_surr_root, platform="antigravity")
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(esc_surr_exc.value))
+        assert "\ufffd" in str(esc_surr_exc.value)
+
+    # Direct _resolve_contained ValueError (embedded NUL) and _read OSError sanitization
+    from pact_harness.playbook.compile import _read, _resolve_contained
+
+    with pytest.raises(PlaybookError, match="cannot resolve") as rc_nul_exc:
+        _resolve_contained(Path(f"{clean}/agents/bad\udc80\x00\x9b.md"), clean.resolve())
+    rc_nul_msg = str(rc_nul_exc.value)
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in rc_nul_msg)
+    assert "\x00" not in rc_nul_msg and "\x9b" not in rc_nul_msg and "\ufffd" in rc_nul_msg
+
+    with pytest.raises(PlaybookError, match="cannot read") as read_err_exc:
+        _read(Path(f"{clean}/agents/missing_\udc80\x9b31m.md"))
+    read_err_msg = str(read_err_exc.value)
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in read_err_msg)
+    assert "\x9b" not in read_err_msg and "\ufffd" in read_err_msg
+
+    for subdir, filename, content, expected_pat, forbidden_ch in (
+        ("agents", "bad\x9b31m.md", "---\nname: a\ndescription: a\n---\nBody.\n", "control or bidi", "\x9b"),
+        ("agents", "bad\u2028.md", "---\nname: a\ndescription: a\n---\nBody.\n", "control or bidi", "\u2028"),
+        ("agents", "bad\u00a0.md", "---\nname: a\ndescription: a\n---\nBody.\n", "non-ASCII-space whitespace", None),
+        ("commands", "bad\x9b31m.md", "---\ndescription: c\n---\nBody.\n", "control or bidi", "\x9b"),
+        ("commands", "bad\u2029.md", "---\ndescription: c\n---\nBody.\n", "control or bidi", "\u2029"),
+        ("commands", "bad\u00a0.md", "---\ndescription: c\n---\nBody.\n", "non-ASCII-space whitespace", None),
+        ("skills/bad\x9b31m", "SKILL.md", "---\nname: s\ndescription: s\n---\nBody.\n", "control or bidi", "\x9b"),
+        ("skills/bad\u2028", "SKILL.md", "---\nname: s\ndescription: s\n---\nBody.\n", "control or bidi", "\u2028"),
+        ("skills/bad\u00a0", "SKILL.md", "---\nname: s\ndescription: s\n---\nBody.\n", "non-ASCII-space whitespace", None),
+        ("protocols", "bad\x9b31m.md", "# Proto\n", "control or bidi", "\x9b"),
+        ("protocols", "bad\u2028.md", "# Proto\n", "control or bidi", "\u2028"),
+        ("protocols", "bad\u00a0.md", "# Proto\n", "non-ASCII-space whitespace", None),
+        ("reference", "bad\x9b31m.md", "# Ref\n", "control or bidi", "\x9b"),
+        ("reference", "bad\u2029.md", "# Ref\n", "control or bidi", "\u2029"),
+        ("reference", "bad\u00a0.md", "# Ref\n", "non-ASCII-space whitespace", None),
+    ):
+        child_root = _make_minimal_plugin(
+            f"child-{subdir.replace('/', '-')}-{abs(hash((subdir, filename))) % 100000}"
+        )
+        target_file = child_root / subdir / filename
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        target_file.write_text(content, encoding="utf-8")
+        with pytest.raises(PlaybookError, match=expected_pat) as child_exc:
+            compile_playbook(child_root, platform="antigravity")
+        if forbidden_ch is not None:
+            assert forbidden_ch not in str(child_exc.value), (subdir, filename, repr(str(child_exc.value)))
+
     # Positive contrast: clean ASCII symlink to valid plugin containing ordinary ASCII spaces succeeds
     spaced_target = _make_minimal_plugin("clean ascii space/pact-plugin")
+    (spaced_target / "protocols").mkdir()
+    (spaced_target / "protocols" / "my proto.md").write_text("# My Proto\n", encoding="utf-8")
     clean_link = tmp_path / "clean-ascii-link"
     clean_link.symlink_to(spaced_target, target_is_directory=True)
     compiled_via_link = compile_playbook(clean_link, platform="antigravity")
     assert len(compiled_via_link.personas) == 1
     assert len(compiled_via_link.commands) == 1
+    assert compiled_via_link.protocols == ("my proto",)
     assert compiled_via_link.plugin_root == str(spaced_target.resolve())

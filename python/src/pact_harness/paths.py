@@ -58,12 +58,12 @@ def _expanded(value: str, home: Path) -> Path:
 
 
 _UNSAFE_PATH_CONTROL_RE = re.compile(
-    r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]"
 )
 
 
 def _has_unsafe_control_char(text: str) -> bool:
-    """Return True when ``text`` contains C0, DEL/C1, line-separator, or bidi control chars."""
+    """Return True when ``text`` contains C0, DEL/C1, line-separator, bidi, or lone surrogate chars."""
     return bool(_UNSAFE_PATH_CONTROL_RE.search(text))
 
 
@@ -72,10 +72,10 @@ def resolve_safe_home(
     env: Mapping[str, str] | None = None,
     home: Path | str | None = None,
 ) -> Path:
-    """Resolve user home directory strictly, rejecting empty, whitespace, NUL, control-char, or non-absolute values.
+    """Resolve user home directory strictly, rejecting empty, whitespace, NUL, control/surrogate, or non-absolute values.
 
     Precedence:
-      1. Explicit ``home`` parameter (validated as non-empty, NUL/control-free, and absolute without stripping).
+      1. Explicit ``home`` parameter (validated as non-empty, NUL/control/surrogate-free, and absolute without stripping).
       2. Explicit ``env["HOME"]`` when ``env is not None and env is not os.environ and "HOME" in env``
          (never delegates to ``os.environ`` or ``Path.home()``).
       3. Ambient ``os.environ["HOME"]`` validation (including when ``env is None``, ``env is os.environ``,
@@ -85,72 +85,52 @@ def resolve_safe_home(
     ``Path(raw_home).is_absolute()`` is tested on the unstripped string so leading-whitespace
     values like ``HOME=" /tmp/evil"`` fail closed as non-absolute rather than resolving to ``/tmp/evil``.
     """
+    def _scrub(text: str) -> str:
+        if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
+            return text
+        return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in text)
+
+    def _validate_home_text(raw: str, *, nul_label: str = "HOME", check_blank: bool = True) -> Path:
+        if any(ch != " " and ch.isspace() for ch in raw):
+            raise ValueError(
+                f"HOME must not contain non-ASCII-space whitespace: {_scrub(raw)!r}"
+            )
+        if check_blank and not raw.strip():
+            raise ValueError("HOME is empty or whitespace")
+        if "\x00" in raw:
+            raise ValueError(f"{nul_label} must not contain NUL byte")
+        if any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw):
+            raise ValueError(
+                f"HOME must not contain lone UTF-16 surrogates: {_scrub(raw)!r}"
+            )
+        if _has_unsafe_control_char(raw):
+            raise ValueError(f"HOME must not contain control characters: {_scrub(raw)!r}")
+        candidate = Path(raw)
+        if not candidate.is_absolute():
+            raise ValueError(f"home directory {_scrub(raw)!r} is not absolute")
+        return candidate
+
     if home is not None:
         raw_home = os.fspath(home)
         if not isinstance(raw_home, str):
             raise ValueError("HOME is empty or whitespace")
-        if any(ch != " " and ch.isspace() for ch in raw_home):
-            raise ValueError(
-                f"HOME must not contain non-ASCII-space whitespace: {raw_home!r}"
-            )
-        if not raw_home.strip():
-            raise ValueError("HOME is empty or whitespace")
-        if "\x00" in raw_home:
-            raise ValueError("HOME must not contain NUL byte")
-        if _has_unsafe_control_char(raw_home):
-            raise ValueError(f"HOME must not contain control characters: {raw_home!r}")
-        candidate = Path(raw_home)
-        if not candidate.is_absolute():
-            raise ValueError(f"home directory {raw_home!r} is not absolute")
-        return candidate
+        return _validate_home_text(raw_home)
 
     if env is not None and env is not os.environ and "HOME" in env:
         env_home = env["HOME"]
         if not isinstance(env_home, str):
             raise ValueError("HOME is empty or whitespace")
-        if any(ch != " " and ch.isspace() for ch in env_home):
-            raise ValueError(
-                f"HOME must not contain non-ASCII-space whitespace: {env_home!r}"
-            )
-        if not env_home.strip():
-            raise ValueError("HOME is empty or whitespace")
-        if "\x00" in env_home:
-            raise ValueError("HOME must not contain NUL byte")
-        if _has_unsafe_control_char(env_home):
-            raise ValueError(f"HOME must not contain control characters: {env_home!r}")
-        candidate = Path(env_home)
-        if not candidate.is_absolute():
-            raise ValueError(f"home directory {env_home!r} is not absolute")
-        return candidate
+        return _validate_home_text(env_home)
 
     os_home = os.environ.get("HOME")
     if os_home is not None:
-        if any(ch != " " and ch.isspace() for ch in os_home):
-            raise ValueError(
-                f"HOME must not contain non-ASCII-space whitespace: {os_home!r}"
-            )
-        if not os_home.strip():
-            raise ValueError("HOME is empty or whitespace")
-        if "\x00" in os_home:
-            raise ValueError("HOME must not contain NUL byte")
-        if _has_unsafe_control_char(os_home):
-            raise ValueError(f"HOME must not contain control characters: {os_home!r}")
-        candidate = Path(os_home)
-        if not candidate.is_absolute():
-            raise ValueError(f"home directory {os_home!r} is not absolute")
+        _validate_home_text(os_home)
 
     resolved = Path.home()
     resolved_str = str(resolved)
     if "\x00" in resolved_str:
         raise ValueError("home directory must not contain NUL byte")
-    if any(ch != " " and ch.isspace() for ch in resolved_str):
-        raise ValueError(
-            f"HOME must not contain non-ASCII-space whitespace: {resolved_str!r}"
-        )
-    if _has_unsafe_control_char(resolved_str):
-        raise ValueError(f"HOME must not contain control characters: {resolved_str!r}")
-    if not resolved.is_absolute():
-        raise ValueError(f"home directory {resolved_str!r} is not absolute")
+    _validate_home_text(resolved_str, nul_label="home directory", check_blank=False)
     return resolved
 
 
@@ -163,9 +143,14 @@ def expand_tilde_path_strict(
     """Expand ``~`` strictly against validated ``HOME`` without escaping ``$HOME`` on ``~//<abs>``.
 
     Raises:
-      - ``ValueError``: NUL byte, C0/DEL/C1 or bidi/line-separator control character, non-ASCII-space whitespace, empty/whitespace/relative/leading-space ``HOME``, or unexpanded/non-absolute ``~`` result.
+      - ``ValueError``: NUL byte, C0/DEL/C1/bidi/line-separator control or lone UTF-16 surrogate character, non-ASCII-space whitespace, empty/whitespace/relative/leading-space ``HOME``, or unexpanded/non-absolute ``~`` result.
       - ``RuntimeError`` / ``OSError``: OS/pwd failure when expanding an explicit ``~user`` prefix (e.g. unknown user).
     """
+    def _scrub(text: str) -> str:
+        if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
+            return text
+        return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in text)
+
     raw_text = os.fspath(raw_value)
     if not isinstance(raw_text, str):
         raise ValueError(f"path must be a string or Path, got {type(raw_value).__name__}")
@@ -173,10 +158,14 @@ def expand_tilde_path_strict(
         raise ValueError("path must not contain NUL byte")
     if any(ch != " " and ch.isspace() for ch in raw_text):
         raise ValueError(
-            f"path must not contain non-ASCII-space whitespace: {raw_text!r}"
+            f"path must not contain non-ASCII-space whitespace: {_scrub(raw_text)!r}"
+        )
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw_text):
+        raise ValueError(
+            f"path must not contain lone UTF-16 surrogates: {_scrub(raw_text)!r}"
         )
     if _has_unsafe_control_char(raw_text):
-        raise ValueError(f"path must not contain control characters: {raw_text!r}")
+        raise ValueError(f"path must not contain control characters: {_scrub(raw_text)!r}")
     if raw_text == "~":
         return resolve_safe_home(env=env, home=home)
     if raw_text.startswith(("~/", "~\\")):
@@ -187,14 +176,18 @@ def expand_tilde_path_strict(
         expanded = Path(raw_text).expanduser()
         expanded_text = str(expanded)
         if "\x00" in expanded_text or expanded_text.startswith("~") or not expanded.is_absolute():
-            raise ValueError(f"unexpandable home prefix {raw_text!r}")
+            raise ValueError(f"unexpandable home prefix {_scrub(raw_text)!r}")
         if any(ch != " " and ch.isspace() for ch in expanded_text):
             raise ValueError(
-                f"expanded path must not contain non-ASCII-space whitespace: {expanded_text!r}"
+                f"expanded path must not contain non-ASCII-space whitespace: {_scrub(expanded_text)!r}"
+            )
+        if any(0xD800 <= ord(ch) <= 0xDFFF for ch in expanded_text):
+            raise ValueError(
+                f"expanded path must not contain lone UTF-16 surrogates: {_scrub(expanded_text)!r}"
             )
         if _has_unsafe_control_char(expanded_text):
             raise ValueError(
-                f"expanded path must not contain control characters: {expanded_text!r}"
+                f"expanded path must not contain control characters: {_scrub(expanded_text)!r}"
             )
         return expanded
     return Path(raw_text)
@@ -250,22 +243,31 @@ def plugin_dir(base: Path) -> Path:
 def _resolve_raw_env_override(raw: str, var_name: str) -> str | None:
     """Validate an env path override without stripping trailing POSIX ASCII spaces (COLD-R93-B2).
 
-    NUL bytes, non-ASCII whitespace (including pure NBSP ``\\u00a0``), and C0/DEL/C1 or
-    bidi/line-separator control characters are rejected BEFORE checking blankness so only
-    empty or pure ASCII-space strings fall back as unset.
+    NUL bytes, non-ASCII whitespace (including pure NBSP ``\\u00a0``), lone UTF-16 surrogates,
+    and C0/DEL/C1 or bidi/line-separator control characters are rejected BEFORE checking
+    blankness so only empty or pure ASCII-space strings fall back as unset.
     """
+    def _scrub(text: str) -> str:
+        if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
+            return text
+        return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in text)
+
     if "\x00" in raw:
         raise ValueError(f"{var_name} must not contain NUL byte")
     if any(ch != " " and ch.isspace() for ch in raw):
         raise ValueError(
-            f"{var_name} must not contain non-ASCII-space whitespace: {raw!r}"
+            f"{var_name} must not contain non-ASCII-space whitespace: {_scrub(raw)!r}"
+        )
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw):
+        raise ValueError(
+            f"{var_name} must not contain lone UTF-16 surrogates: {_scrub(raw)!r}"
         )
     if _has_unsafe_control_char(raw):
-        raise ValueError(f"{var_name} must not contain control characters: {raw!r}")
+        raise ValueError(f"{var_name} must not contain control characters: {_scrub(raw)!r}")
     if not raw.strip():
         return None
     if raw != raw.lstrip():
-        raise ValueError(f"{var_name} must not have leading whitespace: {raw!r}")
+        raise ValueError(f"{var_name} must not have leading whitespace: {_scrub(raw)!r}")
     return raw
 
 

@@ -147,6 +147,11 @@ def _safe_expanduser(
     try:
         return expand_tilde_path_strict(raw_value, env=env, home=home)
     except ValueError as exc:
+        detail = _sanitize_note_text(exc)
+        if "surrogate" in detail.lower():
+            raise AntigravityInstallError(
+                f"cannot expand home directory in {field_name}: {detail}{hint}"
+            ) from exc
         raise AntigravityInstallError(
             f"cannot expand home directory in {field_name}: "
             f"unexpandable home prefix {_sanitize_note_text(raw_text)!r}{hint}"

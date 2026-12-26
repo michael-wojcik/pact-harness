@@ -34,12 +34,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Sequence
 
+from ..adapters._antigravity_warm import _validate_warm_socket
 from ..adapters.antigravity_bridge import (
     DEFAULT_ENFORCE_GATES,
     DEFAULT_MODE,
     DEFAULT_ROLE,
     INCOMPATIBLE_ENFORCE_GATES,
     MATRIX_GATE_IDS,
+    UnsafeStatePathError,
     assert_no_control_chars_in_path as assert_no_control_chars_in_path,
     optional_path as optional_path,
 )
@@ -1258,13 +1260,15 @@ def _reconcile_effective_policy(
                 f"{', '.join(pruned_shadow_or_off)}"
             )
 
-    # R03-BLK-03 & R04-BLK-01: reconcile stale per-gate overrides and enforceGates
-    # on explicit mode transitions.
-    if mode == "off" and reconciled_gates:
+    # R03-BLK-03, R04-BLK-01 & COLD-R108-S3: reconcile stale per-gate overrides
+    # and enforceGates whenever effective_mode == "off" (both explicit --mode off
+    # and plain reinstalls over hand-edited mode="off") and on explicit --mode shadow.
+    if effective_mode == "off" and reconciled_gates:
         cleared_off = sorted(reconciled_gates)
         reconciled_gates = {}
+        mode_label = "--mode off" if mode == "off" else "mode='off'"
         notes.append(
-            "--mode off cleared existing per-gate gates override(s): "
+            f"{mode_label} cleared existing per-gate gates override(s): "
             f"{', '.join(cleared_off)}"
         )
     elif mode == "shadow":
@@ -1561,70 +1565,25 @@ def _preflight_rules_md_size(
                 )
 
 
-def _validate_preserved_warm_socket(warm_path: Path) -> None:
-    """Validate preserved ``warmSocket`` leaf and parent against runtime ``_validate_warm_socket`` rules (COLD-R107-S1)."""
+def _validate_preserved_warm_socket(
+    warm_path: Path,
+    *,
+    state_root: Path | None = None,
+    warm_worker: bool = True,
+) -> None:
+    """Validate preserved ``warmSocket`` via runtime ``_validate_warm_socket`` (R108-SEC-M3 / COLD-R108-S1)."""
     reset_hint = "; run `pact install antigravity --reset` to restore the defaults"
-    leaf_st: os.stat_result | None = None
     try:
-        leaf_st = os.lstat(warm_path)
-    except FileNotFoundError:
-        leaf_st = None
-    except (OSError, ValueError) as exc:
+        _validate_warm_socket(
+            warm_path,
+            state_root=state_root,
+            allow_missing_permissive_owned_parent=bool(warm_worker),
+        )
+    except (UnsafeStatePathError, OSError, ValueError) as exc:
         raise AntigravityInstallError(
-            f"preserved warmSocket {_sanitize_note_text(warm_path)} is not a valid socket path "
-            f"({_sanitize_note_text(exc)}){reset_hint}"
+            f"preserved warmSocket {_sanitize_note_text(warm_path)} is invalid: "
+            f"{_sanitize_note_text(exc)}{reset_hint}"
         ) from exc
-    if leaf_st is not None:
-        if not stat.S_ISSOCK(leaf_st.st_mode):
-            raise AntigravityInstallError(
-                f"preserved warmSocket {_sanitize_note_text(warm_path)} is not a Unix domain socket{reset_hint}"
-            )
-        if hasattr(os, "geteuid") and leaf_st.st_uid != os.geteuid():
-            raise AntigravityInstallError(
-                f"preserved warmSocket {_sanitize_note_text(warm_path)} is owned by uid {leaf_st.st_uid}{reset_hint}"
-            )
-        leaf_mode = stat.S_IMODE(leaf_st.st_mode)
-        if (leaf_mode & 0o7000) != 0:
-            raise AntigravityInstallError(
-                f"preserved warmSocket {_sanitize_note_text(warm_path)} has special mode bits {oct(leaf_mode)}{reset_hint}"
-            )
-        if (leaf_mode & 0o077) != 0:
-            raise AntigravityInstallError(
-                f"preserved warmSocket {_sanitize_note_text(warm_path)} has overly permissive mode {oct(leaf_mode)}{reset_hint}"
-            )
-
-    parent = warm_path.parent
-    try:
-        parent_st = os.lstat(parent)
-    except FileNotFoundError:
-        return
-    except (OSError, ValueError) as exc:
-        raise AntigravityInstallError(
-            f"preserved warmSocket parent {_sanitize_note_text(parent)} is not a valid directory path "
-            f"({_sanitize_note_text(exc)}){reset_hint}"
-        ) from exc
-    if not stat.S_ISDIR(parent_st.st_mode):
-        raise AntigravityInstallError(
-            f"preserved warmSocket parent {_sanitize_note_text(parent)} is not a directory{reset_hint}"
-        )
-    if hasattr(os, "geteuid") and parent_st.st_uid != os.geteuid():
-        raise AntigravityInstallError(
-            f"preserved warmSocket parent {_sanitize_note_text(parent)} is owned by uid {parent_st.st_uid}{reset_hint}"
-        )
-    parent_mode = stat.S_IMODE(parent_st.st_mode)
-    if (parent_mode & 0o7000) != 0:
-        raise AntigravityInstallError(
-            f"preserved warmSocket parent {_sanitize_note_text(parent)} has special mode bits {oct(parent_mode)}{reset_hint}"
-        )
-    if parent.name == "pact-harness":
-        if (parent_mode & 0o022) != 0:
-            raise AntigravityInstallError(
-                f"preserved warmSocket parent {_sanitize_note_text(parent)} has overly permissive mode {oct(parent_mode)}{reset_hint}"
-            )
-    elif (parent_mode & 0o077) != 0:
-        raise AntigravityInstallError(
-            f"preserved warmSocket parent {_sanitize_note_text(parent)} has overly permissive mode {oct(parent_mode)}{reset_hint}"
-        )
 
 
 def preflight_install_destination(
@@ -1869,7 +1828,7 @@ def preflight_install_destination(
             existing_state_root,
             existing_warm_socket,
             existing_python,
-            _existing_warm_worker,
+            existing_warm_worker,
         ) = _parse_preserved_config(
             existing_raw,
             config_path,
@@ -1931,7 +1890,16 @@ def preflight_install_destination(
                 env=env,
                 home=home,
             )
-            _validate_preserved_warm_socket(normalized_warm)
+            effective_preflight_state_root = (
+                normalized_explicit_state
+                if normalized_explicit_state is not None
+                else preserved_state_root
+            )
+            _validate_preserved_warm_socket(
+                normalized_warm,
+                state_root=effective_preflight_state_root,
+                warm_worker=existing_warm_worker,
+            )
     else:
         (
             effective_mode,
@@ -2299,6 +2267,7 @@ def install_antigravity(
         else:
             effective_state_root = None
 
+        effective_warm_worker = existing_warm_worker
         if existing_warm_socket is not None:
             effective_warm_socket = _normalize_config_path(
                 existing_warm_socket,
@@ -2308,8 +2277,11 @@ def install_antigravity(
                 env=env,
                 home=home,
             )
-            _validate_preserved_warm_socket(effective_warm_socket)
-        effective_warm_worker = existing_warm_worker
+            _validate_preserved_warm_socket(
+                effective_warm_socket,
+                state_root=effective_state_root,
+                warm_worker=effective_warm_worker,
+            )
         preserved_python = existing_python
     else:
         effective_mode = mode if mode is not None else default_mode

@@ -353,8 +353,12 @@ def _entries(root: Path) -> tuple[tuple[str, Path], ...]:
 
 def _resolve_plugin_root(plugin_root: Path) -> Path:
     """Resolve ``plugin_root``, converting OS/loop/NUL errors into ``TreeUnstableError``."""
+    target = Path(plugin_root)
     try:
-        return Path(plugin_root).resolve()
+        try:
+            return target.resolve(strict=True)
+        except FileNotFoundError:
+            return target.resolve(strict=False)
     except (OSError, RuntimeError, ValueError) as exc:
         raise TreeUnstableError(f"cannot resolve plugin root {plugin_root}: {exc}") from exc
 
@@ -605,6 +609,16 @@ def ensure_adapter_socket_parent(socket_path: Path, adapter_state_root: Path | s
             raise _private_dir_error(
                 Path(_scrub_surrogates(raw_text)),
                 "path must not contain NUL or lone UTF-16 surrogate characters",
+            )
+        raw_parts = (
+            raw_text.replace(os.altsep, "/").split("/")
+            if os.altsep
+            else raw_text.split("/")
+        )
+        if any(seg in (".", "..") for seg in raw_parts):
+            raise _private_dir_error(
+                Path(raw_text),
+                "path must not contain relative '.' or '..' segments",
             )
     try:
         abs_socket_text = os.path.abspath(raw_socket_text)
@@ -1003,12 +1017,22 @@ def stale_findings_for_socket(
     rec_path = identity_record_path(socket_path)
     if state_root is not None:
         try:
+            rec_parent = rec_path.parent
+            try:
+                resolved_rec_parent = rec_parent.resolve(strict=True)
+            except FileNotFoundError:
+                resolved_rec_parent = rec_parent.resolve(strict=False)
+            worker_dir = Path(state_root) / WORKER_DIR
+            try:
+                resolved_worker_dir = worker_dir.resolve(strict=True)
+            except FileNotFoundError:
+                resolved_worker_dir = worker_dir.resolve(strict=False)
             if (
-                rec_path.parent.resolve() == (Path(state_root) / WORKER_DIR).resolve()
+                resolved_rec_parent == resolved_worker_dir
                 and rec_path.name.endswith(".sock.identity.json")
             ):
                 return []
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):
             pass
     try:
         opened = read_regular_file(rec_path, max_bytes=WORKER_RECORD_MAX_BYTES)

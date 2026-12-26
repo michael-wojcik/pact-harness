@@ -652,6 +652,42 @@ def test_paths_json_reports_separate_memory(
     assert rc_l3p_none == cli.EXIT_OK, cap_l3p_none
     assert json.loads(cap_l3p_none.out)["plugin_root"] is None
 
+    # R108-COD-N1: _cmd_paths resolves find_harness_root() ONCE and threads harness_root into
+    # _resolve_cli_plugin_root -> _plugin_root_from -> resolve_plugin_root (no redundant walk).
+    fhr_calls: list[str] = []
+    real_cli_fhr = cli.find_harness_root
+    real_paths_fhr = paths.find_harness_root
+
+    def _spy_cli_fhr(*a: Any, **kw: Any) -> Path | None:
+        fhr_calls.append("cli")
+        return real_cli_fhr(*a, **kw)
+
+    def _spy_paths_fhr(*a: Any, **kw: Any) -> Path | None:
+        fhr_calls.append("paths")
+        return real_paths_fhr(*a, **kw)
+
+    with monkeypatch.context() as mp_fhr:
+        mp_fhr.delenv("PACT_PLUGIN_ROOT", raising=False)
+        mp_fhr.setattr(cli, "find_harness_root", _spy_cli_fhr)
+        mp_fhr.setattr(paths, "find_harness_root", _spy_paths_fhr)
+        rc_fhr = cli.main(["paths", "--json"])
+        cap_fhr = capsys.readouterr()
+    assert rc_fhr == cli.EXIT_OK, cap_fhr
+    assert fhr_calls == ["cli"], f"expected single find_harness_root call, got {fhr_calls}"
+
+    # Positive control (R108-TEST-B2): ordinary ASCII space in canonical plugin root target passes.
+    r108_space_target = r107_paths_root / "clean ascii space" / "pact-plugin"
+    (r108_space_target / "hooks").mkdir(parents=True)
+    (r108_space_target / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    r108_space_link = r107_paths_root / "sym-clean-space"
+    r108_space_link.symlink_to(r108_space_target, target_is_directory=True)
+    with monkeypatch.context() as mp_space_p:
+        mp_space_p.setenv("PACT_PLUGIN_ROOT", str(r108_space_link))
+        rc_space_p = cli.main(["paths", "--json"])
+        cap_space_p = capsys.readouterr()
+    assert rc_space_p == cli.EXIT_OK, cap_space_p
+    assert json.loads(cap_space_p.out)["plugin_root"] == str(r108_space_link)
+
 
 def test_paths_pact_home_precedes_claude_code_config_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -1199,7 +1235,13 @@ def test_doctor_antigravity_rejects_corrupt_oversized_and_non_dict_activation(
         }
     ).encode("utf-8")
     act_path.write_bytes(forged_activation)
+    act_path.chmod(0o600)
     harness_dir = act_path.parent
+    import stat as _act_stat_mod
+
+    from pact_harness import cli_antigravity as _cli_ag_mod
+
+    real_fstat = os.fstat
     try:
         for unsafe_label, unsafe_mode in (
             ("mode_0777", 0o777),
@@ -1210,6 +1252,12 @@ def test_doctor_antigravity_rejects_corrupt_oversized_and_non_dict_activation(
             ("mode_1700_sticky", 0o1700),
         ):
             harness_dir.chmod(unsafe_mode)
+            if (unsafe_mode & 0o7000) != 0 and (
+                _act_stat_mod.S_IMODE(os.stat(harness_dir).st_mode) & 0o7000
+            ) == 0:
+                # R108-TEST-N1: some OS/tmpfs mounts (e.g. macOS /tmp) strip SGID on chmod;
+                # mocked fstat below unconditionally covers all 3 special bits (0o4000/0o2000/0o1000).
+                continue
             code_u = cli.main(["doctor", "--adapter", "antigravity", "--json"])
             payload_u = json.loads(capsys.readouterr().out)
             assert code_u == cli.EXIT_PROBLEM, (unsafe_label, payload_u["errors"])
@@ -1220,11 +1268,33 @@ def test_doctor_antigravity_rejects_corrupt_oversized_and_non_dict_activation(
                 for err in payload_u["errors"]
             ), (unsafe_label, payload_u["errors"])
 
-        # Mocked foreign st_uid on <state_root>/pact-harness dir_fd -> rejected without parsing activation.
+        # R108-TEST-B3 (CAG-06) + R108-TEST-N1: mocked os.fstat unconditionally covers ALL 3
+        # special bits (0o4000 SUID, 0o2000 SGID, 0o1000 sticky) on <state_root>/pact-harness.
         harness_dir.chmod(0o700)
         real_dir_st = os.stat(harness_dir)
-        real_fstat = os.fstat
+        for sp_bit in (0o4000, 0o2000, 0o1000):
+            def _dir_special_fstat(fd: int, _bit: int = sp_bit) -> os.stat_result:
+                st = real_fstat(fd)
+                if st.st_ino == real_dir_st.st_ino and st.st_dev == real_dir_st.st_dev:
+                    fields = list(st)
+                    fields[0] = _act_stat_mod.S_IFDIR | _bit | 0o700
+                    return os.stat_result(fields)
+                return st
 
+            with monkeypatch.context() as mp_dsp:
+                mp_dsp.setattr(_cli_ag_mod.os, "fstat", _dir_special_fstat)
+                code_dsp = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                payload_dsp = json.loads(capsys.readouterr().out)
+            assert code_dsp == cli.EXIT_PROBLEM, (oct(sp_bit), payload_dsp["errors"])
+            assert payload_dsp["activation"] is None, (oct(sp_bit), payload_dsp["activation"])
+            assert payload_dsp["activation_error"] is not None, oct(sp_bit)
+            assert any(
+                err.startswith("antigravity_activation_unsafe_dir:")
+                and "special mode bits" in err
+                for err in payload_dsp["errors"]
+            ), (oct(sp_bit), payload_dsp["errors"])
+
+        # Mocked foreign st_uid on <state_root>/pact-harness dir_fd -> rejected without parsing activation.
         def _foreign_uid_fstat(fd: int) -> os.stat_result:
             st = real_fstat(fd)
             if st.st_ino == real_dir_st.st_ino and st.st_dev == real_dir_st.st_dev:
@@ -1232,8 +1302,6 @@ def test_doctor_antigravity_rejects_corrupt_oversized_and_non_dict_activation(
                 fields[4] = os.geteuid() + 1
                 return os.stat_result(fields)
             return st
-
-        from pact_harness import cli_antigravity as _cli_ag_mod
 
         with monkeypatch.context() as mp_uid:
             mp_uid.setattr(_cli_ag_mod.os, "fstat", _foreign_uid_fstat)
@@ -1247,9 +1315,80 @@ def test_doctor_antigravity_rejects_corrupt_oversized_and_non_dict_activation(
             for err in payload_uid["errors"]
         ), payload_uid["errors"]
 
-        # Positive contrasts: legacy 0o755 and private 0o700 pact-harness still pass and read activation.
-        for ok_label, ok_mode in (("legacy_0755", 0o755), ("private_0700", 0o700)):
-            harness_dir.chmod(ok_mode)
+        # R108-ARCH-S2 / R108-SEC-M2 / R108-COD-S2: antigravity-activation.json itself enforces
+        # same-UID, zero 0o7000 special bits, and zero 0o022 group/world-writable bits while allowing 0o600/0o644.
+        for bad_f_lbl, bad_f_mode in (
+            ("file_0666", 0o666),
+            ("file_0664", 0o664),
+            ("file_0646", 0o646),
+            ("file_0620", 0o620),
+            ("file_0602", 0o602),
+        ):
+            act_path.chmod(bad_f_mode)
+            code_bf = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            payload_bf = json.loads(capsys.readouterr().out)
+            assert code_bf == cli.EXIT_PROBLEM, (bad_f_lbl, payload_bf["errors"])
+            assert payload_bf["activation"] is None, (bad_f_lbl, payload_bf["activation"])
+            assert payload_bf["activation_error"] is not None, bad_f_lbl
+            assert any(
+                err.startswith("antigravity_activation_unsafe_file:")
+                and "group/world-writable" in err
+                for err in payload_bf["errors"]
+            ), (bad_f_lbl, payload_bf["errors"])
+
+        act_path.chmod(0o600)
+        real_act_st = os.stat(act_path)
+
+        def _foreign_uid_act_fstat(fd: int) -> os.stat_result:
+            st = real_fstat(fd)
+            if st.st_ino == real_act_st.st_ino and st.st_dev == real_act_st.st_dev:
+                fields = list(st)
+                fields[4] = os.geteuid() + 1
+                return os.stat_result(fields)
+            return st
+
+        with monkeypatch.context() as mp_act_uid:
+            mp_act_uid.setattr(_cli_ag_mod.os, "fstat", _foreign_uid_act_fstat)
+            code_auid = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            payload_auid = json.loads(capsys.readouterr().out)
+        assert code_auid == cli.EXIT_PROBLEM, payload_auid["errors"]
+        assert payload_auid["activation"] is None, payload_auid["activation"]
+        assert payload_auid["activation_error"] is not None
+        assert any(
+            err.startswith("antigravity_activation_unsafe_file:") and "uid" in err
+            for err in payload_auid["errors"]
+        ), payload_auid["errors"]
+
+        for f_sp_bit in (0o4000, 0o2000, 0o1000):
+            def _act_special_fstat(fd: int, _bit: int = f_sp_bit) -> os.stat_result:
+                st = real_fstat(fd)
+                if st.st_ino == real_act_st.st_ino and st.st_dev == real_act_st.st_dev:
+                    fields = list(st)
+                    fields[0] = _act_stat_mod.S_IFREG | _bit | 0o600
+                    return os.stat_result(fields)
+                return st
+
+            with monkeypatch.context() as mp_act_sp:
+                mp_act_sp.setattr(_cli_ag_mod.os, "fstat", _act_special_fstat)
+                code_asp = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                payload_asp = json.loads(capsys.readouterr().out)
+            assert code_asp == cli.EXIT_PROBLEM, (oct(f_sp_bit), payload_asp["errors"])
+            assert payload_asp["activation"] is None, (oct(f_sp_bit), payload_asp["activation"])
+            assert payload_asp["activation_error"] is not None, oct(f_sp_bit)
+            assert any(
+                err.startswith("antigravity_activation_unsafe_file:")
+                and ("sticky" in err or "special mode bits" in err)
+                for err in payload_asp["errors"]
+            ), (oct(f_sp_bit), payload_asp["errors"])
+
+        # Positive contrasts: legacy 0o755 & private 0o700 dir with 0o600 & 0o644 activation file pass.
+        for ok_label, ok_dir_mode, ok_file_mode in (
+            ("legacy_0755_0644", 0o755, 0o644),
+            ("private_0700_0600", 0o700, 0o600),
+            ("private_0700_0644", 0o700, 0o644),
+        ):
+            harness_dir.chmod(ok_dir_mode)
+            act_path.chmod(ok_file_mode)
             code_ok = cli.main(["doctor", "--adapter", "antigravity", "--json"])
             payload_ok = json.loads(capsys.readouterr().out)
             assert code_ok == cli.EXIT_OK, (ok_label, payload_ok["errors"])
@@ -1258,6 +1397,7 @@ def test_doctor_antigravity_rejects_corrupt_oversized_and_non_dict_activation(
             assert payload_ok["activation"]["mode"] == "enforce", (ok_label, payload_ok["activation"])
             assert payload_ok["activation_error"] is None, ok_label
     finally:
+        act_path.chmod(0o600)
         harness_dir.chmod(0o700)
 
 
@@ -5900,7 +6040,7 @@ def test_cli_install_antigravity_r11_s1_enforce_summary_text_non_contradictory(
     out_all = capsys.readouterr().out
     assert _enforcing_line(out_all) == "all matrix gates"
 
-    # 4) --mode off -> `nothing`.
+    # 4) --mode off -> `nothing` and `gates : (none)` (COLD-R108-S3: never print contradictory active gates).
     assert (
         cli.main(
             [
@@ -5918,6 +6058,48 @@ def test_cli_install_antigravity_r11_s1_enforce_summary_text_non_contradictory(
     )
     out_off = capsys.readouterr().out
     assert _enforcing_line(out_off) == "nothing"
+    off_gates_lines = [ln for ln in out_off.splitlines() if ln.startswith("gates       :")]
+    assert off_gates_lines == ["gates       : (none)"], out_off
+
+    # Even if an InstallResult with mode="off" carried non-empty gates, CLI suppresses active gate overrides.
+    from pact_harness.install import antigravity as _inst_ag_mod
+
+    _orig_inst_ag = _inst_ag_mod.install_antigravity
+
+    def _stub_inst_off_with_gates(*a: Any, **kw: Any) -> Any:
+        res_off = _orig_inst_ag(*a, **kw)
+        from dataclasses import replace as _dc_replace
+
+        return _dc_replace(
+            res_off,
+            mode="off",
+            gates={"git_commit_check": "enforce", "dispatch_gate": "shadow"},
+        )
+
+    with monkeypatch.context() as mp_off_gates:
+        mp_off_gates.setattr(_inst_ag_mod, "install_antigravity", _stub_inst_off_with_gates)
+        assert (
+            cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    str(agy_all),
+                    "--mode",
+                    "off",
+                    "--no-mcp",
+                    "--no-skills",
+                ]
+            )
+            == cli.EXIT_OK
+        )
+        out_off_stub = capsys.readouterr().out
+    assert _enforcing_line(out_off_stub) == "nothing"
+    assert [ln for ln in out_off_stub.splitlines() if ln.startswith("gates       :")] == [
+        "gates       : (none)"
+    ], out_off_stub
+    assert "git_commit_check=enforce" not in out_off_stub, out_off_stub
+    assert "dispatch_gate=shadow" not in out_off_stub, out_off_stub
 
 
 def test_cli_install_antigravity_r12_s1_shadow_summary_reflects_per_gate_overrides(
@@ -10293,16 +10475,21 @@ def test_r46_c_s1_doctor_rejects_relative_and_symlink_warm_socket_and_plugin_roo
             home / "warm-r46" / "worker.sock"
         )
 
-        # 5) COLD-R107-S1 part 2: doctor enforces 1:1 runtime parity on warmSocket leaf & parent
-        #    via os.lstat (non-socket leaf, ENOTDIR/non-dir parent, foreign uid, 0o7000 special bits,
-        #    0o077 custom parent vs 0o022 legacy pact-harness parent, and existing socket uid/mode).
+        # 5) COLD-R107-S1 / R108-SEC-M3 / COLD-R108-S1 / R108-TEST-B1 / R108-TEST-B3:
+        #    doctor delegates warmSocket validation 1:1 to _validate_warm_socket (strictly read-only),
+        #    enforcing non-socket leaf, ENOTDIR/non-dir parent, foreign uid, ALL 3 special bits (0o4000/0o2000/0o1000),
+        #    0o077 custom parent vs 0o022 legacy pact-harness parent, warmWorker=false, CWD/$HOME pact-harness,
+        #    symlinked intermediate dir under state_root, and existing socket uid/mode.
+        import contextlib as _ctxlib_mod
         import socket as _sock_mod
         import stat as _stat_mod
         import tempfile as _tempfile_mod
 
-        from pact_harness import cli_antigravity as _cli_ag_s1
+        from pact_harness.adapters import _antigravity_state as _ag_state_mod
+        from pact_harness.adapters import _antigravity_warm as _ag_warm_mod
 
-        with _tempfile_mod.TemporaryDirectory(prefix="pws-") as _short_ws_tmp:
+        ws_tmp_base = "/tmp" if Path("/tmp").is_dir() else None
+        with _tempfile_mod.TemporaryDirectory(prefix="pws-", dir=ws_tmp_base) as _short_ws_tmp:
             short_root = Path(_short_ws_tmp)
             custom_0700 = short_root / "c700"
             custom_0700.mkdir()
@@ -10337,6 +10524,8 @@ def test_r46_c_s1_doctor_rejects_relative_and_symlink_warm_socket_and_plugin_roo
             ph_0755 = short_root / "st-ok" / "pact-harness"
             ph_0755.mkdir(parents=True)
             ph_0755.chmod(0o755)
+            ph_reg_leaf = ph_0755 / "not-sock.sock"
+            ph_reg_leaf.write_text("regular-in-ph\n", encoding="utf-8")
             ph_0777 = short_root / "st-777" / "pact-harness"
             ph_0777.mkdir(parents=True)
             ph_0777.chmod(0o777)
@@ -10350,22 +10539,27 @@ def test_r46_c_s1_doctor_rejects_relative_and_symlink_warm_socket_and_plugin_roo
             ph_sgid.mkdir(parents=True)
             ph_sgid.chmod(0o2700)
 
-            bad_ws_cases: tuple[tuple[str, Path, str], ...] = (
-                ("reg_file_leaf", reg_leaf, "not a unix domain socket"),
-                ("dir_leaf", dir_leaf, "not a unix domain socket"),
-                ("fifo_leaf", fifo_leaf, "not a unix domain socket"),
-                ("file_as_parent_direct", file_as_parent / "worker.sock", "not a directory"),
-                ("file_as_parent_enotdir", file_as_parent / "sub" / "worker.sock", "cannot be inspected"),
+            bad_ws_cases: list[tuple[str, Path, str]] = [
+                ("reg_file_leaf", reg_leaf, "non-socket"),
+                ("dir_leaf", dir_leaf, "non-socket"),
+                ("fifo_leaf", fifo_leaf, "non-socket"),
+                ("ph_0755_reg_leaf", ph_reg_leaf, "overly permissive"),
+                ("file_as_parent_direct", file_as_parent / "worker.sock", "unsafe state"),
+                ("file_as_parent_enotdir", file_as_parent / "sub" / "worker.sock", "unsafe state"),
                 ("custom_parent_0755", custom_0755 / "worker.sock", "overly permissive"),
                 ("custom_parent_0750", custom_0750 / "worker.sock", "overly permissive"),
                 ("custom_parent_0705", custom_0705 / "worker.sock", "overly permissive"),
-                ("custom_parent_2700", custom_sgid / "worker.sock", "special mode bits"),
-                ("custom_parent_1700", custom_sticky / "worker.sock", "special mode bits"),
                 ("ph_parent_0777", ph_0777 / "worker.sock", "group/world-writable"),
                 ("ph_parent_0770", ph_0770 / "worker.sock", "group/world-writable"),
                 ("ph_parent_0757", ph_0757 / "worker.sock", "group/world-writable"),
-                ("ph_parent_2700", ph_sgid / "worker.sock", "special mode bits"),
-            )
+            ]
+            if (_stat_mod.S_IMODE(os.lstat(custom_sgid).st_mode) & 0o7000) != 0:
+                bad_ws_cases.append(("custom_parent_2700", custom_sgid / "worker.sock", "special mode bits"))
+            if (_stat_mod.S_IMODE(os.lstat(custom_sticky).st_mode) & 0o7000) != 0:
+                bad_ws_cases.append(("custom_parent_1700", custom_sticky / "worker.sock", "sticky"))
+            if (_stat_mod.S_IMODE(os.lstat(ph_sgid).st_mode) & 0o7000) != 0:
+                bad_ws_cases.append(("ph_parent_2700", ph_sgid / "worker.sock", "special mode bits"))
+
             try:
                 for ws_lbl, ws_bad_path, ws_frag in bad_ws_cases:
                     cfg_path.write_text(
@@ -10379,19 +10573,122 @@ def test_r46_c_s1_doctor_rejects_relative_and_symlink_warm_socket_and_plugin_roo
                     assert doc_ws["antigravity_plugin"]["config_warm_socket"] is None, ws_lbl
                     assert any(
                         err.startswith("antigravity_config_invalid:")
-                        and "warmSocket" in err
+                        and ("warmSocket" in err or "warm_socket" in err)
                         and ws_frag in err.lower()
                         for err in doc_ws["errors"]
                     ), (ws_lbl, doc_ws["errors"])
 
-                # Mocked foreign st_uid on custom_0700 parent AND mocked EACCES on leaf lstat
-                real_lstat = os.lstat
+                # R108-SEC-M3 parity case 1: warmWorker=False (or non-bool) rejects 0o755 pact-harness parent.
+                for ww_lbl, ww_val in (("warm_worker_false", False), ("warm_worker_nonbool", "yes")):
+                    cfg_path.write_text(
+                        json.dumps(
+                            {**orig_cfg, "warmWorker": ww_val, "warmSocket": str(ph_0755 / "missing.sock")},
+                            indent=2,
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    rc_ww = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                    doc_ww = json.loads(capsys.readouterr().out)
+                    assert rc_ww == cli.EXIT_PROBLEM, (ww_lbl, doc_ww["errors"])
+                    assert doc_ww["antigravity_plugin"]["config_warm_socket"] is None, ww_lbl
+                    assert any(
+                        err.startswith("antigravity_config_invalid:")
+                        and ("warmSocket" in err or "warm_socket" in err)
+                        and "overly permissive" in err.lower()
+                        for err in doc_ww["errors"]
+                    ), (ww_lbl, doc_ww["errors"])
 
-                def _lstat_foreign_parent(
-                    p: os.PathLike[str] | str, *, dir_fd: int | None = None
-                ) -> os.stat_result:
-                    st = real_lstat(p, dir_fd=dir_fd)
-                    if dir_fd is None and os.fspath(p) == str(custom_0700):
+                # R108-SEC-M3 parity case 2: CWD or $HOME named pact-harness (0o755) is rejected even with warmWorker=True.
+                cwd_ph = short_root / "cwd-ph-case" / "pact-harness"
+                cwd_ph.mkdir(parents=True)
+                cwd_ph.chmod(0o755)
+                cfg_path.write_text(
+                    json.dumps(
+                        {**orig_cfg, "warmWorker": True, "warmSocket": str(cwd_ph / "worker.sock")},
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                with monkeypatch.context() as mp_cwd_ph:
+                    mp_cwd_ph.chdir(cwd_ph)
+                    rc_cwd_ph = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                    doc_cwd_ph = json.loads(capsys.readouterr().out)
+                assert rc_cwd_ph == cli.EXIT_PROBLEM, doc_cwd_ph["errors"]
+                assert doc_cwd_ph["antigravity_plugin"]["config_warm_socket"] is None
+                assert any(
+                    err.startswith("antigravity_config_invalid:")
+                    and "warmSocket" in err
+                    and "cwd or home" in err.lower()
+                    for err in doc_cwd_ph["errors"]
+                ), doc_cwd_ph["errors"]
+
+                home_ph = short_root / "home-ph-case" / "pact-harness"
+                home_ph.mkdir(parents=True)
+                home_ph.chmod(0o755)
+                cfg_path.write_text(
+                    json.dumps(
+                        {**orig_cfg, "warmWorker": True, "warmSocket": str(home_ph / "worker.sock")},
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                with monkeypatch.context() as mp_home_ph:
+                    mp_home_ph.setenv("HOME", str(home_ph))
+                    rc_home_ph = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                    doc_home_ph = json.loads(capsys.readouterr().out)
+                assert rc_home_ph == cli.EXIT_PROBLEM, doc_home_ph["errors"]
+                assert doc_home_ph["antigravity_plugin"]["config_warm_socket"] is None
+                assert any(
+                    err.startswith("antigravity_config_invalid:")
+                    and "warmSocket" in err
+                    and "cwd or home" in err.lower()
+                    for err in doc_home_ph["errors"]
+                ), doc_home_ph["errors"]
+
+                # R108-SEC-M3 parity case 3: symlinked intermediate directory under effective stateRoot
+                # (settled from pact-config.json stateRoot BEFORE warmSocket validation) is rejected!
+                cfg_sr_mid = short_root / "cfg-sr-mid"
+                cfg_sr_mid.mkdir()
+                real_mid = short_root / "real-mid-target"
+                (real_mid / "priv").mkdir(parents=True)
+                (real_mid / "priv").chmod(0o700)
+                (cfg_sr_mid / "mid-link").symlink_to(real_mid, target_is_directory=True)
+                cfg_path.write_text(
+                    json.dumps(
+                        {
+                            **orig_cfg,
+                            "stateRoot": str(cfg_sr_mid),
+                            "warmSocket": str(cfg_sr_mid / "mid-link" / "priv" / "worker.sock"),
+                        },
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                rc_mid = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                doc_mid = json.loads(capsys.readouterr().out)
+                assert rc_mid == cli.EXIT_PROBLEM, doc_mid["errors"]
+                assert doc_mid["antigravity_plugin"]["config_warm_socket"] is None
+                assert any(
+                    err.startswith("antigravity_config_invalid:")
+                    and "warmSocket" in err
+                    and "mid-link" in err
+                    for err in doc_mid["errors"]
+                ), doc_mid["errors"]
+
+                # Mocked foreign st_uid AND ALL 3 special bits (0o4000/0o2000/0o1000) on parent via os.fstat
+                # (R108-TEST-B3: kills CAG-17/30/31 unconditionally across Linux & macOS /tmp).
+                real_fstat = os.fstat
+                real_stat = os.stat
+                c700_st = real_stat(custom_0700)
+                ph755_st = real_stat(ph_0755)
+
+                def _fstat_foreign_parent(fd: int) -> os.stat_result:
+                    st = real_fstat(fd)
+                    if st.st_ino == c700_st.st_ino and st.st_dev == c700_st.st_dev:
                         fields = list(st)
                         fields[4] = os.geteuid() + 1
                         return os.stat_result(fields)
@@ -10402,54 +10699,95 @@ def test_r46_c_s1_doctor_rejects_relative_and_symlink_warm_socket_and_plugin_roo
                     encoding="utf-8",
                 )
                 with monkeypatch.context() as mp_ws_uid:
-                    mp_ws_uid.setattr(_cli_ag_s1.os, "lstat", _lstat_foreign_parent)
+                    mp_ws_uid.setattr(_ag_state_mod.os, "fstat", _fstat_foreign_parent)
                     rc_ws_uid = cli.main(["doctor", "--adapter", "antigravity", "--json"])
                     doc_ws_uid = json.loads(capsys.readouterr().out)
                 assert rc_ws_uid == cli.EXIT_PROBLEM, doc_ws_uid["errors"]
                 assert any(
                     err.startswith("antigravity_config_invalid:")
-                    and "warmSocket parent" in err
+                    and "warmSocket" in err
                     and "owned by uid" in err
                     for err in doc_ws_uid["errors"]
                 ), doc_ws_uid["errors"]
 
+                for p_lbl, p_target_st, p_ws_path in (
+                    ("custom_parent", c700_st, custom_0700 / "missing.sock"),
+                    ("ph_parent", ph755_st, ph_0755 / "missing.sock"),
+                ):
+                    cfg_path.write_text(
+                        json.dumps({**orig_cfg, "warmSocket": str(p_ws_path)}, indent=2) + "\n",
+                        encoding="utf-8",
+                    )
+                    for sp_bit in (0o4000, 0o2000, 0o1000):
+                        def _fstat_parent_special(
+                            fd: int,
+                            _tst: os.stat_result = p_target_st,
+                            _bit: int = sp_bit,
+                        ) -> os.stat_result:
+                            st = real_fstat(fd)
+                            if st.st_ino == _tst.st_ino and st.st_dev == _tst.st_dev:
+                                fields = list(st)
+                                fields[0] = _stat_mod.S_IFDIR | _bit | 0o700
+                                return os.stat_result(fields)
+                            return st
+
+                        with monkeypatch.context() as mp_psp:
+                            mp_psp.setattr(_ag_state_mod.os, "fstat", _fstat_parent_special)
+                            rc_psp = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                            doc_psp = json.loads(capsys.readouterr().out)
+                        assert rc_psp == cli.EXIT_PROBLEM, (p_lbl, oct(sp_bit), doc_psp["errors"])
+                        assert doc_psp["antigravity_plugin"]["config_warm_socket"] is None
+                        assert any(
+                            err.startswith("antigravity_config_invalid:")
+                            and "warmSocket" in err
+                            and ("sticky" in err or "special mode bits" in err)
+                            for err in doc_psp["errors"]
+                        ), (p_lbl, oct(sp_bit), doc_psp["errors"])
+
+                # Mocked EACCES on leaf os.stat(..., dir_fd=..., follow_symlinks=False)
                 eacces_leaf = custom_0700 / "eacces.sock"
 
-                def _lstat_leaf_eacces(
-                    p: os.PathLike[str] | str, *, dir_fd: int | None = None
+                def _stat_leaf_eacces(
+                    p: os.PathLike[str] | str,
+                    *,
+                    dir_fd: int | None = None,
+                    follow_symlinks: bool = True,
                 ) -> os.stat_result:
-                    if dir_fd is None and os.fspath(p) == str(eacces_leaf):
-                        raise PermissionError("simulated leaf lstat EACCES")
-                    return real_lstat(p, dir_fd=dir_fd)
+                    if dir_fd is not None and not follow_symlinks and os.fspath(p) == eacces_leaf.name:
+                        raise PermissionError("simulated leaf stat EACCES")
+                    return real_stat(p, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
 
                 cfg_path.write_text(
                     json.dumps({**orig_cfg, "warmSocket": str(eacces_leaf)}, indent=2) + "\n",
                     encoding="utf-8",
                 )
                 with monkeypatch.context() as mp_ws_ea:
-                    mp_ws_ea.setattr(_cli_ag_s1.os, "lstat", _lstat_leaf_eacces)
+                    mp_ws_ea.setattr(_ag_warm_mod.os, "stat", _stat_leaf_eacces)
                     rc_ws_ea = cli.main(["doctor", "--adapter", "antigravity", "--json"])
                     doc_ws_ea = json.loads(capsys.readouterr().out)
                 assert rc_ws_ea == cli.EXIT_PROBLEM, doc_ws_ea["errors"]
                 assert any(
                     err.startswith("antigravity_config_invalid:")
-                    and "warmSocket path" in err
-                    and "cannot be inspected" in err
+                    and "warmSocket" in err
+                    and "simulated leaf stat eacces" in err.lower()
                     for err in doc_ws_ea["errors"]
                 ), doc_ws_ea["errors"]
 
-                # Real AF_UNIX sockets: test 0o600 positive + 0o644/0o640/0o604/special-bit/foreign-uid rejects
+                # Real AF_UNIX sockets registered in ExitStack BEFORE bind()/chmod() (R108-TEST-B1).
                 live_sock = custom_0700 / "live.sock"
                 legacy_sock = ph_0755 / "legacy.sock"
-                with (
-                    _sock_mod.socket(_sock_mod.AF_UNIX, _sock_mod.SOCK_STREAM) as srv_live,
-                    _sock_mod.socket(_sock_mod.AF_UNIX, _sock_mod.SOCK_STREAM) as srv_legacy,
-                ):
+                with _ctxlib_mod.ExitStack() as sock_stack:
+                    srv_live = sock_stack.enter_context(
+                        _sock_mod.socket(_sock_mod.AF_UNIX, _sock_mod.SOCK_STREAM)
+                    )
                     srv_live.bind(str(live_sock))
                     srv_live.listen(1)
+                    live_sock.chmod(0o600)
+                    srv_legacy = sock_stack.enter_context(
+                        _sock_mod.socket(_sock_mod.AF_UNIX, _sock_mod.SOCK_STREAM)
+                    )
                     srv_legacy.bind(str(legacy_sock))
                     srv_legacy.listen(1)
-                    live_sock.chmod(0o600)
                     legacy_sock.chmod(0o600)
 
                     # Positive controls: missing parent, 0o700 missing leaf, 0o700 real 0o600 sock,
@@ -10484,60 +10822,70 @@ def test_r46_c_s1_doctor_rejects_relative_and_symlink_warm_socket_and_plugin_roo
                         assert rc_sm == cli.EXIT_PROBLEM, (oct(bad_sock_mode), doc_sm["errors"])
                         assert any(
                             err.startswith("antigravity_config_invalid:")
-                            and "warmSocket path" in err
+                            and "warmSocket" in err
                             and "overly permissive" in err
                             for err in doc_sm["errors"]
                         ), (oct(bad_sock_mode), doc_sm["errors"])
 
-                    # Reject special mode bits on socket leaf (real chmod 0o1600, or mocked if stripped)
-                    live_sock.chmod(0o1600)
-                    if (_stat_mod.S_IMODE(real_lstat(live_sock).st_mode) & 0o7000) != 0:
-                        rc_ss = cli.main(["doctor", "--adapter", "antigravity", "--json"])
-                        doc_ss = json.loads(capsys.readouterr().out)
-                    else:
-                        def _lstat_sock_special(
-                            p: os.PathLike[str] | str, *, dir_fd: int | None = None
+                    # Reject ALL 3 special mode bits (0o4000/0o2000/0o1000) on socket leaf via mocked os.stat
+                    live_sock.chmod(0o600)
+                    for leaf_sp_bit in (0o4000, 0o2000, 0o1000):
+                        def _stat_sock_special(
+                            p: os.PathLike[str] | str,
+                            *,
+                            dir_fd: int | None = None,
+                            follow_symlinks: bool = True,
+                            _bit: int = leaf_sp_bit,
                         ) -> os.stat_result:
-                            st = real_lstat(p, dir_fd=dir_fd)
-                            if dir_fd is None and os.fspath(p) == str(live_sock):
+                            st = real_stat(p, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+                            if (
+                                dir_fd is not None
+                                and not follow_symlinks
+                                and os.fspath(p) == live_sock.name
+                            ):
                                 fields = list(st)
-                                fields[0] = _stat_mod.S_IFSOCK | 0o2600
+                                fields[0] = _stat_mod.S_IFSOCK | _bit | 0o600
                                 return os.stat_result(fields)
                             return st
 
                         with monkeypatch.context() as mp_ss:
-                            mp_ss.setattr(_cli_ag_s1.os, "lstat", _lstat_sock_special)
+                            mp_ss.setattr(_ag_warm_mod.os, "stat", _stat_sock_special)
                             rc_ss = cli.main(["doctor", "--adapter", "antigravity", "--json"])
                             doc_ss = json.loads(capsys.readouterr().out)
-                    assert rc_ss == cli.EXIT_PROBLEM, doc_ss["errors"]
-                    assert any(
-                        err.startswith("antigravity_config_invalid:")
-                        and "warmSocket path" in err
-                        and "special mode bits" in err
-                        for err in doc_ss["errors"]
-                    ), doc_ss["errors"]
+                        assert rc_ss == cli.EXIT_PROBLEM, (oct(leaf_sp_bit), doc_ss["errors"])
+                        assert any(
+                            err.startswith("antigravity_config_invalid:")
+                            and "warmSocket" in err
+                            and ("sticky" in err or "special mode bits" in err)
+                            for err in doc_ss["errors"]
+                        ), (oct(leaf_sp_bit), doc_ss["errors"])
 
                     # Reject foreign st_uid on existing 0o600 socket leaf
-                    live_sock.chmod(0o600)
-
-                    def _lstat_foreign_leaf(
-                        p: os.PathLike[str] | str, *, dir_fd: int | None = None
+                    def _stat_foreign_leaf(
+                        p: os.PathLike[str] | str,
+                        *,
+                        dir_fd: int | None = None,
+                        follow_symlinks: bool = True,
                     ) -> os.stat_result:
-                        st = real_lstat(p, dir_fd=dir_fd)
-                        if dir_fd is None and os.fspath(p) == str(live_sock):
+                        st = real_stat(p, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+                        if (
+                            dir_fd is not None
+                            and not follow_symlinks
+                            and os.fspath(p) == live_sock.name
+                        ):
                             fields = list(st)
                             fields[4] = os.geteuid() + 1
                             return os.stat_result(fields)
                         return st
 
                     with monkeypatch.context() as mp_sl_uid:
-                        mp_sl_uid.setattr(_cli_ag_s1.os, "lstat", _lstat_foreign_leaf)
+                        mp_sl_uid.setattr(_ag_warm_mod.os, "stat", _stat_foreign_leaf)
                         rc_sl_uid = cli.main(["doctor", "--adapter", "antigravity", "--json"])
                         doc_sl_uid = json.loads(capsys.readouterr().out)
                     assert rc_sl_uid == cli.EXIT_PROBLEM, doc_sl_uid["errors"]
                     assert any(
                         err.startswith("antigravity_config_invalid:")
-                        and "warmSocket path" in err
+                        and "warmSocket" in err
                         and "owned by uid" in err
                         for err in doc_sl_uid["errors"]
                     ), doc_sl_uid["errors"]
@@ -11215,6 +11563,60 @@ def test_cycle52_r52_s1_s2_s3_cli_tilde_env_doctor_plugin_root_and_home(
     assert doc_dl3_ok["errors"] == [], doc_dl3_ok["errors"]
     assert doc_dl3_ok["plugin_root"] == str(r107_clean_doc_sym)
 
+    # R108-TEST-B2 (CAG-44): valid canonical plugin root (and symlink target) containing an
+    # ordinary ASCII space ("clean ascii space/pact-plugin") passes pact doctor cleanly!
+    import shutil as _shutil_cag44
+
+    cag44_space_pr = r107_doc_root / "clean ascii space" / "pact-plugin"
+    _shutil_cag44.copytree(r107_real_pr / "hooks", cag44_space_pr / "hooks")
+    cag44_space_sym = r107_doc_root / "sym-clean-ascii-space"
+    cag44_space_sym.symlink_to(cag44_space_pr, target_is_directory=True)
+    for sp_lbl, sp_val in (("direct_ascii_space", cag44_space_pr), ("symlink_ascii_space", cag44_space_sym)):
+        with monkeypatch.context() as mp_cag44:
+            mp_cag44.setenv("HOME", str(explicit_home))
+            mp_cag44.setenv("ANTIGRAVITY_CONFIG_DIR", str(empty_agy))
+            mp_cag44.setenv("PACT_PLUGIN_ROOT", str(sp_val))
+            mp_cag44.setenv("PACT_GH", str(tmp_path / "missing-gh"))
+            rc_cag44 = cli.main(
+                ["doctor", "--adapter", "antigravity", "--state-root", str(abs_state), "--json"]
+            )
+            doc_cag44 = json.loads(capsys.readouterr().out)
+        assert rc_cag44 == cli.EXIT_OK, (sp_lbl, doc_cag44["errors"])
+        assert doc_cag44["errors"] == [], (sp_lbl, doc_cag44["errors"])
+        assert doc_cag44["plugin_root"] == str(sp_val), sp_lbl
+
+    # R108-TEST-S2 (CAG-40): mocked PermissionError (OSError) on Path.resolve() inside
+    # _validate_canonical_plugin_root fails closed cleanly without unhandled traceback.
+    cag40_perm_pr = r107_doc_root / "cag40-perm-plugin"
+    (cag40_perm_pr / "hooks").mkdir(parents=True)
+    (cag40_perm_pr / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    real_cag40_resolve = Path.resolve
+
+    def _cag40_resolve_eacces(self: Path, strict: bool = False) -> Path:
+        if self == cag40_perm_pr:
+            raise PermissionError("simulated EACCES on canonical plugin root")
+        return real_cag40_resolve(self, strict=strict)
+
+    with monkeypatch.context() as mp_cag40:
+        mp_cag40.setenv("HOME", str(explicit_home))
+        mp_cag40.setenv("ANTIGRAVITY_CONFIG_DIR", str(empty_agy))
+        mp_cag40.setenv("PACT_PLUGIN_ROOT", str(cag40_perm_pr))
+        mp_cag40.setenv("PACT_GH", str(tmp_path / "missing-gh"))
+        mp_cag40.setattr(Path, "resolve", _cag40_resolve_eacces)
+        rc_cag40 = cli.main(
+            ["doctor", "--adapter", "antigravity", "--state-root", str(abs_state), "--json"]
+        )
+        cap_cag40 = capsys.readouterr()
+    assert rc_cag40 == cli.EXIT_PROBLEM, cap_cag40
+    assert "Traceback" not in cap_cag40.err, cap_cag40.err
+    doc_cag40 = json.loads(cap_cag40.out)
+    assert doc_cag40["plugin_root"] is None
+    assert any(
+        err.startswith("plugin root invalid: PACT_PLUGIN_ROOT cannot be resolved:")
+        and "simulated eacces" in err.lower()
+        for err in doc_cag40["errors"]
+    ), doc_cag40["errors"]
+
 
 def test_cycle53_doctor_invalid_home_guards_memory_backlog_contract_and_gh(
     tmp_path: Path,
@@ -11656,18 +12058,78 @@ def test_r67_s2_migrate_state_handles_python312_symlink_loop_runtime_errors(
         assert not l3_dst.exists(), l3_m_lbl
         assert os.readlink(l3_pinned) == str(l3_db), l3_m_lbl
 
-    # Positive control 1: clean symlink PACT_PLUGIN_ROOT passes upfront validation and migrates cleanly.
+    # R108-TEST-S1 (CLI-09): migrate-state --dry-run WITH an in-source compat symlink and poisoned
+    # PACT_PLUGIN_ROOT MUST fail closed upfront BEFORE `if args.dry_run:` prints a dry-run plan!
+    for cli09_lbl, cli09_link, cli09_frag in l3_mig_cases:
+        with monkeypatch.context() as mp_cli09:
+            mp_cli09.setenv("HOME", str(l3_home))
+            mp_cli09.delenv("CLAUDE_CONFIG_DIR", raising=False)
+            mp_cli09.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+            mp_cli09.setenv("PACT_PLUGIN_ROOT", str(cli09_link))
+            rc_cli09 = cli.main(
+                ["migrate-state", "--from", str(l3_src), "--to", str(l3_dst), "--dry-run"]
+            )
+            cap_cli09 = capsys.readouterr()
+        assert rc_cli09 == cli.EXIT_PROBLEM, (cli09_lbl, cap_cli09)
+        assert cap_cli09.out == "", (cli09_lbl, cap_cli09)
+        assert cap_cli09.err.startswith("pact: invalid PACT_PLUGIN_ROOT:"), (cli09_lbl, cap_cli09)
+        assert cli09_frag in cap_cli09.err.lower(), (cli09_lbl, cap_cli09)
+        assert not l3_dst.exists(), cli09_lbl
+
+    # R108-TEST-S1 (CLI-07): migrate-state WITHOUT an in-source compat symlink (`link_relative is None`)
+    # succeeds even when PACT_PLUGIN_ROOT is invalid/poisoned.
+    cli07_home = l3_mig_root / "cli07-home"
+    cli07_home.mkdir()
+    cli07_src = l3_mig_root / "cli07-src"
+    cli07_src.mkdir()
+    (cli07_src / "state.txt").write_text("no-compat-link\n", encoding="utf-8")
+    cli07_dst = l3_mig_root / "cli07-dst"
+    with monkeypatch.context() as mp_cli07:
+        mp_cli07.setenv("HOME", str(cli07_home))
+        mp_cli07.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        mp_cli07.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+        mp_cli07.setenv("PACT_PLUGIN_ROOT", str(l3_m_loop_a))
+        rc_cli07 = cli.main(["migrate-state", "--from", str(cli07_src), "--to", str(cli07_dst)])
+        cap_cli07 = capsys.readouterr()
+    assert rc_cli07 == cli.EXIT_OK, cap_cli07
+    assert cap_cli07.err == "", cap_cli07.err
+    assert (cli07_dst / "state.txt").read_text(encoding="utf-8") == "no-compat-link\n"
+
+    # R108-SEC-N1: _cmd_migrate_state uses randomized PID+token temp symlinks with FileExistsError
+    # retry + cleanup on failure, NEVER touching predictable memory.db.tmp / memory.db.restore.tmp.
+    import re as _re_sec_n1
+
+    sec_n1_pred_tmp = l3_pinned.with_name("memory.db.tmp")
+    sec_n1_pred_restore = l3_pinned.with_name("memory.db.restore.tmp")
+    sec_n1_pred_tmp.write_text("unrelated-pred-tmp\n", encoding="utf-8")
+    sec_n1_pred_restore.write_text("unrelated-pred-restore\n", encoding="utf-8")
+
+    # Positive control 1: clean symlink PACT_PLUGIN_ROOT passes upfront validation and migrates cleanly
+    # while observing randomized temp symlink name + FileExistsError collision retry.
     l3_clean_pr = l3_mig_root / "clean-pr" / "pact-plugin"
     (l3_clean_pr / "hooks").mkdir(parents=True)
     (l3_clean_pr / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
     l3_clean_sym = l3_mig_root / "sym-clean-pr"
     l3_clean_sym.symlink_to(l3_clean_pr, target_is_directory=True)
     l3_seen_plugin_roots: list[Path] = []
+    sec_n1_seen_symlinks: list[str] = []
+    sec_n1_first_collision = [True]
+    real_cli_symlink = cli.os.symlink
+
+    def _spy_symlink_retry(src_t: Any, dst_t: Any, *a: Any, **kw: Any) -> None:
+        dst_name = Path(dst_t).name
+        sec_n1_seen_symlinks.append(dst_name)
+        if sec_n1_first_collision[0]:
+            sec_n1_first_collision[0] = False
+            raise FileExistsError("simulated temp symlink collision")
+        real_cli_symlink(src_t, dst_t, *a, **kw)
+
     with monkeypatch.context() as mp_ml3_ok:
         mp_ml3_ok.setenv("HOME", str(l3_home))
         mp_ml3_ok.delenv("CLAUDE_CONFIG_DIR", raising=False)
         mp_ml3_ok.delenv("PACT_TEST_MEMORY_DIR", raising=False)
         mp_ml3_ok.setenv("PACT_PLUGIN_ROOT", str(l3_clean_sym))
+        mp_ml3_ok.setattr(cli.os, "symlink", _spy_symlink_retry)
 
         def _status_capture(self: Any) -> Any:
             l3_seen_plugin_roots.append(self.plugin_root)
@@ -11680,6 +12142,80 @@ def test_r67_s2_migrate_state_handles_python312_symlink_loop_runtime_errors(
     assert l3_seen_plugin_roots == [l3_clean_sym], l3_seen_plugin_roots
     assert (l3_dst / "sentinel.txt").is_file()
     assert os.readlink(l3_pinned) == str(l3_dst.resolve() / "memory" / "memory.db")
+    assert len(sec_n1_seen_symlinks) == 2, sec_n1_seen_symlinks
+    assert sec_n1_seen_symlinks[0] != sec_n1_seen_symlinks[1], sec_n1_seen_symlinks
+    fwd_pat = _re_sec_n1.compile(rf"^memory\.db\.{os.getpid()}\.[0-9a-f]{{12}}\.tmp$")
+    assert all(fwd_pat.fullmatch(n) for n in sec_n1_seen_symlinks), sec_n1_seen_symlinks
+    assert sec_n1_pred_tmp.read_text(encoding="utf-8") == "unrelated-pred-tmp\n"
+    assert sec_n1_pred_restore.read_text(encoding="utf-8") == "unrelated-pred-restore\n"
+    leftover_fwd = [
+        p.name
+        for p in l3_pinned.parent.iterdir()
+        if p.name.endswith(".tmp") and p.name not in {"memory.db.tmp", "memory.db.restore.tmp"}
+    ]
+    assert leftover_fwd == [], leftover_fwd
+
+    # R108-SEC-N1 rollback & os.replace failure cleanup: randomized restore temp symlink + zero leftovers.
+    l3_dst_fail = l3_mig_root / "dst-fail-sec-n1"
+    sec_n1_rb_symlinks: list[str] = []
+    real_cli_replace = cli.os.replace
+
+    def _spy_symlink_rb(src_t: Any, dst_t: Any, *a: Any, **kw: Any) -> None:
+        sec_n1_rb_symlinks.append(Path(dst_t).name)
+        real_cli_symlink(src_t, dst_t, *a, **kw)
+
+    def _fail_first_replace(src_t: Any, dst_t: Any, *a: Any, **kw: Any) -> None:
+        if ".restore." not in Path(src_t).name:
+            raise OSError("simulated os.replace failure")
+        real_cli_replace(src_t, dst_t, *a, **kw)
+
+    with monkeypatch.context() as mp_sec_rb:
+        mp_sec_rb.setenv("HOME", str(l3_home))
+        mp_sec_rb.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        mp_sec_rb.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+        mp_sec_rb.setenv("PACT_PLUGIN_ROOT", str(l3_clean_sym))
+        mp_sec_rb.setattr(cli.os, "symlink", _spy_symlink_rb)
+        mp_sec_rb.setattr(cli.os, "replace", _fail_first_replace)
+        rc_sec_rb = cli.main(["migrate-state", "--from", str(l3_dst), "--to", str(l3_dst_fail)])
+        cap_sec_rb = capsys.readouterr()
+    assert rc_sec_rb == cli.EXIT_PROBLEM, cap_sec_rb
+    assert "MIGRATE_STATE_LINK_FAILED" in cap_sec_rb.err, cap_sec_rb.err
+    assert len(sec_n1_rb_symlinks) == 2, sec_n1_rb_symlinks
+    assert fwd_pat.fullmatch(sec_n1_rb_symlinks[0]), sec_n1_rb_symlinks
+    rb_pat = _re_sec_n1.compile(rf"^memory\.db\.restore\.{os.getpid()}\.[0-9a-f]{{12}}\.tmp$")
+    assert rb_pat.fullmatch(sec_n1_rb_symlinks[1]), sec_n1_rb_symlinks
+    assert sec_n1_pred_tmp.read_text(encoding="utf-8") == "unrelated-pred-tmp\n"
+    assert sec_n1_pred_restore.read_text(encoding="utf-8") == "unrelated-pred-restore\n"
+    leftover_rb = [
+        p.name
+        for p in l3_pinned.parent.iterdir()
+        if p.name.endswith(".tmp") and p.name not in {"memory.db.tmp", "memory.db.restore.tmp"}
+    ]
+    assert leftover_rb == [], leftover_rb
+    # Exhausting all FileExistsError retries fails closed with sanitized MIGRATE_STATE_LINK_FAILED.
+    l3_dst_fail.rename(l3_dst)
+    l3_dst_exh = l3_mig_root / "dst-exh-sec-n1"
+
+    def _always_exists_symlink(src_t: Any, dst_t: Any, *a: Any, **kw: Any) -> None:
+        if ".restore." not in Path(dst_t).name:
+            raise FileExistsError("persistent collision")
+        real_cli_symlink(src_t, dst_t, *a, **kw)
+
+    with monkeypatch.context() as mp_sec_exh:
+        mp_sec_exh.setenv("HOME", str(l3_home))
+        mp_sec_exh.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        mp_sec_exh.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+        mp_sec_exh.setenv("PACT_PLUGIN_ROOT", str(l3_clean_sym))
+        mp_sec_exh.setattr(cli.os, "symlink", _always_exists_symlink)
+        rc_sec_exh = cli.main(["migrate-state", "--from", str(l3_dst), "--to", str(l3_dst_exh)])
+        cap_sec_exh = capsys.readouterr()
+    assert rc_sec_exh == cli.EXIT_PROBLEM, cap_sec_exh
+    assert "MIGRATE_STATE_LINK_FAILED" in cap_sec_exh.err, cap_sec_exh.err
+    assert "unique temporary symlink" in cap_sec_exh.err, cap_sec_exh.err
+    # Restore moved tree back to l3_dst for Positive control 2 below.
+    l3_dst_exh.rename(l3_dst)
+    sec_n1_pred_tmp.unlink()
+    sec_n1_pred_restore.unlink()
 
     # Positive control 2 (allow_missing=True): unresolved plugin root still permits compat migration.
     l3_dst2 = l3_mig_root / "dst2"

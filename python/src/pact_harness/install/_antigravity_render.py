@@ -542,8 +542,6 @@ def _render_rules_md(
         gate_lines = f"- **Auto-pinned / overridden gates**: `{override_label}`\n"
     else:
         gate_lines = "- **Gate enforcement**: disabled (`mode: off`)\n"
-        if overrides:
-            gate_lines += f"- **Per-gate overrides**: `{overrides}`\n"
     mcp_line = (
         "- **MCP server**: enabled (`pact` in `mcp_config.json`, invoked via "
         "`call_mcp_tool` on `pact_pact`) exposing 19 tools: core (`pact_gate`, "

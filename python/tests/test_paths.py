@@ -512,6 +512,94 @@ def test_plugin_root_override_wins(
     bom_home = tmp_path / "home\ufeff"
     assert paths.resolve_safe_home(home=bom_home) == bom_home
 
+    # COLD-R108-S4: pure-stdlib paths.py rejects lone UTF-16 surrogates (U+D800..U+DFFF)
+    # across _has_unsafe_control_char, resolve_safe_home, expand_tilde_path_strict,
+    # _resolve_raw_env_override (and all env resolvers), and read_dev_link, scrubbing
+    # surrogates to U+FFFD in every ValueError diagnostic and keeping CLI paths JSON clean.
+    import contextlib
+    import io
+    import os
+    from pact_harness import cli
+
+    assert paths._has_unsafe_control_char("/tmp/caf\u00e9-\U0001f680") is False
+    for sur_ch in ("\ud800", "\udcff", "\udfff"):
+        sur_path = f"{tmp_path}/bad_{sur_ch}_dir"
+        assert paths._has_unsafe_control_char(sur_path) is True
+        for fn_call in (
+            lambda _p=sur_path: paths.resolve_safe_home(home=_p),
+            lambda _p=sur_path: paths.resolve_safe_home(env={"HOME": _p}),
+            lambda _p=sur_path: paths.expand_tilde_path_strict(_p),
+            lambda _p=sur_path: paths.expand_tilde_path_strict("~/sub", env={"HOME": _p}),
+            lambda _p=sur_path: paths.resolve_state_root(adapter="antigravity", env={"PACT_HOME": _p}),
+            lambda _p=sur_path: paths.resolve_plugin_root(env={"PACT_PLUGIN_ROOT": _p}),
+            lambda _p=sur_path: paths.dev_link_file(env={"PACT_DEV_LINK": _p}),
+            lambda _p=sur_path: paths.resolve_kimi_code_home(env={"KIMI_CODE_HOME": _p}),
+        ):
+            with pytest.raises(ValueError, match="lone UTF-16 surrogate") as sur_exc:
+                fn_call()
+            assert "\ufffd" in str(sur_exc.value)
+            assert not any(0xD800 <= ord(c) <= 0xDFFF for c in str(sur_exc.value))
+
+        with monkeypatch.context() as mp_amb_sur:
+            mp_amb_sur.setattr(paths.os, "environ", {**paths.os.environ, "HOME": sur_path})
+            mp_amb_sur.setattr(
+                Path, "home", classmethod(lambda cls: Path("/tmp/clean-fallback-home"))
+            )
+            with pytest.raises(ValueError, match="lone UTF-16 surrogate") as amb_sur_exc:
+                paths.resolve_safe_home(env={})
+            assert "\ufffd" in str(amb_sur_exc.value)
+            assert not any(0xD800 <= ord(c) <= 0xDFFF for c in str(amb_sur_exc.value))
+
+        with monkeypatch.context() as mp_phome_sur:
+            mp_phome_sur.delenv("HOME", raising=False)
+            mp_phome_sur.setattr(Path, "home", classmethod(lambda cls, _p=sur_path: cls(_p)))
+            with pytest.raises(ValueError, match="lone UTF-16 surrogate") as phome_sur_exc:
+                paths.resolve_safe_home(env={})
+            assert "\ufffd" in str(phome_sur_exc.value)
+            assert not any(0xD800 <= ord(c) <= 0xDFFF for c in str(phome_sur_exc.value))
+
+        with monkeypatch.context() as mp_user_sur:
+            mp_user_sur.setattr(
+                paths.os.path, "expanduser", lambda _raw, _p=sur_path: f"{_p}/state"
+            )
+            with pytest.raises(ValueError, match="lone UTF-16 surrogate") as user_sur_exc:
+                paths.expand_tilde_path_strict("~alice/state", env={"HOME": str(explicit_home)})
+            assert "\ufffd" in str(user_sur_exc.value)
+            assert not any(0xD800 <= ord(c) <= 0xDFFF for c in str(user_sur_exc.value))
+
+    # Combined surrogate + NBSP / C0 / leading-space must also scrub surrogates in ValueError.
+    for combo_bad in (f"{tmp_path}\udcff\u00a0", f"{tmp_path}\udcff\x07", f" {tmp_path}\udcff"):
+        for combo_fn in (
+            lambda _p=combo_bad: paths.resolve_safe_home(home=_p),
+            lambda _p=combo_bad: paths.expand_tilde_path_strict(_p),
+            lambda _p=combo_bad: paths._resolve_raw_env_override(_p, "PACT_HOME"),
+        ):
+            with pytest.raises(ValueError) as combo_exc:
+                combo_fn()
+            assert "\ufffd" in str(combo_exc.value)
+            assert not any(0xD800 <= ord(c) <= 0xDFFF for c in str(combo_exc.value))
+
+    # read_dev_link rejects surrogate pluginRoot cleanly.
+    sur_dev_link = tmp_path / "sur-dev-link.json"
+    sur_dev_link.write_text('{"pluginRoot": "/tmp/bad_\\udcff_root"}\n', encoding="utf-8")
+    assert paths.read_dev_link(env={"PACT_DEV_LINK": str(sur_dev_link)}) is None
+
+    # End-to-end CLI `pact paths --adapter antigravity --json` under PACT_HOME=$'/tmp/bad_\xff_dir'.
+    fs_sur_pact_home = os.fsdecode(b"/tmp/bad_\xff_dir")
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+    with monkeypatch.context() as mp_cli_sur:
+        mp_cli_sur.setenv("HOME", str(explicit_home))
+        mp_cli_sur.setattr(os, "environ", {**os.environ, "PACT_HOME": fs_sur_pact_home})
+        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            rc_cli_sur = cli.main(["paths", "--adapter", "antigravity", "--json"])
+    assert rc_cli_sur == cli.EXIT_PROBLEM, (rc_cli_sur, out_buf.getvalue(), err_buf.getvalue())
+    assert out_buf.getvalue() == ""
+    assert err_buf.getvalue().startswith("pact: ")
+    assert "surrogate" in err_buf.getvalue().lower()
+    assert "\ufffd" in err_buf.getvalue()
+    assert not any(0xD800 <= ord(c) <= 0xDFFF for c in err_buf.getvalue())
+
     # Cold r94 OQ #2: PACT_PLUGIN_ROOT preserves trailing ASCII space, treats ASCII-space-only
     # as unset, and rejects leading/non-ASCII whitespace in resolve_plugin_root & plugin_source.
     trailing_plugin = tmp_path / "plugin-root "

@@ -75,6 +75,14 @@ def _safe_print(line: str, *, file: Any = None) -> None:
             print(safe_line, file=file)
 
 
+def _resolve_reject_eloop(candidate: Path) -> Path:
+    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14 (R108-COD-B2)."""
+    try:
+        return candidate.resolve(strict=True)
+    except FileNotFoundError:
+        return candidate.resolve(strict=False)
+
+
 def _validate_explicit_cli_path(value: str) -> tuple[Path | None, str | None]:
     """Validate and strictly expand an explicit CLI path flag value (COLD-R93-N1/R94-WARM-S4/COLD-R99-S2/R100-COD-N1)."""
     if _has_unsafe_path_controls(value):
@@ -435,6 +443,23 @@ def _read_antigravity_activation(
                 msg = (
                     "antigravity activation file is not a regular file: "
                     f"{_sanitize_path_display(str(activation_path), bound=240)}"
+                )
+                errors.append(msg)
+                return None, msg, errors
+            from .adapters._antigravity_config import UnsafeStatePathError
+            from .adapters._antigravity_state import _assert_safe_regular_state_file
+
+            try:
+                _assert_safe_regular_state_file(
+                    st,
+                    "antigravity activation file",
+                    activation_path,
+                    strict_mode=False,
+                )
+            except UnsafeStatePathError as exc:
+                msg = (
+                    "antigravity_activation_unsafe_file: "
+                    f"{_sanitize_diagnostic_text(str(exc), bound=240)}"
                 )
                 errors.append(msg)
                 return None, msg, errors
@@ -895,7 +920,7 @@ def _validate_antigravity_mcp_command(
     candidate_abs = Path(os.path.abspath(candidate_exec))
     sys_abs = Path(os.path.abspath(sys.executable))
     try:
-        resolved = Path(candidate_exec).resolve()
+        resolved = _resolve_reject_eloop(Path(candidate_exec))
         cand_lstat = os.lstat(candidate_abs)
         resolved_st = os.lstat(resolved)
     except (OSError, RuntimeError, ValueError) as exc:
@@ -1333,8 +1358,8 @@ def _validate_antigravity_mcp_cwd(
         return None, "mcp_config.json pact server cwd must be a safe non-empty string"
     expanded = _expand_antigravity_tokens(raw_cwd.strip(), plugin_dir)
     try:
-        resolved_cwd = Path(expanded).resolve()
-        resolved_plugin = plugin_dir.resolve()
+        resolved_cwd = _resolve_reject_eloop(Path(expanded))
+        resolved_plugin = _resolve_reject_eloop(plugin_dir)
     except (OSError, RuntimeError, ValueError) as exc:
         return (
             None,
@@ -2505,6 +2530,36 @@ def _doctor_antigravity_plugin_with_paths(
                         config_valid = False
                         config_state_root_invalid = True
 
+            # R10-S2 / R108-SEC-M3: settle effective_state_root from normalized_cfg_state
+            # BEFORE validating warmSocket, python, hooks.json, and mcp_config.json so all
+            # runtime-parity checks anchor against the true configured state root even when
+            # an unrelated key (e.g. bogus mode/role/gate) invalidates pact-config.json.
+            if normalized_cfg_state is not None:
+                raw_config_state_root = normalized_cfg_state
+                payload["config_state_root"] = _sanitize_path_display(
+                    str(normalized_cfg_state), bound=512
+                )
+                if not explicit_state_root:
+                    effective_state_root = normalized_cfg_state
+                    payload["effective_state_root"] = _sanitize_path_display(
+                        str(effective_state_root), bound=512
+                    )
+
+            if bridge_cfg is not None:
+                effective_warm_worker = bool(bridge_cfg.warm_worker)
+            else:
+                raw_cfg_warm_worker = (
+                    cfg_doc["warmWorker"]
+                    if "warmWorker" in cfg_doc
+                    else cfg_doc.get("warm_worker", True)
+                )
+                if raw_cfg_warm_worker is None:
+                    effective_warm_worker = True
+                elif isinstance(raw_cfg_warm_worker, bool):
+                    effective_warm_worker = raw_cfg_warm_worker
+                else:
+                    effective_warm_worker = False
+
             raw_cfg_warm_socket = (
                 cfg_doc["warmSocket"]
                 if "warmSocket" in cfg_doc
@@ -2519,6 +2574,9 @@ def _doctor_antigravity_plugin_with_paths(
                         )
                     config_valid = False
                 elif raw_cfg_warm_socket:
+                    from .adapters._antigravity_config import UnsafeStatePathError
+                    from .adapters._antigravity_warm import _validate_warm_socket
+
                     try:
                         opt_ws = optional_path(
                             raw_cfg_warm_socket,
@@ -2533,81 +2591,28 @@ def _doctor_antigravity_plugin_with_paths(
                             candidate_ws = normalize_config_path(
                                 raw_cfg_warm_socket, "warmSocket", env=environ
                             )
-                            ws_parent = candidate_ws.parent
-                            try:
-                                ws_parent_st = os.lstat(ws_parent)
-                            except FileNotFoundError:
-                                ws_parent_st = None
-                            except (OSError, ValueError) as exc:
-                                raise AntigravityInstallError(
-                                    f"warmSocket parent {_sanitize_path_display(str(ws_parent), bound=240)} "
-                                    f"cannot be inspected: {_sanitize_diagnostic_text(str(exc))}"
-                                ) from exc
-                            if ws_parent_st is not None:
-                                if not stat.S_ISDIR(ws_parent_st.st_mode):
-                                    raise AntigravityInstallError(
-                                        f"warmSocket parent {_sanitize_path_display(str(ws_parent), bound=240)} "
-                                        "exists and is not a directory"
-                                    )
-                                if hasattr(os, "geteuid") and ws_parent_st.st_uid != os.geteuid():
-                                    raise AntigravityInstallError(
-                                        f"warmSocket parent {_sanitize_path_display(str(ws_parent), bound=240)} "
-                                        f"is owned by uid {ws_parent_st.st_uid}"
-                                    )
-                                ws_parent_mode = stat.S_IMODE(ws_parent_st.st_mode)
-                                if (ws_parent_mode & 0o7000) != 0:
-                                    raise AntigravityInstallError(
-                                        f"warmSocket parent {_sanitize_path_display(str(ws_parent), bound=240)} "
-                                        f"has unsafe special mode bits {oct(ws_parent_mode)}"
-                                    )
-                                if ws_parent.name == "pact-harness":
-                                    if (ws_parent_mode & 0o022) != 0:
-                                        raise AntigravityInstallError(
-                                            f"warmSocket parent {_sanitize_path_display(str(ws_parent), bound=240)} "
-                                            f"is group/world-writable ({oct(ws_parent_mode)})"
-                                        )
-                                elif (ws_parent_mode & 0o077) != 0:
-                                    raise AntigravityInstallError(
-                                        f"warmSocket parent {_sanitize_path_display(str(ws_parent), bound=240)} "
-                                        f"has overly permissive mode {oct(ws_parent_mode)}"
-                                    )
-                                try:
-                                    ws_leaf_st = os.lstat(candidate_ws)
-                                except FileNotFoundError:
-                                    ws_leaf_st = None
-                                except (OSError, ValueError) as exc:
-                                    raise AntigravityInstallError(
-                                        f"warmSocket path {_sanitize_path_display(raw_cfg_warm_socket, bound=240)} "
-                                        f"cannot be inspected: {_sanitize_diagnostic_text(str(exc))}"
-                                    ) from exc
-                                if ws_leaf_st is not None:
-                                    if not stat.S_ISSOCK(ws_leaf_st.st_mode):
-                                        raise AntigravityInstallError(
-                                            f"warmSocket path {_sanitize_path_display(raw_cfg_warm_socket, bound=240)} "
-                                            "exists and is not a Unix domain socket"
-                                        )
-                                    if hasattr(os, "geteuid") and ws_leaf_st.st_uid != os.geteuid():
-                                        raise AntigravityInstallError(
-                                            f"warmSocket path {_sanitize_path_display(raw_cfg_warm_socket, bound=240)} "
-                                            f"is owned by uid {ws_leaf_st.st_uid}"
-                                        )
-                                    ws_leaf_mode = stat.S_IMODE(ws_leaf_st.st_mode)
-                                    if (ws_leaf_mode & 0o7000) != 0:
-                                        raise AntigravityInstallError(
-                                            f"warmSocket path {_sanitize_path_display(raw_cfg_warm_socket, bound=240)} "
-                                            f"has unsafe special mode bits {oct(ws_leaf_mode)}"
-                                        )
-                                    if (ws_leaf_mode & 0o077) != 0:
-                                        raise AntigravityInstallError(
-                                            f"warmSocket path {_sanitize_path_display(raw_cfg_warm_socket, bound=240)} "
-                                            f"has overly permissive mode {oct(ws_leaf_mode)}"
-                                        )
-                            normalized_cfg_warm_socket = candidate_ws
-                    except (AntigravityInstallError, ValueError, OSError) as exc:
-                        if not any("warm_socket" in err or "warmSocket" in err for err in errors):
-                            errors.append(
-                                f"antigravity_config_invalid: {_sanitize_diagnostic_text(str(exc))}"
+                            _validate_warm_socket(
+                                candidate_ws,
+                                state_root=effective_state_root,
+                                allow_missing_permissive_owned_parent=bool(
+                                    effective_warm_worker
+                                ),
                             )
+                            normalized_cfg_warm_socket = candidate_ws
+                    except (
+                        AntigravityInstallError,
+                        UnsafeStatePathError,
+                        ValueError,
+                        OSError,
+                    ) as exc:
+                        if not any("warm_socket" in err or "warmSocket" in err for err in errors):
+                            detail = _sanitize_diagnostic_text(str(exc))
+                            if "warmSocket" in detail or "warm_socket" in detail:
+                                errors.append(f"antigravity_config_invalid: {detail}")
+                            else:
+                                errors.append(
+                                    f"antigravity_config_invalid: warmSocket {detail}"
+                                )
                         config_valid = False
 
             raw_cfg_plugin = (
@@ -2661,22 +2666,6 @@ def _doctor_antigravity_plugin_with_paths(
                                         "is missing hooks/hooks.json: "
                                         f"{_sanitize_path_display(str(normalized_cfg_plugin), bound=240)}"
                                     )
-
-            # R10-S2: preserve a cleanly normalized stateRoot even when an
-            # unrelated key (e.g. bogus mode/role/gate) invalidates pact-config.json,
-            # so doctor validates pact-config.json["python"], hooks.json, and
-            # mcp_config.json against the true configured state root and still
-            # runs the live MCP probe against it.
-            if normalized_cfg_state is not None:
-                raw_config_state_root = normalized_cfg_state
-                payload["config_state_root"] = _sanitize_path_display(
-                    str(normalized_cfg_state), bound=512
-                )
-                if not explicit_state_root:
-                    effective_state_root = normalized_cfg_state
-                    payload["effective_state_root"] = _sanitize_path_display(
-                        str(effective_state_root), bound=512
-                    )
 
             # COLD-R88-B1: validate pact-config.json["python"] with the exact same
             # trusted-interpreter contract as hooks.json and mcp_config.json (after
@@ -3071,9 +3060,11 @@ def _doctor_antigravity_plugin_with_paths(
                         resolved_pact: Path | None = None
                         resolved_claude: Path | None = None
                         try:
-                            resolved_eff = expand_tilde_path_strict(
-                                effective_state_root, env=environ
-                            ).resolve()
+                            resolved_eff = _resolve_reject_eloop(
+                                expand_tilde_path_strict(
+                                    effective_state_root, env=environ
+                                )
+                            )
                         except (OSError, RuntimeError, ValueError):
                             resolved_eff = effective_state_root
 
@@ -3086,8 +3077,8 @@ def _doctor_antigravity_plugin_with_paths(
                                 expanded_pact = expanded_env_paths["PACT_HOME"]
                                 expanded_claude = expanded_env_paths["CLAUDE_CONFIG_DIR"]
                                 try:
-                                    resolved_pact = expanded_pact.resolve()
-                                    resolved_claude = expanded_claude.resolve()
+                                    resolved_pact = _resolve_reject_eloop(expanded_pact)
+                                    resolved_claude = _resolve_reject_eloop(expanded_claude)
                                 except (OSError, RuntimeError, ValueError):
                                     resolved_pact = expanded_pact
                                     resolved_claude = expanded_claude
@@ -3116,9 +3107,11 @@ def _doctor_antigravity_plugin_with_paths(
                         # pact-config.json stateRoot, effective_state_root, and env PACT_HOME/CLAUDE_CONFIG_DIR.
                         if mcp_arg_state_root is not None:
                             try:
-                                resolved_arg_state = expand_tilde_path_strict(
-                                    mcp_arg_state_root, env=environ
-                                ).resolve()
+                                resolved_arg_state = _resolve_reject_eloop(
+                                    expand_tilde_path_strict(
+                                        mcp_arg_state_root, env=environ
+                                    )
+                                )
                             except (OSError, RuntimeError, ValueError):
                                 resolved_arg_state = mcp_arg_state_root
                             if raw_config_state_root is None:
@@ -3131,9 +3124,11 @@ def _doctor_antigravity_plugin_with_paths(
                                     mcp_shape_ok = False
                             else:
                                 try:
-                                    resolved_cfg_state = expand_tilde_path_strict(
-                                        raw_config_state_root, env=environ
-                                    ).resolve()
+                                    resolved_cfg_state = _resolve_reject_eloop(
+                                        expand_tilde_path_strict(
+                                            raw_config_state_root, env=environ
+                                        )
+                                    )
                                 except (OSError, RuntimeError, ValueError):
                                     resolved_cfg_state = raw_config_state_root
                                 if resolved_arg_state != resolved_cfg_state:
@@ -3998,7 +3993,7 @@ def _resolve_validated_env_plugin_root(
             return None, None, False
         label = "PACT_PLUGIN_ROOT" if raw_plugin_raw.strip() else "plugin root"
         try:
-            canonical = candidate.resolve()
+            canonical = _resolve_reject_eloop(candidate)
         except (OSError, RuntimeError, ValueError) as exc:
             return (
                 None,
@@ -5272,7 +5267,9 @@ def _cmd_install_antigravity(
         )
         enforcing_text = ", ".join(effective_shadow_enforced) or "nothing"
     _safe_print(f"enforcing   : {enforcing_text}")
-    if result.gates:
+    if result.mode == "off":
+        _safe_print("gates       : (none)")
+    elif result.gates:
         gates_text = ", ".join(
             f"{gate}={gate_mode}" for gate, gate_mode in sorted(result.gates.items())
         )

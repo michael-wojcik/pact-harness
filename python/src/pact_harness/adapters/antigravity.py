@@ -1325,19 +1325,27 @@ class AntigravityAdapter:
                 )
 
             if native_name == "run_command":
-                has_explicit_cwd = (
-                    (
-                        "Cwd" in raw_args
-                        and raw_args["Cwd"] is not None
-                        and raw_args["Cwd"] != ""
-                    )
-                    or (
-                        "cwd" in raw_args
-                        and raw_args["cwd"] is not None
-                        and raw_args["cwd"] != ""
-                    )
+                has_upper_cwd = (
+                    "Cwd" in raw_args
+                    and raw_args["Cwd"] is not None
+                    and raw_args["Cwd"] != ""
                 )
-                if not has_explicit_cwd:
+                has_lower_cwd = (
+                    "cwd" in raw_args
+                    and raw_args["cwd"] is not None
+                    and raw_args["cwd"] != ""
+                )
+                explicit_cwd = (
+                    raw_args["Cwd"]
+                    if has_upper_cwd
+                    else (raw_args["cwd"] if has_lower_cwd else None)
+                )
+                has_self_contained_cwd = isinstance(explicit_cwd, str) and (
+                    explicit_cwd.startswith("~")
+                    or os.path.isabs(explicit_cwd)
+                    or Path(explicit_cwd).is_absolute()
+                )
+                if not has_self_contained_cwd:
                     _assert_safe_frame_session_paths(
                         frame,
                         error_cls=RunCommandCwdError,
@@ -1862,7 +1870,7 @@ def _assert_safe_frame_session_paths(
     error_cls: type[ValueError],
     context_label: str,
 ) -> None:
-    """Fail closed when PreToolUse frame cwd or fallback workspacePaths are malformed (R107-SEC-M1)."""
+    """Fail closed when PreToolUse frame cwd or fallback workspacePaths are malformed (R107-SEC-M1 / R108-COD-B1 / R108-SEC-M1)."""
     def _is_malformed(text: str) -> bool:
         return any(
             ord(ch) < 32 or ord(ch) == 127 or 0xD800 <= ord(ch) <= 0xDFFF
@@ -1873,25 +1881,40 @@ def _assert_safe_frame_session_paths(
         )
 
     raw_frame_cwd = frame.get("cwd")
-    if isinstance(raw_frame_cwd, str) and _is_malformed(raw_frame_cwd):
+    if raw_frame_cwd is not None and not isinstance(raw_frame_cwd, str):
+        raise error_cls(
+            f"invalid {context_label} frame cwd: expected string, got {type(raw_frame_cwd).__name__}"
+        )
+    has_nonempty_cwd = isinstance(raw_frame_cwd, str) and raw_frame_cwd != ""
+    if has_nonempty_cwd and (
+        not raw_frame_cwd.strip() or _is_malformed(raw_frame_cwd)
+    ):
         raise error_cls(
             f"invalid {context_label} frame cwd: {_safe_path_text(raw_frame_cwd)!r}"
         )
     has_valid_abs_cwd = (
-        isinstance(raw_frame_cwd, str)
+        has_nonempty_cwd
         and _resolve_cwd_candidate(raw_frame_cwd, None, resolve_dotdot=False)
         is not None
     )
     if has_valid_abs_cwd:
         return
     raw_ws = frame.get("workspacePaths")
-    if isinstance(raw_ws, str) and raw_ws != "":
-        ws_entries: tuple[Any, ...] = (raw_ws,)
+    if raw_ws is None:
+        ws_entries: tuple[Any, ...] = ()
+    elif isinstance(raw_ws, str):
+        ws_entries = (raw_ws,) if raw_ws != "" else ()
     elif isinstance(raw_ws, (list, tuple)):
         ws_entries = tuple(raw_ws)
     else:
-        ws_entries = ()
+        raise error_cls(
+            f"invalid {context_label} workspacePaths: expected list or string, got {type(raw_ws).__name__}"
+        )
     if not ws_entries:
+        if has_nonempty_cwd:
+            raise error_cls(
+                f"invalid {context_label} frame cwd: relative cwd {_safe_path_text(raw_frame_cwd)!r} requires a valid workspacePaths base"
+            )
         return
     for entry in ws_entries:
         if isinstance(entry, str) and _is_malformed(entry):

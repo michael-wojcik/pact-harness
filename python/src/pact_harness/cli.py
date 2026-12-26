@@ -16,6 +16,7 @@ import argparse
 import json
 import math
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -169,6 +170,14 @@ def _has_lone_surrogate(value: str) -> bool:
     return any(0xD800 <= ord(ch) <= 0xDFFF for ch in value)
 
 
+def _resolve_reject_eloop(candidate: Path) -> Path:
+    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14 (R108-COD-B2)."""
+    try:
+        return candidate.resolve(strict=True)
+    except FileNotFoundError:
+        return candidate.resolve(strict=False)
+
+
 def capabilities_for(adapter: str) -> CapabilitySet:
     """The capabilities an adapter declares, or nothing when it is not shipped."""
     try:
@@ -248,12 +257,21 @@ def _cmd_paths(args: argparse.Namespace) -> int:
     # Normalise before the state-root lookup and before printing: a legacy alias
     # must report the same shipped id that doctor and capabilities report.
     adapter = normalize_adapter_id(args.adapter or detect_adapter())
-    plugin, plugin_rc = _resolve_cli_plugin_root(None, allow_missing=True)
+    try:
+        root = find_harness_root()
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(
+            f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+            file=sys.stderr,
+        )
+        return EXIT_PROBLEM
+    plugin, plugin_rc = _resolve_cli_plugin_root(
+        None, allow_missing=True, harness_root=root
+    )
     if plugin_rc is not None:
         return plugin_rc
     try:
         state = resolve_state_root(adapter=adapter)
-        root = find_harness_root()
         source = plugin_source()
         memory_dir = resolve_memory_dir()
         backlog_dir = resolve_backlog_dir()
@@ -3323,7 +3341,9 @@ def _cmd_playbook_build(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _plugin_root_from(value: str | None) -> Path | None:
+def _plugin_root_from(
+    value: str | None, *, harness_root: Path | None = None
+) -> Path | None:
     """Resolve an explicit --plugin-root, accepting a repository or a plugin dir.
 
     A caller who clones upstream points at the repository, whose plugin lives in
@@ -3337,6 +3357,8 @@ def _plugin_root_from(value: str | None) -> Path | None:
         if err is not None or expanded is None:
             raise ValueError(err or "invalid --plugin-root")
         return plugin_dir(expanded)
+    if harness_root is not None:
+        return resolve_plugin_root(harness_root=harness_root)
     return resolve_plugin_root()
 
 
@@ -3347,6 +3369,7 @@ def _resolve_cli_plugin_root(
         "pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT"
     ),
     allow_missing: bool = False,
+    harness_root: Path | None = None,
 ) -> tuple[Path | None, int | None]:
     """Resolve a CLI plugin root, mapping explicit flag errors to EXIT_USAGE and env errors to EXIT_PROBLEM."""
     env_label = "plugin root"
@@ -3376,7 +3399,11 @@ def _resolve_cli_plugin_root(
         if raw_env.strip():
             env_label = "PACT_PLUGIN_ROOT"
     try:
-        plugin_root = _plugin_root_from(value)
+        plugin_root = (
+            _plugin_root_from(value, harness_root=harness_root)
+            if harness_root is not None
+            else _plugin_root_from(value)
+        )
     except (ValueError, RuntimeError, OSError) as exc:
         if value is not None:
             _safe_print(
@@ -3433,7 +3460,7 @@ def _resolve_cli_plugin_root(
     if bad_rc is not None:
         return None, bad_rc
     try:
-        canonical = plugin_root.resolve()
+        canonical = _resolve_reject_eloop(plugin_root)
     except (OSError, RuntimeError, ValueError) as exc:
         if value is not None:
             _safe_print(
@@ -3769,8 +3796,8 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
         _safe_print(f"pact: nothing to migrate: {source} does not exist")
         return EXIT_OK
     try:
-        source_resolved = source.resolve()
-        target_resolved = target.resolve()
+        source_resolved = _resolve_reject_eloop(source)
+        target_resolved = _resolve_reject_eloop(target)
     except (OSError, RuntimeError, ValueError) as exc:
         _safe_print(
             f"pact: cannot resolve migrate-state path: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
@@ -3791,7 +3818,7 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
     link_relative: Path | None = None
     if pinned.is_symlink():
         try:
-            link_relative = pinned.resolve().relative_to(source_resolved)
+            link_relative = _resolve_reject_eloop(pinned).relative_to(source_resolved)
         except (OSError, RuntimeError, ValueError):
             link_relative = None
     if (
@@ -3835,7 +3862,7 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
             )
             return EXIT_PROBLEM
         try:
-            old_link = str(pinned.resolve())
+            old_link = str(_resolve_reject_eloop(pinned))
         except (OSError, RuntimeError, ValueError) as exc:
             fallback_link: str | None = None
             if pinned.is_symlink():
@@ -3851,14 +3878,35 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
                 )
                 return EXIT_PROBLEM
             old_link = fallback_link
-        try:
-            temporary = pinned.with_name(pinned.name + ".tmp")
+
+        def _atomic_replace_symlink(target_str: str, *, kind: str = "") -> None:
+            tag = f".{kind}" if kind else ""
+            temp_path: Path | None = None
+            for _ in range(16):
+                candidate = pinned.with_name(
+                    f"{pinned.name}{tag}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+                )
+                try:
+                    os.symlink(target_str, candidate)
+                except FileExistsError:
+                    continue
+                temp_path = candidate
+                break
+            if temp_path is None:
+                raise OSError(
+                    f"unable to allocate unique temporary symlink next to {pinned}"
+                )
             try:
-                temporary.unlink()
-            except FileNotFoundError:
-                pass
-            os.symlink(str(moved_store), temporary)
-            os.replace(temporary, pinned)
+                os.replace(temp_path, pinned)
+            except BaseException:
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
+                raise
+
+        try:
+            _atomic_replace_symlink(str(moved_store))
             if os.stat(pinned).st_ino != os.stat(moved_store).st_ino:
                 raise OSError("the re-pointed compat link does not resolve to the moved store")
             if verified_plugin_root is not None:
@@ -3867,20 +3915,16 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
                 status = CliMemoryBackend(
                     plugin_root=verified_plugin_root, state_root=target_resolved
                 ).status()
-                if not status.exists or Path(status.location).resolve() != pinned.parent.resolve():
+                if not status.exists or _resolve_reject_eloop(
+                    Path(status.location)
+                ) != _resolve_reject_eloop(pinned.parent):
                     raise OSError(
                         "memory status does not resolve the moved store "
                         f"(location={status.location}, exists={status.exists})"
                     )
         except (OSError, RuntimeError, ValueError, PactHarnessError) as exc:
             try:
-                restore = pinned.with_name(pinned.name + ".restore.tmp")
-                try:
-                    restore.unlink()
-                except FileNotFoundError:
-                    pass
-                os.symlink(old_link, restore)
-                os.replace(restore, pinned)
+                _atomic_replace_symlink(old_link, kind="restore")
             except OSError:
                 pass
             _safe_print(

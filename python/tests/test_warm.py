@@ -1378,6 +1378,35 @@ def test_r54_r55_default_state_root_and_is_cwd_or_home_strict_home(
                 with pytest.raises(warm.WarmTransportError):
                     warm._default_state_root()
 
+            # COLD-R108-S4: lone UTF-16 surrogates in PACT_HOME or HOME fail closed with
+            # WarmTransportError and scrubbed diagnostics (zero raw surrogates).
+            for sur_ph in (
+                os.fsdecode(b"/tmp/bad_\xff_dir"),
+                f"{explicit_abs}\ud800",
+                "~/\udcff",
+            ):
+                mp_sr.setattr(os, "environ", {**os.environ, "PACT_HOME": sur_ph, "HOME": str(valid_home)})
+                with pytest.raises(warm.WarmTransportError, match="lone UTF-16 surrogate") as sur_ph_err:
+                    warm._default_state_root()
+                assert "\ufffd" in str(sur_ph_err.value)
+                assert not any(0xD800 <= ord(c) <= 0xDFFF for c in str(sur_ph_err.value))
+
+            for sur_home in (os.fsdecode(b"/tmp/bad_\xff_home"), f"{valid_home}\ud800"):
+                env_no_ph = {k: v for k, v in os.environ.items() if k != "PACT_HOME"}
+                env_no_ph["HOME"] = sur_home
+                mp_sr.setattr(os, "environ", env_no_ph)
+                with pytest.raises(warm.WarmTransportError, match="lone UTF-16 surrogate") as sur_h_err:
+                    warm._default_state_root()
+                assert "\ufffd" in str(sur_h_err.value)
+                assert not any(0xD800 <= ord(c) <= 0xDFFF for c in str(sur_h_err.value))
+
+                env_tilde_ph = {**env_no_ph, "PACT_HOME": "~/state"}
+                mp_sr.setattr(os, "environ", env_tilde_ph)
+                with pytest.raises(warm.WarmTransportError, match="lone UTF-16 surrogate") as sur_th_err:
+                    warm._default_state_root()
+                assert "\ufffd" in str(sur_th_err.value)
+                assert not any(0xD800 <= ord(c) <= 0xDFFF for c in str(sur_th_err.value))
+
         # 6) R55-C-N1: _is_cwd_or_home() uses resolve_safe_home() so relative HOME="<subdir>"
         #    does NOT misclassify cwd / subdir as $HOME; ensure_private_dir repairs 0o755 -> 0o700
         #    when strict_existing=False and then validates cleanly under strict_existing=True.

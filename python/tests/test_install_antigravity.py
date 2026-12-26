@@ -2829,6 +2829,67 @@ def test_r03_blk03_mode_transition_gate_reconciliation_all_four_paths(tmp_path: 
     assert mode_of("dispatch_gate", cfg_d) == "enforce"
     assert mode_of("merge_guard_pre", cfg_d) == "shadow"
 
+    # (e) COLD-R108-S3: hand-edited mode="off" + gates={"bootstrap_gate": "enforce"} ->
+    #     plain reinstall clears dead gates & omits Per-gate overrides in rules/AGENTS.md,
+    #     so a subsequent --mode shadow never silently reactivates bootstrap_gate=enforce.
+    from pact_harness.install.antigravity import _render_rules_md
+
+    agy_e = tmp_path / "agy-e-cold-r108-s3"
+    init_e = install_antigravity(
+        source, antigravity_home=agy_e, mode="off", include_skills=False, include_mcp=False
+    )
+    raw_cfg_e = json.loads(init_e.config_path.read_text(encoding="utf-8"))
+    raw_cfg_e["mode"] = "off"
+    raw_cfg_e["enforceGates"] = []
+    raw_cfg_e["gates"] = {"bootstrap_gate": "enforce"}
+    init_e.config_path.write_text(json.dumps(raw_cfg_e, indent=2) + "\n", encoding="utf-8")
+
+    preflight_install_destination(
+        scope="global",
+        antigravity_home=agy_e,
+        plugin_root=source,
+        include_skills=False,
+        include_mcp=False,
+    )
+    plain_off_e = install_antigravity(
+        source, antigravity_home=agy_e, include_skills=False, include_mcp=False
+    )
+    assert plain_off_e.mode == "off"
+    assert plain_off_e.enforce_gates == ()
+    assert plain_off_e.gates == {}
+    assert any(
+        "mode='off' cleared" in note and "bootstrap_gate" in note
+        for note in plain_off_e.notes
+    ), plain_off_e.notes
+    saved_cfg_e = json.loads(plain_off_e.config_path.read_text(encoding="utf-8"))
+    assert saved_cfg_e.get("gates", {}) == {}
+    rules_off_e = plain_off_e.rules_path.read_text(encoding="utf-8")
+    assert "- **Gate enforcement**: disabled (`mode: off`)" in rules_off_e
+    assert "- **Per-gate overrides**" not in rules_off_e
+
+    # Direct _render_rules_md also suppresses Per-gate overrides under mode="off"
+    direct_off_rules = _render_rules_md(
+        mode="off",
+        enforce_gates=(),
+        gates={"bootstrap_gate": "enforce"},
+        default_role="unknown",
+        include_mcp=False,
+        coverage_counts=(21, 8, 29, 25, 10, 35),
+    )
+    assert "- **Gate enforcement**: disabled (`mode: off`)" in direct_off_rules
+    assert "- **Per-gate overrides**" not in direct_off_rules
+
+    # Subsequent --mode shadow restores default git_commit_check without reactivating bootstrap_gate
+    shadow_after_e = install_antigravity(
+        source, antigravity_home=agy_e, mode="shadow", include_skills=False, include_mcp=False
+    )
+    assert shadow_after_e.mode == "shadow"
+    assert shadow_after_e.gates == {}
+    assert shadow_after_e.enforce_gates == ("git_commit_check",)
+    cfg_shadow_e = load_bridge_config(shadow_after_e.config_path)
+    assert mode_of("bootstrap_gate", cfg_shadow_e) == "shadow"
+    assert mode_of("git_commit_check", cfg_shadow_e) == "enforce"
+
 
 def test_cold_r03_n9_install_venv_with_conflicting_scope_flags_exits_usage_without_creating_venv(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -4229,6 +4290,28 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
         shim_mod._write_stderr_best_effort("nonfd uni closed flush \u2603\n")
     assert uni_flush_val_nonfd.flushed == 1
 
+    # R108-TEST-S3 (SHM-16): non-fd UnicodeEncodeError fallback must guard callable(flush_fn)
+    # when flush is missing or non-callable (TypeError would otherwise escape except).
+    class _NoFlushUnicodeErrStream:
+        def __init__(self) -> None:
+            self.written: list[str] = []
+            self._failed_once = False
+
+        def write(self, data: str) -> int:
+            if not self._failed_once:
+                self._failed_once = True
+                raise UnicodeEncodeError("ascii", data, 0, 1, "ordinal not in range")
+            self.written.append(data)
+            return len(data)
+
+    class _NonCallableFlushUnicodeErrStream(_NoFlushUnicodeErrStream):
+        flush = 123
+
+    for noflush_uni_stream in (_NoFlushUnicodeErrStream(), _NonCallableFlushUnicodeErrStream()):
+        with mock.patch.object(sys, "stderr", noflush_uni_stream):
+            shim_mod._write_stderr_best_effort("nonfd uni noflush \u2603\n")
+        assert noflush_uni_stream.written == ["nonfd uni noflush ?\n"]
+
     class _NonCallableFilenoStream:
         fileno = 42
 
@@ -4261,27 +4344,60 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
             self.written.append(data)
             return len(data)
 
-    for weird_stream in (_NonCallableFilenoStream(), _TypeErrorFilenoStream(), _AttrErrWriteStream()):
+    # R108-TEST-S3 (SHM-04): plain OSError (NOT io.UnsupportedOperation, which also
+    # subclasses ValueError) from stderr.fileno() must fall back to stderr.write().
+    class _PlainOsErrFilenoStream:
+        def __init__(self) -> None:
+            self.written: list[str] = []
+
+        def fileno(self) -> int:
+            raise OSError("plain OSError from fileno")
+
+        def write(self, data: str) -> int:
+            self.written.append(data)
+            return len(data)
+
+    for weird_stream in (
+        _NonCallableFilenoStream(),
+        _TypeErrorFilenoStream(),
+        _AttrErrWriteStream(),
+        _PlainOsErrFilenoStream(),
+    ):
         with mock.patch.object(sys, "stderr", weird_stream):
             shim_mod._write_stderr_best_effort("weird fileno\n")
         assert weird_stream.written == ["weird fileno\n"]
 
-    for odd_in, odd_out in (
-        (_NonCallableFilenoStream(), _TypeErrorFilenoStream()),
-        (_TypeErrorFilenoStream(), _NonCallableFilenoStream()),
-    ):
-        with (
-            mock.patch.object(sys, "stdin", odd_in),
-            mock.patch.object(sys, "stdout", odd_out),
-            mock.patch.object(sys, "stderr", _FailingFdStream(2)),
-            mock.patch.object(shim_mod.os, "open", return_value=98) as m_open,
-            mock.patch.object(shim_mod.os, "dup2") as m_dup2,
-            mock.patch.object(shim_mod.os, "close") as m_close,
+    # R108-TEST-S3 (SHM-09, SHM-10): plain OSError (distinct from UnsupportedOperation),
+    # plain ValueError from a closed TextIOWrapper, and AttributeError from sys.stdin/sys.stdout
+    # fileno() during EPIPE devnull redirection must all be handled cleanly.
+    odd_pipe_r, odd_pipe_w = os.pipe()
+    try:
+        closed_std_wrapper = io.TextIOWrapper(
+            io.FileIO(odd_pipe_w, mode="wb", closefd=False), encoding="utf-8"
+        )
+        closed_std_wrapper.close()
+        for odd_in, odd_out in (
+            (_NonCallableFilenoStream(), _TypeErrorFilenoStream()),
+            (_TypeErrorFilenoStream(), _NonCallableFilenoStream()),
+            (_PlainOsErrFilenoStream(), closed_std_wrapper),
+            (closed_std_wrapper, _PlainOsErrFilenoStream()),
+            (_AttrErrWriteStream(), _AttrErrWriteStream()),
         ):
-            shim_mod._write_stderr_best_effort("odd stdin/stdout fileno\n")
-        m_open.assert_called_once_with(os.devnull, os.O_WRONLY)
-        m_dup2.assert_called_once_with(98, 2)
-        m_close.assert_called_once_with(98)
+            with (
+                mock.patch.object(sys, "stdin", odd_in),
+                mock.patch.object(sys, "stdout", odd_out),
+                mock.patch.object(sys, "stderr", _FailingFdStream(2)),
+                mock.patch.object(shim_mod.os, "open", return_value=98) as m_open,
+                mock.patch.object(shim_mod.os, "dup2") as m_dup2,
+                mock.patch.object(shim_mod.os, "close") as m_close,
+            ):
+                shim_mod._write_stderr_best_effort("odd stdin/stdout fileno\n")
+            m_open.assert_called_once_with(os.devnull, os.O_WRONLY)
+            m_dup2.assert_called_once_with(98, 2)
+            m_close.assert_called_once_with(98)
+    finally:
+        os.close(odd_pipe_w)
+        os.close(odd_pipe_r)
 
     # End-to-end startup failure via scripts/pact-hook.py with Python-closed sys.stderr -> rc=0 + valid JSON deny
     proc_closed_py_stderr = subprocess.run(
@@ -10643,6 +10759,149 @@ def test_r21_b1_shim_unexpandable_config_path_fails_closed_across_healthy_and_br
                 "PACT harness unavailable:"
             ), (label, mode_label, payload)
 
+    # COLD-R108-S2: healthy-bridge vs broken-import shim parity when plugin_dir contains
+    # unsafe characters (NBSP, bidi/control, surrogateescape bytes) AND explicit --config
+    # or clean --help/-h is passed, while preserving exact fail-closed parity without
+    # --config and preserving default_config_path binding on malformed help / post-'--'.
+    clean_off_cfg = tmp_path / "cold-r108-s2-off.json"
+    clean_off_cfg.write_text(
+        json.dumps({"mode": "off", "enforceGates": []}) + "\n",
+        encoding="utf-8",
+    )
+    clean_enf_cfg = tmp_path / "cold-r108-s2-enf.json"
+    clean_enf_cfg.write_text(
+        json.dumps({"mode": "enforce", "pluginRoot": str(source.resolve())}) + "\n",
+        encoding="utf-8",
+    )
+
+    unsafe_plugin_dirs: list[tuple[str, str]] = []
+    for ulbl, udirname in (
+        ("nbsp", "plug\u00a0in"),
+        ("bidi", "plug\u202ein"),
+        ("ctrl", "plug\x1bin"),
+    ):
+        udir = tmp_path / f"r108-s2-{ulbl}" / udirname
+        (udir / "scripts").mkdir(parents=True)
+        ushim = udir / "scripts" / "pact-hook.py"
+        ushim.write_text(_render_hook_shim(checkout_src=None), encoding="utf-8")
+        ushim.chmod(0o755)
+        (udir / "pact-config.json").write_text(
+            json.dumps({"mode": "off", "enforceGates": []}) + "\n",
+            encoding="utf-8",
+        )
+        unsafe_plugin_dirs.append((ulbl, str(udir)))
+
+    # APFS-safe non-UTF-8 surrogateescape plugin_dir without pytest.skip
+    surr_pdir_bytes = os.fsencode(tmp_path) + b"/r108-s2-surr/plug_\x80_in"
+    try:
+        os.makedirs(surr_pdir_bytes + b"/scripts", exist_ok=True)
+        with open(surr_pdir_bytes + b"/scripts/pact-hook.py", "wb") as fh:
+            fh.write(_render_hook_shim(checkout_src=None).encode("utf-8"))
+        os.chmod(surr_pdir_bytes + b"/scripts/pact-hook.py", 0o755)
+        with open(surr_pdir_bytes + b"/pact-config.json", "wb") as fh:
+            fh.write((json.dumps({"mode": "off", "enforceGates": []}) + "\n").encode("utf-8"))
+        unsafe_plugin_dirs.append(("surrogateescape", os.fsdecode(surr_pdir_bytes)))
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+
+    for ulbl, udir_str in unsafe_plugin_dirs:
+        for mode_label, env_map in (
+            ("healthy", {**base_env, "PYTHONPATH": src_root}),
+            ("broken", {**base_env, "PYTHONPATH": str(broken_pkg_root)}),
+        ):
+            # Explicit --config <clean off> (both space and '=' forms) -> allow on BOTH paths
+            for cfg_argv in (
+                ["--event", "PreToolUse", "--config", str(clean_off_cfg)],
+                ["--event", "PreToolUse", f"--config={clean_off_cfg}"],
+            ):
+                p_ok = subprocess.run(
+                    [sys.executable, "-P", "./scripts/pact-hook.py", *cfg_argv],
+                    input=pretool_stdin,
+                    capture_output=True,
+                    text=True,
+                    cwd=udir_str,
+                    env=env_map,
+                    timeout=20,
+                )
+                assert p_ok.returncode == 0, (ulbl, mode_label, cfg_argv, p_ok.stderr)
+                assert json.loads(p_ok.stdout.strip()) == {"decision": "allow"}, (
+                    ulbl,
+                    mode_label,
+                    cfg_argv,
+                    p_ok.stdout,
+                )
+
+            # Without explicit --config (or with malformed --help / dangling --config=) -> deny on BOTH paths
+            for deny_argv in (
+                ["--event", "PreToolUse"],
+                ["--event", "PreToolUse", "--bogus", "--help"],
+                ["--event", "PreToolUse", "--config=", "--help"],
+            ):
+                p_deny = subprocess.run(
+                    [sys.executable, "-P", "./scripts/pact-hook.py", *deny_argv],
+                    input=pretool_stdin,
+                    capture_output=True,
+                    text=True,
+                    cwd=udir_str,
+                    env=env_map,
+                    timeout=20,
+                )
+                assert p_deny.returncode == 0, (ulbl, mode_label, deny_argv, p_deny.stderr)
+                deny_payload = json.loads(p_deny.stdout.strip())
+                assert deny_payload.get("decision") == "deny", (
+                    ulbl,
+                    mode_label,
+                    deny_argv,
+                    deny_payload,
+                )
+                assert str(deny_payload.get("reason", "")).startswith(
+                    "PACT harness unavailable:"
+                ), (ulbl, mode_label, deny_argv, deny_payload)
+
+            # Clean --help / -h under unsafe plugin_dir: healthy prints usage (rc=0), broken emits {} (rc=0)
+            for help_argv in (["--help"], ["-h"]):
+                p_help = subprocess.run(
+                    [sys.executable, "-P", "./scripts/pact-hook.py", *help_argv],
+                    input="",
+                    capture_output=True,
+                    text=True,
+                    cwd=udir_str,
+                    env=env_map,
+                    timeout=20,
+                )
+                assert p_help.returncode == 0, (ulbl, mode_label, help_argv, p_help.stderr)
+                if mode_label == "healthy":
+                    assert "usage:" in p_help.stdout.lower(), (ulbl, help_argv, p_help.stdout)
+                else:
+                    assert json.loads(p_help.stdout.strip()) == {}, (ulbl, help_argv, p_help.stdout)
+
+    # Clean mode="off" plugin_dir contrasts (kill '--' break & clean-help guard mutants):
+    # post-'--' --config and malformed --bogus --help must still bind default_config_path (mode="off" -> allow)
+    for contrast_argv in (
+        ["--event", "PreToolUse", "--", "--config", str(clean_enf_cfg)],
+        ["--event", "PreToolUse", "--bogus", "--help"],
+    ):
+        for mode_label, cwd_dir, env_map in (
+            ("healthy", healthy_dir, {**base_env, "PYTHONPATH": src_root}),
+            ("broken", broken_dir, {**base_env, "PYTHONPATH": str(broken_pkg_root)}),
+        ):
+            p_contrast = subprocess.run(
+                [sys.executable, "-P", "./scripts/pact-hook.py", *contrast_argv],
+                input=pretool_stdin,
+                capture_output=True,
+                text=True,
+                cwd=str(cwd_dir),
+                env=env_map,
+                timeout=20,
+            )
+            assert p_contrast.returncode == 0, (mode_label, contrast_argv, p_contrast.stderr)
+            assert json.loads(p_contrast.stdout.strip()) == {"decision": "allow"}, (
+                mode_label,
+                contrast_argv,
+                p_contrast.stdout,
+            )
+
 
 def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken_shim(
     tmp_path: Path,
@@ -14767,7 +15026,9 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
     persisted_cfg = json.loads(reinstalled.config_path.read_text(encoding="utf-8"))
     assert persisted_cfg["warmSocket"] == str(fake_home / "real-sub" / "custom.sock")
 
-    # 1b) COLD-R107-S1 part 1: preserved warmSocket preflight & reinstall parity with runtime _validate_warm_socket
+    # 1b) COLD-R107-S1 / R108-SEC-M3 / COLD-R108-S1 / R108-TEST-B1 / R108-TEST-B3:
+    #     preserved warmSocket preflight & reinstall 1:1 parity with runtime _validate_warm_socket
+    import contextlib as _contextlib
     import socket as _socket
     import tempfile as _tempfile
     from unittest import mock as _mock
@@ -14778,12 +15039,29 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
     )
     s1_base_cfg = json.loads(s1_installed.config_path.read_text(encoding="utf-8"))
 
-    def _write_s1_ws(ws_path: Path) -> None:
+    def _write_s1_ws(
+        ws_path: Path,
+        *,
+        state_root: Path | None = None,
+        warm_worker: bool | None = None,
+    ) -> None:
         s1_cfg = dict(s1_base_cfg)
         s1_cfg["warmSocket"] = str(ws_path)
+        if state_root is not None:
+            s1_cfg["stateRoot"] = str(state_root)
+        else:
+            s1_cfg.pop("stateRoot", None)
+        if warm_worker is not None:
+            s1_cfg["warmWorker"] = warm_worker
+        else:
+            s1_cfg.pop("warmWorker", None)
         s1_installed.config_path.write_text(json.dumps(s1_cfg, indent=2) + "\n", encoding="utf-8")
 
-    with _tempfile.TemporaryDirectory(prefix="ag-s1-") as s1_tmp_str:
+    s1_tmp_dir_base = "/tmp" if Path("/tmp").is_dir() else None
+    with (
+        _tempfile.TemporaryDirectory(prefix="ag-s1-", dir=s1_tmp_dir_base) as s1_tmp_str,
+        _contextlib.ExitStack() as s1_stack,
+    ):
         s1_tmp = Path(s1_tmp_str)
         os.chmod(s1_tmp, 0o700)
 
@@ -14837,7 +15115,7 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
             s1_spec_dir.chmod(0o1700)
         assert (stat.S_IMODE(s1_spec_dir.stat().st_mode) & 0o7000) != 0
 
-        # Real AF_UNIX sockets for leaf permission checks and positive contrasts
+        # Real AF_UNIX sockets for leaf permission checks and positive contrasts (ExitStack-managed)
         s1_perm_sock = s1_priv_dir / "perm.sock"
         s1_perm_grp_sock = s1_priv_dir / "permgrp.sock"
         s1_perm_oth_sock = s1_priv_dir / "permoth.sock"
@@ -14846,46 +15124,240 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
         s1_ph_755.mkdir(parents=True)
         s1_ph_755.chmod(0o755)
         s1_ph_sock = s1_ph_755 / "leg.sock"
+        s1_ph_perm_sock = s1_ph_755 / "perm.sock"
 
-        s1_sockets: list[_socket.socket] = []
+        for sp, smode in (
+            (s1_perm_sock, 0o644),
+            (s1_perm_grp_sock, 0o640),
+            (s1_perm_oth_sock, 0o604),
+            (s1_good_sock, 0o600),
+            (s1_ph_sock, 0o600),
+            (s1_ph_perm_sock, 0o644),
+        ):
+            srv = s1_stack.enter_context(_socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM))
+            srv.bind(str(sp))
+            os.chmod(sp, smode)
+
+        for bad_ws, bad_pat in (
+            (s1_reg, r"preserved warmSocket .*non-socket.*--reset"),
+            (s1_fifo, r"preserved warmSocket .*non-socket.*--reset"),
+            (s1_dir_leaf, r"preserved warmSocket .*non-socket.*--reset"),
+            (s1_enotdir, r"preserved warmSocket .*refusing unsafe state (?:root|directory).*--reset"),
+            (s1_custom_755 / "worker.sock", r"preserved warmSocket .*overly permissive.*--reset"),
+            (s1_custom_750 / "worker.sock", r"preserved warmSocket .*overly permissive.*--reset"),
+            (s1_custom_705 / "worker.sock", r"preserved warmSocket .*overly permissive.*--reset"),
+            (s1_ph_777 / "worker.sock", r"preserved warmSocket .*overly permissive.*--reset"),
+            (s1_ph_775 / "worker.sock", r"preserved warmSocket .*overly permissive.*--reset"),
+            (s1_ph_757 / "worker.sock", r"preserved warmSocket .*overly permissive.*--reset"),
+            (s1_spec_dir / "worker.sock", r"preserved warmSocket .*(?:special mode bits|sticky).*--reset"),
+            (s1_perm_sock, r"preserved warmSocket .*overly permissive.*--reset"),
+            (s1_perm_grp_sock, r"preserved warmSocket .*overly permissive.*--reset"),
+            (s1_perm_oth_sock, r"preserved warmSocket .*overly permissive.*--reset"),
+            (s1_ph_perm_sock, r"preserved warmSocket .*overly permissive.*--reset"),
+        ):
+            _write_s1_ws(bad_ws)
+            with pytest.raises(AntigravityInstallError, match=bad_pat):
+                preflight_install_destination(
+                    scope="global",
+                    antigravity_home=s1_agy_home,
+                    include_skills=False,
+                    include_mcp=False,
+                )
+            with pytest.raises(AntigravityInstallError, match=bad_pat):
+                install_antigravity(
+                    source,
+                    antigravity_home=s1_agy_home,
+                    include_skills=False,
+                    include_mcp=False,
+                )
+
+        # (7b) R108-SEC-M3 / COLD-R108-S1 runtime parity cases:
+        #      (i) warmWorker: false + 0o755 pact-harness parent -> rejected
+        for ww_false_ws in (s1_ph_755 / "absent.sock", s1_ph_sock):
+            _write_s1_ws(ww_false_ws, warm_worker=False)
+            with pytest.raises(
+                AntigravityInstallError, match=r"preserved warmSocket .*overly permissive.*--reset"
+            ):
+                preflight_install_destination(
+                    scope="global",
+                    antigravity_home=s1_agy_home,
+                    include_skills=False,
+                    include_mcp=False,
+                )
+            with pytest.raises(
+                AntigravityInstallError, match=r"preserved warmSocket .*overly permissive.*--reset"
+            ):
+                install_antigravity(
+                    source,
+                    antigravity_home=s1_agy_home,
+                    include_skills=False,
+                    include_mcp=False,
+                )
+
+        #      (ii) CWD and $HOME named pact-harness with 0o755 -> rejected even with warmWorker: true
+        s1_cwd_ph = s1_tmp / "cwdroot" / "pact-harness"
+        s1_cwd_ph.mkdir(parents=True)
+        s1_cwd_ph.chmod(0o755)
+        _write_s1_ws(s1_cwd_ph / "worker.sock", warm_worker=True)
+        saved_cwd = os.getcwd()
         try:
-            for sp, smode in (
-                (s1_perm_sock, 0o644),
-                (s1_perm_grp_sock, 0o640),
-                (s1_perm_oth_sock, 0o604),
-                (s1_good_sock, 0o600),
-                (s1_ph_sock, 0o600),
+            os.chdir(s1_cwd_ph)
+            with pytest.raises(
+                AntigravityInstallError, match=r"preserved warmSocket .*overly permissive.*--reset"
             ):
-                srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
-                srv.bind(str(sp))
-                os.chmod(sp, smode)
-                s1_sockets.append(srv)
+                preflight_install_destination(
+                    scope="global",
+                    antigravity_home=s1_agy_home,
+                    include_skills=False,
+                    include_mcp=False,
+                )
+            with pytest.raises(
+                AntigravityInstallError, match=r"preserved warmSocket .*overly permissive.*--reset"
+            ):
+                install_antigravity(
+                    source,
+                    antigravity_home=s1_agy_home,
+                    include_skills=False,
+                    include_mcp=False,
+                )
+        finally:
+            os.chdir(saved_cwd)
 
-            for bad_ws, bad_pat in (
-                (s1_reg, r"not a Unix domain socket.*--reset"),
-                (s1_fifo, r"not a Unix domain socket.*--reset"),
-                (s1_dir_leaf, r"not a Unix domain socket.*--reset"),
-                (s1_enotdir, r"not a valid socket path.*--reset"),
-                (s1_custom_755 / "worker.sock", r"overly permissive mode.*--reset"),
-                (s1_custom_750 / "worker.sock", r"overly permissive mode.*--reset"),
-                (s1_custom_705 / "worker.sock", r"overly permissive mode.*--reset"),
-                (s1_ph_777 / "worker.sock", r"overly permissive mode.*--reset"),
-                (s1_ph_775 / "worker.sock", r"overly permissive mode.*--reset"),
-                (s1_ph_757 / "worker.sock", r"overly permissive mode.*--reset"),
-                (s1_spec_dir / "worker.sock", r"special mode bits.*--reset"),
-                (s1_perm_sock, r"overly permissive mode.*--reset"),
-                (s1_perm_grp_sock, r"overly permissive mode.*--reset"),
-                (s1_perm_oth_sock, r"overly permissive mode.*--reset"),
+        s1_home_ph = s1_tmp / "homeroot" / "pact-harness"
+        s1_home_ph.mkdir(parents=True)
+        s1_home_ph.chmod(0o755)
+        _write_s1_ws(s1_home_ph / "worker.sock", warm_worker=True)
+        with _mock.patch.dict(os.environ, {"HOME": str(s1_home_ph)}):
+            with pytest.raises(
+                AntigravityInstallError, match=r"preserved warmSocket .*overly permissive.*--reset"
             ):
-                _write_s1_ws(bad_ws)
-                with pytest.raises(AntigravityInstallError, match=bad_pat):
+                preflight_install_destination(
+                    scope="global",
+                    antigravity_home=s1_agy_home,
+                    include_skills=False,
+                    include_mcp=False,
+                )
+            with pytest.raises(
+                AntigravityInstallError, match=r"preserved warmSocket .*overly permissive.*--reset"
+            ):
+                install_antigravity(
+                    source,
+                    antigravity_home=s1_agy_home,
+                    include_skills=False,
+                    include_mcp=False,
+                )
+
+        #      (iii) Symlinked intermediate dir under state_root -> rejected (both preserved & explicit stateRoot)
+        s1_state_root = s1_tmp / "s1-sr"
+        s1_state_root.mkdir(mode=0o700)
+        s1_state_root.chmod(0o700)
+        s1_real_sub = s1_tmp / "s1-real-sub"
+        (s1_real_sub / "leaf").mkdir(parents=True)
+        s1_real_sub.chmod(0o700)
+        (s1_real_sub / "leaf").chmod(0o700)
+        (s1_state_root / "sublink").symlink_to(s1_real_sub, target_is_directory=True)
+        s1_sym_inter_ws = s1_state_root / "sublink" / "leaf" / "worker.sock"
+
+        _write_s1_ws(s1_sym_inter_ws, state_root=s1_state_root)
+        with pytest.raises(
+            AntigravityInstallError,
+            match=r"preserved warmSocket .*refusing unsafe state directory component.*--reset",
+        ):
+            preflight_install_destination(
+                scope="global",
+                antigravity_home=s1_agy_home,
+                include_skills=False,
+                include_mcp=False,
+            )
+        with pytest.raises(
+            AntigravityInstallError,
+            match=r"preserved warmSocket .*refusing unsafe state directory component.*--reset",
+        ):
+            install_antigravity(
+                source,
+                antigravity_home=s1_agy_home,
+                include_skills=False,
+                include_mcp=False,
+            )
+
+        # Also when state_root is passed explicitly via CLI/API rather than preserved in config
+        _write_s1_ws(s1_sym_inter_ws, state_root=None)
+        with pytest.raises(
+            AntigravityInstallError,
+            match=r"preserved warmSocket .*refusing unsafe state directory component.*--reset",
+        ):
+            preflight_install_destination(
+                scope="global",
+                antigravity_home=s1_agy_home,
+                explicit_state_root=s1_state_root,
+                include_skills=False,
+                include_mcp=False,
+            )
+        with pytest.raises(
+            AntigravityInstallError,
+            match=r"preserved warmSocket .*refusing unsafe state directory component.*--reset",
+        ):
+            install_antigravity(
+                source,
+                antigravity_home=s1_agy_home,
+                state_root=s1_state_root,
+                include_skills=False,
+                include_mcp=False,
+            )
+
+        # (8) R108-TEST-B3 (INS-06,07,18,19): Mocked parent (os.fstat) and leaf (os.stat with dir_fd)
+        #     checks for foreign st_uid, non-directory TOCTOU, OSError, and ALL 3 special mode bits
+        #     (0o4000 setuid, 0o2000 setgid, 0o1000 sticky) on BOTH parent and socket leaf.
+        real_fstat = os.fstat
+        real_stat = os.stat
+        foreign_uid = os.geteuid() + 1 if hasattr(os, "geteuid") else 99999
+
+        def _fake_stat(orig: os.stat_result, *, mode: int | None = None, uid: int | None = None) -> os.stat_result:
+            vals = list(orig)
+            if mode is not None:
+                vals[0] = mode
+            if uid is not None:
+                vals[4] = uid
+            return os.stat_result(vals)
+
+        _write_s1_ws(s1_priv_dir / "missing.sock")
+        real_parent_st = os.lstat(s1_priv_dir)
+        parent_key = (real_parent_st.st_dev, real_parent_st.st_ino)
+        real_sock_st = os.lstat(s1_good_sock)
+
+        def _fstat_matching_parent(
+            *, mode: int | None = None, uid: int | None = None, raise_exc: BaseException | None = None
+        ):
+            def _wrapped(fd: int) -> os.stat_result:
+                st = real_fstat(fd)
+                if (st.st_dev, st.st_ino) == parent_key:
+                    if raise_exc is not None:
+                        raise raise_exc
+                    return _fake_stat(st, mode=mode, uid=uid)
+                return st
+
+            return _wrapped
+
+        for parent_kwargs, parent_pat in (
+            ({"uid": foreign_uid}, r"preserved warmSocket .*owned by uid.*--reset"),
+            ({"mode": stat.S_IFREG | 0o600}, r"preserved warmSocket .*not a directory.*--reset"),
+            (
+                {"raise_exc": PermissionError("simulated EACCES on parent")},
+                r"preserved warmSocket .*simulated EACCES.*--reset",
+            ),
+            ({"mode": stat.S_IFDIR | 0o4700}, r"preserved warmSocket .*special mode bits.*--reset"),
+            ({"mode": stat.S_IFDIR | 0o2700}, r"preserved warmSocket .*special mode bits.*--reset"),
+            ({"mode": stat.S_IFDIR | 0o1700}, r"preserved warmSocket .*sticky.*--reset"),
+        ):
+            with _mock.patch("os.fstat", side_effect=_fstat_matching_parent(**parent_kwargs)):
+                with pytest.raises(AntigravityInstallError, match=parent_pat):
                     preflight_install_destination(
                         scope="global",
                         antigravity_home=s1_agy_home,
                         include_skills=False,
                         include_mcp=False,
                     )
-                with pytest.raises(AntigravityInstallError, match=bad_pat):
+                with pytest.raises(AntigravityInstallError, match=parent_pat):
                     install_antigravity(
                         source,
                         antigravity_home=s1_agy_home,
@@ -14893,138 +15365,80 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
                         include_mcp=False,
                     )
 
-            # (8) Mocked foreign st_uid on parent, foreign st_uid on socket leaf, special bits on socket leaf,
-            #     non-directory parent TOCTOU, and OSError on parent lstat
-            real_lstat = os.lstat
-            foreign_uid = os.geteuid() + 1 if hasattr(os, "geteuid") else 99999
+        _write_s1_ws(s1_good_sock)
 
-            def _fake_stat(orig: os.stat_result, *, mode: int | None = None, uid: int | None = None) -> os.stat_result:
-                vals = list(orig)
-                if mode is not None:
-                    vals[0] = mode
-                if uid is not None:
-                    vals[4] = uid
-                return os.stat_result(vals)
+        def _stat_matching_leaf(*, mode: int | None = None, uid: int | None = None):
+            def _wrapped(path: os.PathLike[str] | str, *args: object, **kwargs: object) -> os.stat_result:
+                if kwargs.get("dir_fd") is not None and str(path) == s1_good_sock.name:
+                    return _fake_stat(real_sock_st, mode=mode, uid=uid)
+                return real_stat(path, *args, **kwargs)  # type: ignore[arg-type]
 
-            _write_s1_ws(s1_priv_dir / "missing.sock")
-            real_parent_st = real_lstat(s1_priv_dir)
-            real_sock_st = real_lstat(s1_good_sock)
+            return _wrapped
 
-            def _lstat_foreign_parent(p: os.PathLike[str] | str) -> os.stat_result:
-                if Path(p) == s1_priv_dir:
-                    return _fake_stat(real_parent_st, uid=foreign_uid)
-                return real_lstat(p)
-
-            with _mock.patch("pact_harness.install.antigravity.os.lstat", side_effect=_lstat_foreign_parent):
-                with pytest.raises(AntigravityInstallError, match=r"owned by uid.*--reset"):
+        for leaf_kwargs, leaf_pat in (
+            ({"uid": foreign_uid}, r"preserved warmSocket .*owned by uid.*--reset"),
+            ({"mode": stat.S_IFSOCK | 0o4600}, r"preserved warmSocket .*special mode bits.*--reset"),
+            ({"mode": stat.S_IFSOCK | 0o2600}, r"preserved warmSocket .*special mode bits.*--reset"),
+            ({"mode": stat.S_IFSOCK | 0o1600}, r"preserved warmSocket .*sticky.*--reset"),
+            ({"mode": stat.S_IFLNK | 0o777}, r"preserved warmSocket .*symlinked warm socket.*--reset"),
+        ):
+            with _mock.patch("os.stat", side_effect=_stat_matching_leaf(**leaf_kwargs)):
+                with pytest.raises(AntigravityInstallError, match=leaf_pat):
                     preflight_install_destination(
-                        scope="global", antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
+                        scope="global",
+                        antigravity_home=s1_agy_home,
+                        include_skills=False,
+                        include_mcp=False,
                     )
-                with pytest.raises(AntigravityInstallError, match=r"owned by uid.*--reset"):
+                with pytest.raises(AntigravityInstallError, match=leaf_pat):
                     install_antigravity(
-                        source, antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
+                        source,
+                        antigravity_home=s1_agy_home,
+                        include_skills=False,
+                        include_mcp=False,
                     )
 
-            def _lstat_nondir_parent(p: os.PathLike[str] | str) -> os.stat_result:
-                if Path(p) == s1_priv_dir:
-                    return _fake_stat(real_parent_st, mode=stat.S_IFREG | 0o600)
-                return real_lstat(p)
-
-            with _mock.patch("pact_harness.install.antigravity.os.lstat", side_effect=_lstat_nondir_parent):
-                with pytest.raises(AntigravityInstallError, match=r"is not a directory.*--reset"):
-                    preflight_install_destination(
-                        scope="global", antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
-                    )
-                with pytest.raises(AntigravityInstallError, match=r"is not a directory.*--reset"):
-                    install_antigravity(
-                        source, antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
-                    )
-
-            def _lstat_oserr_parent(p: os.PathLike[str] | str) -> os.stat_result:
-                if Path(p) == s1_priv_dir:
-                    raise PermissionError("simulated EACCES on parent")
-                return real_lstat(p)
-
-            with _mock.patch("pact_harness.install.antigravity.os.lstat", side_effect=_lstat_oserr_parent):
-                with pytest.raises(AntigravityInstallError, match=r"not a valid directory path.*--reset"):
-                    preflight_install_destination(
-                        scope="global", antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
-                    )
-                with pytest.raises(AntigravityInstallError, match=r"not a valid directory path.*--reset"):
-                    install_antigravity(
-                        source, antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
-                    )
-
-            _write_s1_ws(s1_good_sock)
-
-            def _lstat_foreign_leaf(p: os.PathLike[str] | str) -> os.stat_result:
-                if Path(p) == s1_good_sock:
-                    return _fake_stat(real_sock_st, uid=foreign_uid)
-                return real_lstat(p)
-
-            with _mock.patch("pact_harness.install.antigravity.os.lstat", side_effect=_lstat_foreign_leaf):
-                with pytest.raises(AntigravityInstallError, match=r"owned by uid.*--reset"):
-                    preflight_install_destination(
-                        scope="global", antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
-                    )
-                with pytest.raises(AntigravityInstallError, match=r"owned by uid.*--reset"):
-                    install_antigravity(
-                        source, antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
-                    )
-
-            def _lstat_spec_leaf(p: os.PathLike[str] | str) -> os.stat_result:
-                if Path(p) == s1_good_sock:
-                    return _fake_stat(real_sock_st, mode=stat.S_IFSOCK | 0o2600)
-                return real_lstat(p)
-
-            with _mock.patch("pact_harness.install.antigravity.os.lstat", side_effect=_lstat_spec_leaf):
-                with pytest.raises(AntigravityInstallError, match=r"special mode bits.*--reset"):
-                    preflight_install_destination(
-                        scope="global", antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
-                    )
-                with pytest.raises(AntigravityInstallError, match=r"special mode bits.*--reset"):
-                    install_antigravity(
-                        source, antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
-                    )
-
-            # Positive contrasts: 0o700 custom parent (non-existent leaf & real 0o600 socket),
-            # missing parent dir, legacy 0o755 pact-harness parent (non-existent leaf & real 0o600 socket)
-            for good_ws in (
-                s1_priv_dir / "absent.sock",
-                s1_good_sock,
-                s1_tmp / "not-created-yet" / "worker.sock",
-                s1_ph_755 / "absent.sock",
-                s1_ph_sock,
-            ):
-                _write_s1_ws(good_ws)
-                preflight_install_destination(
-                    scope="global", antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
-                )
-                ok_res = install_antigravity(
-                    source, antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
-                )
-                assert ok_res.warm_socket == good_ws, good_ws
-
-            # Reinstall with reset=True clears an invalid preserved warmSocket cleanly
-            _write_s1_ws(s1_custom_755 / "worker.sock")
+        # Positive contrasts: 0o700 custom parent (non-existent leaf & real 0o600 socket),
+        # missing parent dir, legacy 0o755 pact-harness parent with warmWorker=True
+        # (non-existent leaf & real 0o600 socket), and non-symlink subdir under state_root
+        s1_sr_real = s1_state_root / "realdir" / "leaf"
+        s1_sr_real.mkdir(parents=True)
+        (s1_state_root / "realdir").chmod(0o700)
+        s1_sr_real.chmod(0o700)
+        for good_ws, good_sr in (
+            (s1_priv_dir / "absent.sock", None),
+            (s1_good_sock, None),
+            (s1_tmp / "not-created-yet" / "worker.sock", None),
+            (s1_ph_755 / "absent.sock", None),
+            (s1_ph_sock, None),
+            (s1_sr_real / "worker.sock", s1_state_root),
+        ):
+            _write_s1_ws(good_ws, state_root=good_sr)
             preflight_install_destination(
-                scope="global",
-                antigravity_home=s1_agy_home,
-                reset=True,
-                include_skills=False,
-                include_mcp=False,
+                scope="global", antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
             )
-            reset_res = install_antigravity(
-                source,
-                antigravity_home=s1_agy_home,
-                reset=True,
-                include_skills=False,
-                include_mcp=False,
+            ok_res = install_antigravity(
+                source, antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
             )
-            assert reset_res.warm_socket is None
-        finally:
-            for srv in s1_sockets:
-                srv.close()
+            assert ok_res.warm_socket == good_ws, good_ws
+
+        # Reinstall with reset=True clears an invalid preserved warmSocket cleanly
+        _write_s1_ws(s1_custom_755 / "worker.sock")
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=s1_agy_home,
+            reset=True,
+            include_skills=False,
+            include_mcp=False,
+        )
+        reset_res = install_antigravity(
+            source,
+            antigravity_home=s1_agy_home,
+            reset=True,
+            include_skills=False,
+            include_mcp=False,
+        )
+        assert reset_res.warm_socket is None
 
     # 2) R46-C-S1 (Pure-stdlib shim under broken import): reject relative warmSocket/pluginRoot
     #    and leaf/immediate-parent symlinks on warmSocket across mode="off" & mode="shadow"

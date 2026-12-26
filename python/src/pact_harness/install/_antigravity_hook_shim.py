@@ -818,13 +818,24 @@ def main() -> int:
         effective_config_path = _extract_config_path(raw_argv, default_config_path)
         if _CHECKOUT_SRC and _CHECKOUT_SRC not in sys.path:
             sys.path.insert(0, _CHECKOUT_SRC)
-        from pact_harness.adapters.antigravity_bridge import run_cli_hook
-
-        return int(
-            run_cli_hook(
-                ["--config", str(default_config_path), *raw_argv],
-            )
+        from pact_harness.adapters.antigravity_bridge import (
+            is_clean_hook_help_request,
+            run_cli_hook,
         )
+
+        has_explicit_config = False
+        for arg in raw_argv:
+            if arg == "--":
+                break
+            if arg == "--config" or arg.startswith("--config="):
+                has_explicit_config = True
+                break
+        bridge_argv = (
+            raw_argv
+            if has_explicit_config or is_clean_hook_help_request(raw_argv)
+            else ["--config", str(default_config_path), *raw_argv]
+        )
+        return int(run_cli_hook(bridge_argv))
     except BaseException as exc:
         if isinstance(exc, KeyboardInterrupt):
             raise

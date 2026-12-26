@@ -1052,6 +1052,27 @@ def test_a_swapped_in_live_record_is_not_unlinked(
         if "\x00" not in str(bad_asp_sock) and "\x00" not in str(bad_asp_root):
             assert "\ufffd" in str(asp_raw_err.value)
 
+    # R108-SEC-L2: ensure_adapter_socket_parent rejects raw "." and ".." path segments
+    # in BOTH socket_path and adapter_state_root BEFORE os.path.abspath() runs.
+    r108_dot_root = tmp_path / "r108-dot-root"
+    r108_dot_root.mkdir(mode=0o700)
+    for bad_dot_sock, bad_dot_root in (
+        (f"{r108_dot_root}/./pact-harness/dsh-1-1.sock", r108_dot_root),
+        (f"{r108_dot_root}/pact-harness/./dsh-1-1.sock", r108_dot_root),
+        (f"{r108_dot_root}/sub/../pact-harness/dsh-1-1.sock", r108_dot_root),
+        (f"{r108_dot_root}/pact-harness/sub/../dsh-1-1.sock", r108_dot_root),
+        (r108_dot_root / "pact-harness" / "dsh-1-1.sock", f"{r108_dot_root}/."),
+        (r108_dot_root / "pact-harness" / "dsh-1-1.sock", f"{r108_dot_root}/sub/.."),
+        (Path("./pact-harness/dsh-1-1.sock"), Path(".")),
+        (Path("../pact-harness/dsh-1-1.sock"), Path("..")),
+    ):
+        with pytest.raises(
+            worker_identity.PrivateDirError,
+            match=r"relative '\.' or '\.\.' segments",
+        ):
+            worker_identity.ensure_adapter_socket_parent(bad_dot_sock, bad_dot_root)
+    assert list(r108_dot_root.iterdir()) == []
+
     for abspath_exc in (OSError("getcwd failed"), ValueError("bad \ud800 abspath")):
         with monkeypatch.context() as mp_asp_abs:
             mp_asp_abs.setattr(
@@ -1272,8 +1293,8 @@ def test_r17_n1_stale_findings_for_socket_detects_non_sock_under_worker_dir_and_
     loop_a.symlink_to(loop_b)
     loop_b.symlink_to(loop_a)
     cyclic_plugin = loop_a / "plugin"
-    with pytest.raises(RuntimeError):
-        cyclic_plugin.resolve()
+    with pytest.raises((OSError, RuntimeError)):
+        cyclic_plugin.resolve(strict=True)
     for fn in (
         worker_identity.tree_stamp,
         worker_identity.digest_of,
@@ -1283,3 +1304,9 @@ def test_r17_n1_stale_findings_for_socket_detects_non_sock_under_worker_dir_and_
     ):
         with pytest.raises(worker_identity.TreeUnstableError):
             fn(cyclic_plugin)
+    assert (
+        worker_identity.stale_findings_for_socket(
+            cyclic_plugin / "dsh-1-1.sock", root, state_root=loop_a
+        )
+        == []
+    )
