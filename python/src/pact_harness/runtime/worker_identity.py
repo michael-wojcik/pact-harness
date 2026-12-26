@@ -57,8 +57,33 @@ class PrivateDirError(PactHarnessError):
     """A worker private directory is not a real, current-user-owned directory."""
 
 
+def _scrub_surrogates(text: str) -> str:
+    """Replace lone UTF-16 surrogates (``U+D800..U+DFFF``) with ``U+FFFD`` (module-local)."""
+    if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
+        return text
+    return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in text)
+
+
+def _scrub_json_surrogates(value: Any) -> Any:
+    """Recursively replace lone UTF-16 surrogates in JSON payloads with ``U+FFFD`` (module-local)."""
+    if isinstance(value, str):
+        return _scrub_surrogates(value)
+    if isinstance(value, Mapping):
+        return {
+            (_scrub_surrogates(k) if isinstance(k, str) else k): _scrub_json_surrogates(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_scrub_json_surrogates(item) for item in value]
+    if isinstance(value, tuple):
+        return [_scrub_json_surrogates(item) for item in value]
+    return value
+
+
 def _private_dir_error(path: Path, reason: str, cause: BaseException | None = None) -> PrivateDirError:
-    error = PrivateDirError(f"pact-harness: unsafe private directory {path}: {reason}")
+    error = PrivateDirError(
+        f"pact-harness: unsafe private directory {_scrub_surrogates(str(path))}: {_scrub_surrogates(reason)}"
+    )
     if cause is not None:
         error.__cause__ = cause
     return error
@@ -93,7 +118,7 @@ def _validate_private_dir_fd(path: Path, expected_uid: int) -> None:
             os.close(fd)
     except PrivateDirError:
         raise
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise _private_dir_error(path, str(exc), exc) from exc
 
 
@@ -132,7 +157,7 @@ def _validate_existing_private_dir_fd(path: Path, expected_uid: int) -> None:
             os.close(fd)
     except PrivateDirError:
         raise
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise _private_dir_error(path, str(exc), exc) from exc
 
 
@@ -162,6 +187,11 @@ def ensure_private_dir(path: Path, *, strict_existing: bool = False) -> Path:
         raise _private_dir_error(Path(str(path)), "path is not representable", exc) from exc
     if not isinstance(raw, str) or not raw:
         raise _private_dir_error(Path(str(path)), "empty or non-text path")
+    if "\x00" in raw or any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw):
+        raise _private_dir_error(
+            Path(_scrub_surrogates(raw)),
+            "path must not contain NUL or lone UTF-16 surrogate characters",
+        )
     target = Path(os.path.abspath(raw))
     if target.anchor != os.sep:
         raise _private_dir_error(target, "expected an absolute POSIX path")
@@ -187,11 +217,11 @@ def ensure_private_dir(path: Path, *, strict_existing: bool = False) -> Path:
             except FileExistsError:
                 try:
                     st = os.lstat(candidate)
-                except OSError as exc:
+                except (OSError, ValueError) as exc:
                     raise _private_dir_error(candidate, str(exc), exc) from exc
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 raise _private_dir_error(candidate, str(exc), exc) from exc
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             raise _private_dir_error(candidate, str(exc), exc) from exc
 
         if stat.S_ISLNK(st.st_mode):
@@ -201,7 +231,7 @@ def ensure_private_dir(path: Path, *, strict_existing: bool = False) -> Path:
                 try:
                     resolved = Path(os.path.realpath(candidate, strict=True))
                     rst = os.lstat(resolved)
-                except (OSError, RuntimeError) as exc:
+                except (OSError, RuntimeError, ValueError) as exc:
                     raise _private_dir_error(candidate, "unresolvable platform alias", exc) from exc
                 if stat.S_ISLNK(rst.st_mode) or not stat.S_ISDIR(rst.st_mode):
                     raise _private_dir_error(candidate, "platform alias does not resolve to a directory")
@@ -226,8 +256,13 @@ def ensure_private_dir(path: Path, *, strict_existing: bool = False) -> Path:
         if created:
             _validate_private_dir_fd(candidate, euid)
         elif is_final:
-            if os.path.realpath(candidate, strict=True) != str(candidate):
-                raise _private_dir_error(candidate, "directory realpath differs from the validated path")
+            try:
+                if os.path.realpath(candidate, strict=True) != str(candidate):
+                    raise _private_dir_error(candidate, "directory realpath differs from the validated path")
+            except PrivateDirError:
+                raise
+            except (OSError, ValueError) as exc:
+                raise _private_dir_error(candidate, str(exc), exc) from exc
             if strict_existing:
                 _validate_existing_private_dir_fd(candidate, euid)
             else:
@@ -238,7 +273,9 @@ def ensure_private_dir(path: Path, *, strict_existing: bool = False) -> Path:
             try:
                 if os.path.realpath(candidate, strict=True) != str(candidate):
                     raise _private_dir_error(candidate, "intermediate realpath differs from the validated path")
-            except OSError as exc:
+            except PrivateDirError:
+                raise
+            except (OSError, ValueError) as exc:
                 raise _private_dir_error(candidate, str(exc), exc) from exc
         cur = candidate
         index += 1
@@ -246,13 +283,22 @@ def ensure_private_dir(path: Path, *, strict_existing: bool = False) -> Path:
     final = cur
     try:
         fst = os.lstat(final)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise _private_dir_error(final, str(exc), exc) from exc
     if not stat.S_ISDIR(fst.st_mode) or stat.S_ISLNK(fst.st_mode) or fst.st_uid != euid:
         raise _private_dir_error(final, "final directory is not a private owned directory")
     if stat.S_IMODE(fst.st_mode) != 0o700:
         raise _private_dir_error(final, "private directory mode was not established")
-    return Path(os.path.realpath(final, strict=True))
+    try:
+        resolved_final = os.path.realpath(final, strict=True)
+    except (OSError, ValueError) as exc:
+        raise _private_dir_error(final, str(exc), exc) from exc
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in resolved_final):
+        raise _private_dir_error(
+            Path(_scrub_surrogates(resolved_final)),
+            "resolved path must not contain lone UTF-16 surrogate characters",
+        )
+    return Path(resolved_final)
 
 _DIGEST_CACHE: dict[Path, tuple[tuple[tuple[str, int, int], ...], str]] = {}
 _FILES_CACHE: dict[Path, tuple[tuple[tuple[str, int], ...], tuple[tuple[str, Path], ...]]] = {}
@@ -613,7 +659,8 @@ def write_identity_record(
         ensure_private_dir(path.parent, strict_existing=strict_parent)
     # A SIGKILLed worker cannot remove its own record; reap dead siblings now.
     _prune_dead_identity_records(socket_path)
-    data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    safe_payload = _scrub_json_surrogates(payload)
+    data = (json.dumps(safe_payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
     euid = os.geteuid()
     base_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     base_flags |= getattr(os, "O_NOFOLLOW", 0)
@@ -628,7 +675,7 @@ def write_identity_record(
             break
         except FileExistsError:
             continue
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             raise _private_dir_error(candidate, f"cannot create identity temp: {exc}", exc) from exc
     if fd is None or temporary is None:
         raise PrivateDirError("pact-harness: could not allocate a unique identity temp file")

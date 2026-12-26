@@ -281,42 +281,64 @@ def _resolve_base_and_destination(
             _assert_no_parent_traversal(str(base), "antigravity_home")
         else:
             base = resolve_antigravity_home(env=env, home=home)
-        rel_parts = ("plugins", PLUGIN_NAME)
-        return base, base / "plugins" / PLUGIN_NAME, rel_parts
-    if target is not None:
-        raw_target = _assert_no_unsafe_path_control(target, "target")
-        if _has_lone_surrogate(raw_target):
-            raise AntigravityInstallError(
-                "target must not contain lone UTF-16 surrogate characters: "
-                f"{_sanitize_note_text(raw_target)}"
-            )
-        if any(ch != " " and ch.isspace() for ch in raw_target):
-            raise AntigravityInstallError(
-                f"target must not contain non-ASCII-space whitespace: {raw_target!r}"
-            )
-        if not raw_target.strip():
-            raise AntigravityInstallError("target must be a non-empty path")
-        if raw_target != raw_target.lstrip():
-            raise AntigravityInstallError(
-                f"target must not have leading whitespace: {raw_target!r}"
-            )
-        _assert_no_parent_traversal(raw_target, "target")
-        workspace = _safe_expanduser(raw_target, "target", env=env, home=home)
-        _assert_no_unsafe_path_control(str(workspace), "target")
-        if _has_lone_surrogate(str(workspace)):
-            raise AntigravityInstallError(
-                "target must not contain lone UTF-16 surrogate characters: "
-                f"{_sanitize_note_text(workspace)}"
-            )
-        if any(ch != " " and ch.isspace() for ch in str(workspace)):
-            raise AntigravityInstallError(
-                f"target must not contain non-ASCII-space whitespace: {raw_target!r}"
-            )
-        _assert_no_parent_traversal(str(workspace), "target")
+        rel_parts: tuple[str, ...] = ("plugins", PLUGIN_NAME)
+        destination = base / "plugins" / PLUGIN_NAME
     else:
-        workspace = Path(".")
-    rel_parts = (".agents", "plugins", PLUGIN_NAME)
-    return workspace, workspace / ".agents" / "plugins" / PLUGIN_NAME, rel_parts
+        if target is not None:
+            raw_target = _assert_no_unsafe_path_control(target, "target")
+            if _has_lone_surrogate(raw_target):
+                raise AntigravityInstallError(
+                    "target must not contain lone UTF-16 surrogate characters: "
+                    f"{_sanitize_note_text(raw_target)}"
+                )
+            if any(ch != " " and ch.isspace() for ch in raw_target):
+                raise AntigravityInstallError(
+                    f"target must not contain non-ASCII-space whitespace: {raw_target!r}"
+                )
+            if not raw_target.strip():
+                raise AntigravityInstallError("target must be a non-empty path")
+            if raw_target != raw_target.lstrip():
+                raise AntigravityInstallError(
+                    f"target must not have leading whitespace: {raw_target!r}"
+                )
+            _assert_no_parent_traversal(raw_target, "target")
+            workspace = _safe_expanduser(raw_target, "target", env=env, home=home)
+            _assert_no_unsafe_path_control(str(workspace), "target")
+            if _has_lone_surrogate(str(workspace)):
+                raise AntigravityInstallError(
+                    "target must not contain lone UTF-16 surrogate characters: "
+                    f"{_sanitize_note_text(workspace)}"
+                )
+            if any(ch != " " and ch.isspace() for ch in str(workspace)):
+                raise AntigravityInstallError(
+                    f"target must not contain non-ASCII-space whitespace: {raw_target!r}"
+                )
+            _assert_no_parent_traversal(str(workspace), "target")
+        else:
+            workspace = Path(".")
+        base = workspace
+        rel_parts = (".agents", "plugins", PLUGIN_NAME)
+        destination = workspace / ".agents" / "plugins" / PLUGIN_NAME
+
+    if not base.is_absolute():
+        try:
+            cwd_text = str(Path.cwd())
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise AntigravityInstallError(
+                f"cannot resolve current working directory: {_sanitize_note_text(exc)}"
+            ) from exc
+        _assert_no_unsafe_path_control(cwd_text, "current working directory")
+        if _has_lone_surrogate(cwd_text):
+            raise AntigravityInstallError(
+                "current working directory must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_note_text(cwd_text)}"
+            )
+        if any(ch != " " and ch.isspace() for ch in cwd_text):
+            raise AntigravityInstallError(
+                "current working directory must not contain non-ASCII-space whitespace: "
+                f"{_sanitize_note_text(cwd_text)!r}"
+            )
+    return base, destination, rel_parts
 
 
 def resolve_plugin_target(
@@ -861,6 +883,22 @@ def _assert_contained_destination(
             f"{_sanitize_note_text(current)} resolves outside {_sanitize_note_text(base)} "
             f"({_sanitize_note_text(resolved_dest)}); refusing to {action}"
         )
+    for resolved_label, resolved_path in (
+        ("destination base", resolved_base),
+        ("destination", resolved_dest),
+    ):
+        resolved_text = str(resolved_path)
+        _assert_no_unsafe_path_control(resolved_text, resolved_label)
+        if _has_lone_surrogate(resolved_text):
+            raise AntigravityInstallError(
+                f"{resolved_label} must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_note_text(resolved_text)}"
+            )
+        if any(ch != " " and ch.isspace() for ch in resolved_text):
+            raise AntigravityInstallError(
+                f"{resolved_label} must not contain non-ASCII-space whitespace: "
+                f"{_sanitize_note_text(resolved_text)!r}"
+            )
     return current
 
 

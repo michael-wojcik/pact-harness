@@ -2333,6 +2333,22 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
         "result": {},
     }
 
+    # R105-TEST-B6: direct McpServer.handle() tools/call with lone-surrogate tool name
+    # scrubs surrogates in the returned tool error text.
+    bad_tool_resp = ag_server.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "bad-\ud800"},
+        }
+    )
+    assert bad_tool_resp is not None
+    assert bad_tool_resp["result"]["isError"] is True
+    bad_tool_text = bad_tool_resp["result"]["content"][0]["text"]
+    assert "\ud800" not in bad_tool_text
+    assert "\ufffd" in bad_tool_text
+
     # R103-SEC-N1 / R104-TEST-B1 (M20-08e) / R104-COD-S3:
     # - Depth-10000 JSON triggers RecursionError in json.loads -> -32700 parse error.
     # - Genuine JSON-RPC object with depth-1000 nested id parses in json.loads and hits
@@ -2377,6 +2393,19 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
     assert deep_hm_resp["id"] is None
     assert deep_hm_resp["error"]["code"] == -32600
     assert "maximum nesting depth exceeded" in deep_hm_resp["error"]["message"]
+
+    # R105-TEST-S2: direct handle() on initialize with deep-1100 id returns -32600
+    # and keeps fresh_server.initialized == False (deferred self.initialized = True).
+    fresh_server = server_mod.McpServer(options=ag_server.options)
+    assert fresh_server.initialized is False
+    deep_init_resp = fresh_server.handle(
+        {"jsonrpc": "2.0", "id": deep_nested_id, "method": "initialize"}
+    )
+    assert deep_init_resp is not None
+    assert deep_init_resp["id"] is None
+    assert deep_init_resp["error"]["code"] == -32600
+    assert "maximum nesting depth exceeded" in deep_init_resp["error"]["message"]
+    assert fresh_server.initialized is False
 
     original_handle = ag_server.handle
 

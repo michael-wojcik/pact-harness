@@ -1404,7 +1404,11 @@ def _preflight_rules_md_size(
     effective_gates: Mapping[str, str],
     effective_default_role: str,
     effective_state_root: Path | None,
-    coverage_counts: tuple[int, int, int, int, int, int] | None = None,
+    coverage_counts: (
+        tuple[int, int, int, int, int, int]
+        | tuple[int, int, int, int, int, int, int]
+        | None
+    ) = None,
     command_stem_map: Mapping[str, str] | None = None,
 ) -> None:
     """Pure read-only ``MAX_RULE_BYTES`` pre-render and virtual Step 8c retarget check (COLD-R86-S2 / COLD-R90-S2).
@@ -2289,7 +2293,9 @@ def install_antigravity(
             commit=commit,
         )
     except (PlaybookError, UnicodeDecodeError) as exc:
-        raise AntigravityInstallError(f"failed to compile playbook: {exc}") from exc
+        raise AntigravityInstallError(
+            f"failed to compile playbook: {_sanitize_note_text(exc)}"
+        ) from exc
 
     source_vendored_skills = validated_vendored_skills if include_skills else []
     coverage_counts = _compute_coverage_counts(resolved_plugin_root)

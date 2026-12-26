@@ -6324,6 +6324,359 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
     assert "\ud800" not in str(stat_val_exc.value)
     assert "\ufffd" in str(stat_val_exc.value)
 
+    # 16. Cycle 104 (R105-COD-B1 / R105-COD-N1 / R105-SEC-M1 / R105-COD-S1 /
+    #     R105-SEC-L1 / R105-TEST-B1 / R105-TEST-B2):
+    from pact_harness.adapters import antigravity as ag_mod_r105
+    from pact_harness.adapters.antigravity import ClaudeMdSimulationError
+    from pact_harness.adapters.base import AdapterContext
+
+    # 16a. R105-COD-B1: _stderr_log handles BrokenPipeError cleanly in-process AND
+    # in real subprocesses with closed stderr pipes without CPython exit-120 flush.
+    class _BrokenPipeStream:
+        def __init__(self, *, fail_unicode_first: bool = False) -> None:
+            self.calls = 0
+            self.fail_unicode_first = fail_unicode_first
+
+        def write(self, _text: str) -> int:
+            self.calls += 1
+            if self.fail_unicode_first and self.calls == 1:
+                raise UnicodeEncodeError("ascii", "x", 0, 1, "ordinal not in range(128)")
+            raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+
+    agy_cfg_mod._stderr_log(_BrokenPipeStream(fail_unicode_first=False), "diag \u2014 line")
+    agy_cfg_mod._stderr_log(_BrokenPipeStream(fail_unicode_first=True), "diag \u2014 line")
+
+    r105_sub_env = dict(os.environ)
+    r105_sub_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    r105_src_dir = str(Path(__file__).resolve().parents[1] / "src")
+    existing_pp = r105_sub_env.get("PYTHONPATH", "")
+    r105_sub_env["PYTHONPATH"] = (
+        f"{r105_src_dir}{os.pathsep}{existing_pp}" if existing_pp else r105_src_dir
+    )
+
+    # Real subprocess (a): pact antigravity hook --config <off.json> --event PreToolUse
+    # with malformed stdin and closed stderr pipe exits rc=0 with valid JSON stdout.
+    r_fd_off, w_fd_off = os.pipe()
+    os.close(r_fd_off)
+    try:
+        proc_bp_off = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pact_harness.cli",
+                "antigravity",
+                "hook",
+                "--config",
+                str(off_cfg_r104),
+                "--event",
+                "PreToolUse",
+            ],
+            input=b"{not valid json",
+            stdout=subprocess.PIPE,
+            stderr=w_fd_off,
+            env=r105_sub_env,
+        )
+    finally:
+        os.close(w_fd_off)
+    assert proc_bp_off.returncode == 0, (proc_bp_off.returncode, proc_bp_off.stdout)
+    assert json.loads(proc_bp_off.stdout.decode("utf-8")) == {"decision": "allow"}
+
+    # Real subprocess (b): benign PreToolUse read_file when _stderr_log emits a non-fatal
+    # warning (symlinked antigravity-roles.json) against a closed stderr pipe still allows
+    # at rc=0 instead of false-positive denying or exiting 120.
+    r105_bp_state = tmp_path / "r105-bp-state"
+    (r105_bp_state / "pact-harness").mkdir(parents=True, mode=0o700)
+    (r105_bp_state / "pact-harness" / bridge_mod.ROLES_FILENAME).symlink_to(
+        tmp_path / "r105-nonexistent-roles"
+    )
+    r105_bp_cfg = tmp_path / "r105-bp-shadow.json"
+    r105_bp_cfg.write_text(
+        json.dumps(
+            {
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "pluginRoot": str(plugin_root()),
+                "stateRoot": str(r105_bp_state),
+                "warmWorker": False,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    r_fd_ok, w_fd_ok = os.pipe()
+    os.close(r_fd_ok)
+    try:
+        proc_bp_ok = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pact_harness.cli",
+                "antigravity",
+                "hook",
+                "--config",
+                str(r105_bp_cfg),
+                "--event",
+                "PreToolUse",
+            ],
+            input=pre_frame_json.encode("utf-8"),
+            stdout=subprocess.PIPE,
+            stderr=w_fd_ok,
+            env=r105_sub_env,
+        )
+    finally:
+        os.close(w_fd_ok)
+    assert proc_bp_ok.returncode == 0, (proc_bp_ok.returncode, proc_bp_ok.stdout)
+    assert json.loads(proc_bp_ok.stdout.decode("utf-8")) == {"decision": "allow"}
+
+    # 16b. R105-COD-N1: non-ASCII-space whitespace in a non-tilde config path preserves
+    # the accurate whitespace diagnostic instead of "unexpandable home prefix".
+    nbsp_cfg_path = tmp_path / "r105-pact\u00a0config.json"
+    nbsp_cfg_path.write_text(json.dumps({"mode": "off"}) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError) as nbsp_cfg_exc:
+        load_bridge_config(str(nbsp_cfg_path))
+    assert "must not contain non-ASCII-space whitespace" in str(nbsp_cfg_exc.value)
+    assert "unexpandable home prefix" not in str(nbsp_cfg_exc.value)
+
+    # 16c. R105-TEST-B2: ASCII symlink pointing to surrogateescape dir (<clean-link>/sub/pact-config.json)
+    # fails closed across _validate_cli_config_value, is_clean_hook_help_request, and sticky --config.
+    r105_sur_parent_bytes = os.fsencode(tmp_path) + b"/cfg-\xff"
+    os.makedirs(r105_sur_parent_bytes + b"/sub", exist_ok=True)
+    with open(r105_sur_parent_bytes + b"/sub/pact-config.json", "wb") as r105_fh:
+        r105_fh.write(b'{"mode":"off"}\n')
+    r105_clean_link = tmp_path / "r105-clean-link"
+    os.symlink(r105_sur_parent_bytes, os.fsencode(r105_clean_link))
+    r105_link_cfg = str(r105_clean_link / "sub" / "pact-config.json")
+    r105_val_err = bridge_mod._validate_cli_config_value(r105_link_cfg)
+    assert r105_val_err is not None and "\udcff" not in r105_val_err
+    assert is_clean_hook_help_request(["--config", r105_link_cfg, "--help"]) is False
+    out_r105_sticky = io.StringIO()
+    rc_r105_sticky = run_cli_hook(
+        ["--config", r105_link_cfg, "--config", str(off_cfg_r104), "--event", "PreToolUse"],
+        stdin=io.StringIO(pre_frame_json),
+        stdout=out_r105_sticky,
+        stderr=io.StringIO(),
+    )
+    assert rc_r105_sticky == 0
+    assert json.loads(out_r105_sticky.getvalue())["decision"] == "deny"
+
+    # 16d. R105-TEST-B1: low-surrogate Cwd="/tmp/\udcff", clean raw_cwd="~/sub" under
+    # HOME="/tmp/\udcff", and resolve_dotdot=False surrogate workspacePaths / cwd.
+    low_sur_pre = {
+        **pre_cwd_frame,
+        "toolCall": {
+            "id": "tc-r105-low-pre",
+            "name": "run_command",
+            "args": {"CommandLine": "echo hi", "Cwd": "/tmp/\udcff"},
+        },
+    }
+    with pytest.raises(RunCommandCwdError) as low_sur_exc:
+        AntigravityAdapter().normalize_events(low_sur_pre)
+    assert type(low_sur_exc.value) is RunCommandCwdError
+    assert "\udcff" not in str(low_sur_exc.value) and "\ufffd" in str(low_sur_exc.value)
+
+    low_sur_post = {
+        **post_cwd_frame,
+        "toolCall": {
+            "id": "tc-r105-low-post",
+            "name": "run_command",
+            "args": {"CommandLine": "echo hi", "Cwd": "/tmp/\udcff"},
+        },
+    }
+    low_sur_post_events = AntigravityAdapter().normalize_events(low_sur_post)
+    assert len(low_sur_post_events) == 1
+    assert low_sur_post_events[0].session.cwd == str(tmp_path)
+
+    # Clean raw_cwd="~/sub" under HOME="/tmp/\udcff" isolates post-expansion surrogate check (:1972-1977).
+    with patch.dict(os.environ, {"HOME": "/tmp/\udcff"}):
+        tilde_sur_pre = {
+            **pre_cwd_frame,
+            "toolCall": {
+                "id": "tc-r105-tilde-pre",
+                "name": "run_command",
+                "args": {"CommandLine": "echo hi", "Cwd": "~/sub"},
+            },
+        }
+        with pytest.raises(RunCommandCwdError) as tilde_sur_exc:
+            AntigravityAdapter().normalize_events(tilde_sur_pre)
+        assert type(tilde_sur_exc.value) is RunCommandCwdError
+        assert "\udcff" not in str(tilde_sur_exc.value) and "\ufffd" in str(tilde_sur_exc.value)
+
+        tilde_sur_post = {
+            **post_cwd_frame,
+            "toolCall": {
+                "id": "tc-r105-tilde-post",
+                "name": "run_command",
+                "args": {"CommandLine": "echo hi", "Cwd": "~/sub"},
+            },
+        }
+        tilde_sur_post_events = AntigravityAdapter().normalize_events(tilde_sur_post)
+        assert len(tilde_sur_post_events) == 1
+        assert tilde_sur_post_events[0].session.cwd == str(tmp_path)
+
+    # resolve_dotdot=False rejects surrogate workspacePaths & cwd cleanly.
+    assert ag_mod_r105._resolve_cwd_candidate("/tmp/\ud800", None, resolve_dotdot=False) is None
+    assert ag_mod_r105._resolve_cwd_candidate("/tmp/\udcff", None, resolve_dotdot=False) is None
+    assert ag_mod_r105._first_valid_workspace_path(["/tmp/\ud800", "/tmp/\udcff"]) is None
+    ev_sur_ws_cwd = AntigravityAdapter().normalize(
+        {
+            "hookEventName": "SessionStart",
+            "conversationId": "r105-ws-sur",
+            "workspacePaths": ["/tmp/\ud800"],
+            "cwd": "/tmp/\udcff",
+        }
+    )
+    assert (ev_sur_ws_cwd.session.cwd, ev_sur_ws_cwd.session.project_dir) == (".", ".")
+
+    # 16e. R105-SEC-M1 + R105-COD-S1:
+    # - Empty workspacePaths + lone-surrogate/control frame["cwd"]:
+    #   * PreToolUse run_command WITH valid explicit Cwd allows cleanly (CLAUDE_PROJECT_DIR=".").
+    #   * PreToolUse run_command WITHOUT valid explicit Cwd fails closed via fixed sanitized RunCommandCwdError.
+    #   * Non-PreToolUse observers (PostToolUse, SessionStart, PreInvocation, Stop) succeed cleanly on surrogates.
+    #   * Direct hook_env() strips C0/DEL and lone-surrogate project_dir.
+    #   * Lone-surrogate CLAUDE.md simulation raises fixed sanitized ClaudeMdSimulationError (no raw codec text).
+    #   * _sanitize_project_dir() rejects lone surrogates.
+    r105_m1_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        plugin_root=plugin_root(),
+        state_root=tmp_path / "r105-m1-state",
+        warm_worker=False,
+    )
+    for bad_frame_cwd in ("/tmp/bad\ud800dir", "/tmp/bad\udcffdir", "/tmp/bad\x00dir"):
+        valid_explicit_cmd = {
+            "hookEventName": "PreToolUse",
+            "conversationId": "r105-m1-valid",
+            "cwd": bad_frame_cwd,
+            "workspacePaths": [],
+            "toolCall": {
+                "id": "tc-r105-valid-cwd",
+                "name": "run_command",
+                "args": {"CommandLine": "echo ok", "Cwd": str(tmp_path)},
+            },
+        }
+        ev_valid_cmd = AntigravityAdapter().normalize(valid_explicit_cmd)
+        assert ev_valid_cmd.session.cwd == str(tmp_path)
+        assert ev_valid_cmd.session.project_dir == "."
+        assert handle_hook_payload(valid_explicit_cmd, r105_m1_cfg, stderr=io.StringIO()) == {
+            "decision": "allow"
+        }
+
+        no_explicit_cmd = {
+            "hookEventName": "PreToolUse",
+            "conversationId": "r105-m1-nocwd",
+            "cwd": bad_frame_cwd,
+            "workspacePaths": [],
+            "toolCall": {
+                "id": "tc-r105-no-cwd",
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m leak"},
+            },
+        }
+        with pytest.raises(RunCommandCwdError) as m1_exc:
+            AntigravityAdapter().normalize(no_explicit_cmd)
+        assert "codec" not in str(m1_exc.value)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(m1_exc.value))
+        m1_deny = handle_hook_payload(no_explicit_cmd, r105_m1_cfg, stderr=io.StringIO())
+        assert m1_deny["decision"] == "deny"
+        assert "codec" not in m1_deny["reason"]
+
+    for obs_frame in (
+        {"hookEventName": "SessionStart", "conversationId": "r105-obs-ss", "cwd": "/tmp/bad\ud800dir"},
+        {
+            "hookEventName": "PreInvocation",
+            "conversationId": "r105-obs-pi",
+            "cwd": "/tmp/bad\ud800dir",
+            "invocationNum": 0,
+            "lastUserInput": "hello",
+        },
+        {
+            "hookEventName": "PostToolUse",
+            "conversationId": "r105-obs-pt",
+            "cwd": "/tmp/bad\ud800dir",
+            "toolCall": {"id": "tc-obs", "name": "run_command", "args": {"CommandLine": "echo ok"}},
+            "result": {"exitCode": 0},
+        },
+        {"hookEventName": "Stop", "conversationId": "r105-obs-st", "cwd": "/tmp/bad\ud800dir"},
+    ):
+        ev_obs = AntigravityAdapter().normalize(obs_frame)
+        assert (ev_obs.session.cwd, ev_obs.session.project_dir) == (".", ".")
+        obs_err = io.StringIO()
+        handle_hook_payload(obs_frame, r105_m1_cfg, stderr=obs_err)
+        assert "UnicodeEncodeError" not in obs_err.getvalue()
+
+    for bad_proj in ("/tmp/bad\ud800proj", "/tmp/bad\udcffproj", "/tmp/bad\nproj"):
+        ev_bad_proj = EventV1(
+            id="ev-r105-proj",
+            kind="session.start",
+            at="2026-12-26T00:00:00Z",
+            adapter="antigravity",
+            session=SessionRef(id="sid-r105-proj", cwd=".", project_dir=bad_proj),
+            actor=ActorRef(role="lead"),
+        )
+        henv_bad = AntigravityAdapter().hook_env(
+            ev_bad_proj,
+            AdapterContext(
+                state_root=tmp_path / "r105-henv-st",
+                plugin_root=plugin_root(),
+                harness_pid=os.getpid(),
+            ),
+        )
+        assert "CLAUDE_PROJECT_DIR" not in henv_bad.values
+
+    assert agy_cfg_mod._sanitize_project_dir("/tmp/bad\ud800dir") is None
+    assert agy_cfg_mod._sanitize_project_dir("/tmp/bad\udcffdir") is None
+
+    for sim_kwargs in (
+        {"file_path": "/tmp/bad\ud800/CLAUDE.md", "base_dir": None, "extra_base_dirs": ()},
+        {"file_path": "CLAUDE.md", "base_dir": "/tmp/bad\ud800", "extra_base_dirs": ()},
+        {"file_path": "CLAUDE.md", "base_dir": str(tmp_path), "extra_base_dirs": ("/tmp/bad\udcff",)},
+    ):
+        assert (
+            ag_mod_r105._prepare_simulation_target(
+                **sim_kwargs, raise_on_symlink=False, strict=False
+            )
+            is None
+        )
+        with pytest.raises(ClaudeMdSimulationError) as sim_exc:
+            ag_mod_r105._prepare_simulation_target(
+                **sim_kwargs, raise_on_symlink=True, strict=True
+            )
+        assert "codec" not in str(sim_exc.value)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(sim_exc.value))
+        assert "\ufffd" in str(sim_exc.value)
+
+    # 16f. R105-SEC-L1: ASCII symlink -> dir_\xff with Cwd="<good_link>/sub/.." rejected post-realpath.
+    r105_l1_dir_bytes = os.fsencode(tmp_path) + b"/r105-dir-\xff"
+    os.makedirs(r105_l1_dir_bytes + b"/sub", exist_ok=True)
+    r105_l1_link = tmp_path / "r105-good-link"
+    os.symlink(r105_l1_dir_bytes, os.fsencode(r105_l1_link))
+    l1_cwd_expr = f"{r105_l1_link}/sub/.."
+    with pytest.raises(RunCommandCwdError) as l1_exc:
+        AntigravityAdapter().normalize_events(
+            {
+                **pre_cwd_frame,
+                "toolCall": {
+                    "id": "tc-r105-l1-pre",
+                    "name": "run_command",
+                    "args": {"CommandLine": "echo hi", "Cwd": l1_cwd_expr},
+                },
+            }
+        )
+    assert type(l1_exc.value) is RunCommandCwdError
+    assert "\udcff" not in str(l1_exc.value) and "\ufffd" in str(l1_exc.value)
+    l1_post_events = AntigravityAdapter().normalize_events(
+        {
+            **post_cwd_frame,
+            "toolCall": {
+                "id": "tc-r105-l1-post",
+                "name": "run_command",
+                "args": {"CommandLine": "echo hi", "Cwd": l1_cwd_expr},
+            },
+        }
+    )
+    assert len(l1_post_events) == 1
+    assert l1_post_events[0].session.cwd == str(tmp_path)
+
 
 def test_r03_blk02_real_pin_caps_gate_crlf_multi_hunk_denies(tmp_path: Path) -> None:
     """R03-BLK-02: CRLF .claude/CLAUDE.md multi-hunk edits still trigger real pin_caps_gate denials."""
@@ -26251,11 +26604,12 @@ def test_cycle50_r50_s1_r50_c_s1_r50_c_s2_bridge_and_r50_c_n1(
         stdout=cli_stdout,
         stderr=cli_stderr,
     )
-    assert rc != 0 or "unexpandable home prefix" in cli_stderr.getvalue(), (
+    assert rc == 0, (
         rc,
         cli_stdout.getvalue(),
         cli_stderr.getvalue(),
     )
+    assert json.loads(cli_stdout.getvalue()) == {}, cli_stdout.getvalue()
     assert "unexpandable home prefix" in cli_stderr.getvalue(), cli_stderr.getvalue()
 
     # ── 4. R50-C-N1: lookup_skill normalizes 'skill' key (preserving skill_name > name > skill) ──

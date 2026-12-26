@@ -718,6 +718,71 @@ def _emit(payload: dict[str, object]) -> int:
     return 0
 
 
+def _write_stderr_best_effort(line: str) -> None:
+    """Write a diagnostic line to stderr without breaking exit-0 on closed pipes.
+
+    When ``sys.stderr`` is backed by a real OS file descriptor, write unbuffered
+    bytes via ``os.write`` so CPython's ``BufferedWriter`` never retains
+    unflushed bytes that would cause ``Py_FinalizeEx`` to override exit code 0
+    with 120 on a closed pipe. If the descriptor is broken (e.g. ``EPIPE`` /
+    ``EBADF``), redirect it to ``os.devnull`` so interpreter shutdown flushes
+    cleanly. In-process test doubles without a real fd (e.g. ``StringIO`` or
+    ``_BrokenStderr``) fall back to ``sys.stderr.write`` with ASCII replacement.
+    """
+    stderr = sys.stderr
+    if stderr is None:
+        return
+    fd: int | None = None
+    fileno_fn = getattr(stderr, "fileno", None)
+    if callable(fileno_fn):
+        try:
+            raw_fd = fileno_fn()
+        except (OSError, ValueError):
+            raw_fd = None
+        if isinstance(raw_fd, int) and not isinstance(raw_fd, bool) and raw_fd >= 0:
+            fd = raw_fd
+    if fd is not None:
+        raw_encoding = getattr(stderr, "encoding", None)
+        encoding = raw_encoding if isinstance(raw_encoding, str) and raw_encoding else "utf-8"
+        try:
+            data = line.encode(encoding, errors="replace")
+        except LookupError:
+            data = line.encode("ascii", errors="replace")
+        try:
+            flush_fn = getattr(stderr, "flush", None)
+            if callable(flush_fn):
+                flush_fn()
+            view = memoryview(data)
+            while view:
+                written = os.write(fd, view)
+                if written <= 0:
+                    break
+                view = view[written:]
+        except OSError:
+            devnull_fd = -1
+            try:
+                devnull_fd = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(devnull_fd, fd)
+            except OSError:
+                pass
+            finally:
+                if devnull_fd >= 0:
+                    try:
+                        os.close(devnull_fd)
+                    except OSError:
+                        pass
+        return
+    try:
+        stderr.write(line)
+    except UnicodeEncodeError:
+        try:
+            stderr.write(line.encode("ascii", errors="replace").decode("ascii"))
+        except (OSError, UnicodeEncodeError):
+            pass
+    except OSError:
+        pass
+
+
 def main() -> int:
     raw_argv = sys.argv[1:]
     event_hint = _extract_event_hint(raw_argv)
@@ -740,17 +805,7 @@ def main() -> int:
             raise
         safe_detail = _sanitize_error_detail(exc)
         stderr_line = f"pact-antigravity: shim startup failure: {safe_detail[:_MAX_REASON_CHARS]}\n"
-        try:
-            sys.stderr.write(stderr_line)
-        except UnicodeEncodeError:
-            try:
-                sys.stderr.write(
-                    stderr_line.encode("ascii", errors="replace").decode("ascii")
-                )
-            except (OSError, UnicodeEncodeError):
-                pass
-        except OSError:
-            pass
+        _write_stderr_best_effort(stderr_line)
         resolved_event = (
             event_hint if event_hint in _VALID_EVENTS else _peek_event_from_stdin()
         )

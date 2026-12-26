@@ -414,6 +414,89 @@ def test_paths_json_reports_separate_memory(
     assert payload["memory_dir"].startswith(str(paths.Path.home()))
     assert "pact-memory" in payload["memory_dir"]
 
+    # COLD-R105-S2: malformed PACT_HOME and relative HOME exit cleanly with EXIT_PROBLEM
+    # and sanitized `pact:` diagnostics (no raw ValueError traceback) across shared CLI verbs.
+    bad_pact_home = "/tmp/bad\npath"
+    with monkeypatch.context() as mp_r105_s2:
+        mp_r105_s2.setenv("PACT_HOME", bad_pact_home)
+        for paths_argv in (["paths"], ["paths", "--json"]):
+            capsys.readouterr()
+            rc_bad_p = cli.main(paths_argv)
+            cap_bad_p = capsys.readouterr()
+            assert rc_bad_p == cli.EXIT_PROBLEM, (paths_argv, cap_bad_p)
+            assert cap_bad_p.err.startswith("pact: "), (paths_argv, cap_bad_p)
+            assert "Traceback" not in cap_bad_p.err, cap_bad_p
+
+        if paths.resolve_plugin_root(env={}) is not None:
+            mp_r105_s2.setattr("sys.stdin", io.StringIO(json.dumps(dsh_event(tmp_path).to_dict())))
+            rc_bad_ev = cli.main(["event", "--adapter", "dsh"])
+            cap_bad_ev = capsys.readouterr()
+            assert rc_bad_ev == cli.EXIT_PROBLEM, cap_bad_ev
+            assert cap_bad_ev.err.startswith("pact: "), cap_bad_ev
+            assert "Traceback" not in cap_bad_ev.err, cap_bad_ev
+
+            hook_frame = {
+                "hook_event_name": "PreToolUse",
+                "session_id": "sess-r105-s2",
+                "cwd": str(tmp_path),
+                "tool_name": "Bash",
+                "tool_input": {"command": "git status"},
+            }
+            mp_r105_s2.setattr("sys.stdin", io.StringIO(json.dumps(hook_frame)))
+            rc_bad_hk = cli.main(["hook", "git_commit_check", "--adapter", "claude-code"])
+            cap_bad_hk = capsys.readouterr()
+            assert rc_bad_hk == cli.EXIT_PROBLEM, cap_bad_hk
+            assert cap_bad_hk.err.startswith("pact: "), cap_bad_hk
+            assert "Traceback" not in cap_bad_hk.err, cap_bad_hk
+
+            rc_bad_mm = cli.main(["migrate-memory"])
+            cap_bad_mm = capsys.readouterr()
+            assert rc_bad_mm == cli.EXIT_PROBLEM, cap_bad_mm
+            assert cap_bad_mm.err.startswith("pact: "), cap_bad_mm
+            assert "Traceback" not in cap_bad_mm.err, cap_bad_mm
+
+            rc_bad_ms_mem = cli.main(["memory", "status"])
+            cap_bad_ms_mem = capsys.readouterr()
+            assert rc_bad_ms_mem == cli.EXIT_PROBLEM, cap_bad_ms_mem
+            assert cap_bad_ms_mem.err.startswith("pact: "), cap_bad_ms_mem
+            assert "Traceback" not in cap_bad_ms_mem.err, cap_bad_ms_mem
+
+        rc_bad_mig = cli.main(["migrate-state", "--to", str(tmp_path / "r105-mig-dst")])
+        cap_bad_mig = capsys.readouterr()
+        assert rc_bad_mig == cli.EXIT_PROBLEM, cap_bad_mig
+        assert cap_bad_mig.err.startswith("pact: "), cap_bad_mig
+        assert "Traceback" not in cap_bad_mig.err, cap_bad_mig
+
+        rc_bad_dev = cli.main(["dev", "status"])
+        cap_bad_dev = capsys.readouterr()
+        assert rc_bad_dev == cli.EXIT_PROBLEM, cap_bad_dev
+        assert cap_bad_dev.err.startswith("pact: "), cap_bad_dev
+        assert "Traceback" not in cap_bad_dev.err, cap_bad_dev
+
+    with monkeypatch.context() as mp_r105_home:
+        mp_r105_home.delenv("PACT_HOME", raising=False)
+        mp_r105_home.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        mp_r105_home.setenv("HOME", "relative/home")
+        rc_rel_paths = cli.main(["paths"])
+        cap_rel_paths = capsys.readouterr()
+        assert rc_rel_paths == cli.EXIT_PROBLEM, cap_rel_paths
+        assert cap_rel_paths.err.startswith("pact: "), cap_rel_paths
+        assert "Traceback" not in cap_rel_paths.err, cap_rel_paths
+
+        rc_rel_dev = cli.main(["dev", "status"])
+        cap_rel_dev = capsys.readouterr()
+        assert rc_rel_dev == cli.EXIT_PROBLEM, cap_rel_dev
+        assert cap_rel_dev.err.startswith("pact: "), cap_rel_dev
+        assert "Traceback" not in cap_rel_dev.err, cap_rel_dev
+
+        if paths.resolve_plugin_root(env={}) is not None:
+            mp_r105_home.setattr("sys.stdin", io.StringIO(json.dumps(dsh_event(tmp_path).to_dict())))
+            rc_rel_ev = cli.main(["event", "--adapter", "dsh"])
+            cap_rel_ev = capsys.readouterr()
+            assert rc_rel_ev == cli.EXIT_PROBLEM, cap_rel_ev
+            assert cap_rel_ev.err.startswith("pact: "), cap_rel_ev
+            assert "Traceback" not in cap_rel_ev.err, cap_rel_ev
+
 
 def test_paths_pact_home_precedes_claude_code_config_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -635,6 +718,50 @@ def test_event_command_prints_an_envelope(
         doc_ascii = json.loads(raw_ascii)
         assert doc_ascii["k_\ufffd"] == "bad \ufffd — café"
         assert doc_ascii["nested"] == ["item \ufffd", ["tup \ufffd"]]
+
+    # COLD-R105-N2: `pact event --adapter antigravity --plugin-root <outer_vendor_dir>`
+    # normalizes via plugin_dir() to <outer_vendor_dir>/pact-plugin and succeeds.
+    resolved_pr_n2 = paths.resolve_plugin_root(env={})
+    assert resolved_pr_n2 is not None
+    if (
+        resolved_pr_n2.name == "pact-plugin"
+        and not (resolved_pr_n2.parent / "hooks" / "hooks.json").exists()
+        and (resolved_pr_n2.parent / "pact-plugin" / "hooks" / "hooks.json").is_file()
+    ):
+        outer_vendor_n2 = resolved_pr_n2.parent
+    else:
+        outer_vendor_n2 = tmp_path / "r105-outer-vendor"
+        outer_vendor_n2.mkdir()
+        (outer_vendor_n2 / "pact-plugin").symlink_to(resolved_pr_n2, target_is_directory=True)
+    ag_event_n2 = EventV1(
+        id="evt-r105-n2",
+        at="2026-12-26T00:00:00Z",
+        kind="tool.pre",
+        adapter="antigravity",
+        session=SessionRef(id="sess-r105-n2", cwd=str(tmp_path), project_dir=str(tmp_path)),
+        actor=ActorRef(role="lead", name="lead", type="pact-orchestrator"),
+        tool=ToolRef(canonical="Edit", native="edit_file", input={"file_path": str(tmp_path / "a.py")}),
+    )
+    with monkeypatch.context() as mp_n2:
+        mp_n2.setattr("sys.stdin", io.StringIO(json.dumps(ag_event_n2.to_dict())))
+        rc_n2 = cli.main(
+            [
+                "event",
+                "--adapter",
+                "antigravity",
+                "--plugin-root",
+                str(outer_vendor_n2),
+                "--state-root",
+                str(tmp_path / "state-r105-n2"),
+                "--python",
+                sys.executable,
+            ]
+        )
+        cap_n2 = capsys.readouterr()
+    assert rc_n2 == cli.EXIT_OK, cap_n2
+    payload_n2 = json.loads(cap_n2.out)
+    assert payload_n2["meta"]["adapter"] == "antigravity", payload_n2
+    assert payload_n2["directives"], payload_n2
 
 
 def test_event_command_rejects_non_json(
@@ -2467,8 +2594,108 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
             cap_mw_doc = capsys.readouterr()
         assert rc_mw_doc in (cli.EXIT_OK, cli.EXIT_PROBLEM), cap_mw_doc
         assert "My  Work/worker.pid" in cap_mw_doc.out, cap_mw_doc.out
-        assert "My  Work/journals" in cap_mw_doc.out, cap_mw_doc.out
+        journal_lines_mw = [
+            ln for ln in cap_mw_doc.out.splitlines() if ln.startswith("journal")
+        ]
+        assert len(journal_lines_mw) == 1 and "My  Work/journals" in journal_lines_mw[0], (
+            journal_lines_mw,
+            cap_mw_doc.out,
+        )
         assert "My  Work/home" in cap_mw_doc.out, cap_mw_doc.out
+
+        # R105-TEST-S4 (C21-09g + C21-09i): focused "My  Work" double-space preservation
+        # assertions for _cmd_install (resolve_state_root + ensure_venv) and _cmd_doctor
+        # (non-antigravity resolve_state_root, state_contract PactHarnessError, activation_error).
+        from pact_harness.errors import PactHarnessError as _PactHarnessErrorR105
+        from pact_harness.install import venv as _venv_r105
+        from pact_harness import state_contract as _sc_r105
+
+        with monkeypatch.context() as mp_r105_inst_sr:
+            mp_r105_inst_sr.setattr(
+                cli,
+                "resolve_state_root",
+                lambda *_a, **_kw: (_ for _ in ()).throw(
+                    ValueError("cannot resolve /tmp/My  Work/inst-state")
+                ),
+            )
+            rc_mw_inst_sr = cli.main(["install", "dsh", "--venv"])
+            cap_mw_inst_sr = capsys.readouterr()
+        assert rc_mw_inst_sr == cli.EXIT_PROBLEM, cap_mw_inst_sr
+        assert "My  Work/inst-state" in cap_mw_inst_sr.err, cap_mw_inst_sr.err
+
+        with monkeypatch.context() as mp_r105_inst_v:
+            mp_r105_inst_v.setattr(
+                _venv_r105,
+                "ensure_venv",
+                lambda *_a, **_kw: (_ for _ in ()).throw(
+                    OSError("cannot create /tmp/My  Work/inst-venv")
+                ),
+            )
+            rc_mw_inst_v = cli.main(
+                [
+                    "install",
+                    "dsh",
+                    "--venv",
+                    "--state-root",
+                    str(tmp_path / "r105-mw-venv-sr"),
+                ]
+            )
+            cap_mw_inst_v = capsys.readouterr()
+        assert rc_mw_inst_v == cli.EXIT_PROBLEM, cap_mw_inst_v
+        assert "My  Work/inst-venv" in cap_mw_inst_v.err, cap_mw_inst_v.err
+
+        with monkeypatch.context() as mp_r105_doc_sr:
+            mp_r105_doc_sr.setattr(
+                cli,
+                "resolve_state_root",
+                lambda *_a, **_kw: (_ for _ in ()).throw(
+                    ValueError("bad /tmp/My  Work/doc-dsh-state")
+                ),
+            )
+            rc_mw_doc_sr = cli.main(["doctor", "--adapter", "dsh"])
+            cap_mw_doc_sr = capsys.readouterr()
+        assert rc_mw_doc_sr == cli.EXIT_PROBLEM, cap_mw_doc_sr
+        assert "My  Work/doc-dsh-state" in cap_mw_doc_sr.err, cap_mw_doc_sr.err
+
+        with monkeypatch.context() as mp_r105_doc_sc:
+            mp_r105_doc_sc.setenv("ANTIGRAVITY_CONFIG_DIR", str(r88_agy))
+            mp_r105_doc_sc.setattr(
+                _sc_r105,
+                "contract_payload",
+                lambda *_a, **_kw: (_ for _ in ()).throw(
+                    _PactHarnessErrorR105("bad /tmp/My  Work/doc-contract")
+                ),
+            )
+            rc_mw_doc_sc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_mw_doc_sc = capsys.readouterr()
+        assert rc_mw_doc_sc == cli.EXIT_PROBLEM, cap_mw_doc_sc
+        doc_mw_sc = json.loads(cap_mw_doc_sc.out)
+        assert any(
+            "state_contract_error:" in e and "My  Work/doc-contract" in e
+            for e in doc_mw_sc["errors"]
+        ), doc_mw_sc["errors"]
+
+        with monkeypatch.context() as mp_r105_doc_act:
+            mp_r105_doc_act.setenv("ANTIGRAVITY_CONFIG_DIR", str(r88_agy))
+            mp_r105_doc_act.setattr(
+                cli,
+                "_read_antigravity_activation",
+                lambda *_a, **_kw: (
+                    None,
+                    "cannot read /tmp/My  Work/doc-activation.json",
+                    ["activation_unreadable: /tmp/My  Work/doc-activation.json"],
+                ),
+            )
+            rc_mw_doc_act = cli.main(["doctor", "--adapter", "antigravity"])
+            cap_mw_doc_act = capsys.readouterr()
+        assert rc_mw_doc_act == cli.EXIT_PROBLEM, cap_mw_doc_act
+        act_lines_mw = [
+            ln for ln in cap_mw_doc_act.out.splitlines() if ln.startswith("activation")
+        ]
+        assert (
+            len(act_lines_mw) == 1
+            and "My  Work/doc-activation.json" in act_lines_mw[0]
+        ), (act_lines_mw, cap_mw_doc_act.out)
 
         # R104-COD-N2: text-mode pact doctor stdout/stderr survives strict ASCII stream with U+FFFD.
         ascii_doc_buf = io.BytesIO()
@@ -3621,6 +3848,32 @@ def test_cli_install_antigravity_preflight_rejects_symlink_state_root_and_bad_fl
     )
     assert cli._cmd_install_antigravity(direct_args) == cli.EXIT_PROBLEM
     assert 'unknown gate "totally_bogus_direct"' in capsys.readouterr().err
+
+    # R105-TEST-B5 (C21-08d): symlinked $HOME/.gemini/config fails pre-flight BEFORE ensure_venv runs.
+    sym_cfg_home = tmp_path / "r105-sym-cfg-home"
+    (sym_cfg_home / ".gemini").mkdir(parents=True)
+    (sym_cfg_home / ".gemini" / "config").symlink_to(outside, target_is_directory=True)
+    r105_b5_state = tmp_path / "r105-b5-clean-state"
+    r105_b5_state.mkdir()
+    with monkeypatch.context() as mp_r105_b5:
+        mp_r105_b5.delenv("ANTIGRAVITY_CONFIG_DIR", raising=False)
+        mp_r105_b5.setenv("HOME", str(sym_cfg_home))
+        rc_r105_b5 = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--scope",
+                "global",
+                "--state-root",
+                str(r105_b5_state),
+                "--venv",
+                "--no-skills",
+            ]
+        )
+        cap_r105_b5 = capsys.readouterr()
+    assert rc_r105_b5 == cli.EXIT_PROBLEM, cap_r105_b5
+    assert not (r105_b5_state / "venv").exists(), "venv must not be created when $HOME/.gemini/config is a symlink"
+    assert "symlink" in cap_r105_b5.err.lower(), cap_r105_b5.err
 
 
 def test_cli_install_antigravity_r5_s2_relative_dots_mount_symlinks_and_no_reset_hint(
@@ -5001,6 +5254,225 @@ def test_cli_uninstall_antigravity_r11_b2_validates_paths_and_refuses_empty_syml
         for note in doc_cwd["notes"]
     ), doc_cwd["notes"]
 
+    # R105-TEST-S1 (C21-08c): _cmd_uninstall_antigravity catches ValueError with lone surrogates cleanly.
+    from pact_harness.install import antigravity as _ag_inst_r105
+
+    with monkeypatch.context() as mp_r105_s1:
+        mp_r105_s1.setattr(
+            _ag_inst_r105,
+            "uninstall_antigravity",
+            lambda **_kw: (_ for _ in ()).throw(ValueError("bad \ud800 value")),
+        )
+        rc_r105_s1 = cli.main(
+            [
+                "uninstall",
+                "antigravity",
+                "--scope",
+                "global",
+                "--antigravity-home",
+                str(real_agy),
+            ]
+        )
+        cap_r105_s1 = capsys.readouterr()
+    assert rc_r105_s1 == cli.EXIT_PROBLEM, cap_r105_s1
+    assert cap_r105_s1.err.startswith("pact: "), cap_r105_s1.err
+    assert "bad" in cap_r105_s1.err and "value" in cap_r105_s1.err, cap_r105_s1.err
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in cap_r105_s1.err), cap_r105_s1.err
+    assert "Traceback" not in cap_r105_s1.err, cap_r105_s1.err
+
+    # R105-COD-B2 + R105-SEC-L2: strict-ASCII stdout/stderr survives:
+    # (a) pure-ASCII install dir with preserved OS surrogateescape user-skill dir through uninstall,
+    # (b) non-ASCII café destination install + uninstall,
+    # (c) strict-ASCII stderr error output on rejected lone-surrogate args.
+    r105_ascii_agy = tmp_path / "r105-ascii-agy"
+    r105_ascii_agy.mkdir()
+    assert (
+        cli.main(
+            [
+                "install",
+                "antigravity",
+                "--scope",
+                "global",
+                "--antigravity-home",
+                str(r105_ascii_agy),
+                "--no-mcp",
+                "--no-skills",
+            ]
+        )
+        == cli.EXIT_OK
+    )
+    capsys.readouterr()
+    surr_skill_parent = r105_ascii_agy / "plugins" / "pact" / "skills"
+    surr_skill_parent.mkdir(parents=True, exist_ok=True)
+    surr_skill_dir_name = os.fsdecode(b"user-\xff-skill")
+    surr_skill_dir = surr_skill_parent / surr_skill_dir_name
+    surr_skill_dir.mkdir()
+    (surr_skill_dir / "SKILL.md").write_text("# user skill\n", encoding="utf-8")
+
+    un_out_buf = io.BytesIO()
+    un_err_buf = io.BytesIO()
+    un_out_stream = io.TextIOWrapper(un_out_buf, encoding="ascii", errors="strict")
+    un_err_stream = io.TextIOWrapper(un_err_buf, encoding="ascii", errors="strict")
+    with monkeypatch.context() as mp_r105_ascii_un:
+        mp_r105_ascii_un.setattr(sys, "stdout", un_out_stream)
+        mp_r105_ascii_un.setattr(sys, "stderr", un_err_stream)
+        rc_ascii_un = cli.main(
+            [
+                "uninstall",
+                "antigravity",
+                "--scope",
+                "global",
+                "--antigravity-home",
+                str(r105_ascii_agy),
+            ]
+        )
+    un_out_stream.flush()
+    un_err_stream.flush()
+    assert rc_ascii_un == cli.EXIT_OK, un_err_buf.getvalue().decode("ascii", errors="replace")
+    un_ascii_text = un_out_buf.getvalue().decode("ascii")
+    assert "uninstalled antigravity plugin" in un_ascii_text, un_ascii_text
+    assert "user-?-skill" in un_ascii_text, un_ascii_text
+    assert (surr_skill_dir / "SKILL.md").is_file()
+
+    # Subprocess verification under PYTHONIOENCODING=ascii with preserved surrogateescape user skill.
+    r105_sub_agy = tmp_path / "r105-sub-ascii-agy"
+    r105_sub_agy.mkdir()
+    assert (
+        cli.main(
+            [
+                "install",
+                "antigravity",
+                "--scope",
+                "global",
+                "--antigravity-home",
+                str(r105_sub_agy),
+                "--no-mcp",
+                "--no-skills",
+            ]
+        )
+        == cli.EXIT_OK
+    )
+    capsys.readouterr()
+    sub_skill_dir = r105_sub_agy / "plugins" / "pact" / "skills" / surr_skill_dir_name
+    sub_skill_dir.mkdir(parents=True)
+    (sub_skill_dir / "SKILL.md").write_text("# user sub skill\n", encoding="utf-8")
+    sub_env = dict(os.environ)
+    src_r105 = str(Path(__file__).resolve().parents[1] / "src")
+    sub_env["PYTHONPATH"] = src_r105 + (
+        os.pathsep + sub_env["PYTHONPATH"] if sub_env.get("PYTHONPATH") else ""
+    )
+    sub_env["PYTHONIOENCODING"] = "ascii"
+    sub_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    sub_env.pop("CLAUDE_CONFIG_DIR", None)
+    proc_ascii_un = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pact_harness",
+            "uninstall",
+            "antigravity",
+            "--scope",
+            "global",
+            "--antigravity-home",
+            str(r105_sub_agy),
+        ],
+        capture_output=True,
+        env=sub_env,
+        timeout=60,
+        check=False,
+    )
+    assert proc_ascii_un.returncode == 0, proc_ascii_un.stderr.decode("ascii", errors="replace")
+    proc_ascii_out = proc_ascii_un.stdout.decode("ascii")
+    assert "uninstalled antigravity plugin" in proc_ascii_out, proc_ascii_out
+    assert "user-?-skill" in proc_ascii_out, proc_ascii_out
+    assert b"UnicodeEncodeError" not in proc_ascii_un.stderr
+    assert b"Traceback" not in proc_ascii_un.stderr
+
+    # (b) Non-ASCII café destination install + uninstall on strict-ASCII streams.
+    cafe_agy = tmp_path / "café"
+    cafe_agy.mkdir()
+    cafe_out_buf = io.BytesIO()
+    cafe_err_buf = io.BytesIO()
+    cafe_out_stream = io.TextIOWrapper(cafe_out_buf, encoding="ascii", errors="strict")
+    cafe_err_stream = io.TextIOWrapper(cafe_err_buf, encoding="ascii", errors="strict")
+    with monkeypatch.context() as mp_cafe:
+        mp_cafe.setattr(sys, "stdout", cafe_out_stream)
+        mp_cafe.setattr(sys, "stderr", cafe_err_stream)
+        rc_cafe_in = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--scope",
+                "global",
+                "--antigravity-home",
+                str(cafe_agy),
+                "--no-mcp",
+                "--no-skills",
+            ]
+        )
+        rc_cafe_un = cli.main(
+            [
+                "uninstall",
+                "antigravity",
+                "--scope",
+                "global",
+                "--antigravity-home",
+                str(cafe_agy),
+            ]
+        )
+    cafe_out_stream.flush()
+    cafe_err_stream.flush()
+    assert rc_cafe_in == cli.EXIT_OK, cafe_err_buf.getvalue().decode("ascii", errors="replace")
+    assert rc_cafe_un == cli.EXIT_OK, cafe_err_buf.getvalue().decode("ascii", errors="replace")
+    cafe_out_text = cafe_out_buf.getvalue().decode("ascii")
+    assert "installed antigravity plugin" in cafe_out_text, cafe_out_text
+    assert "uninstalled antigravity plugin" in cafe_out_text, cafe_out_text
+
+    # (c) Strict-ASCII stderr error output on rejected lone-surrogate / scope args.
+    surr_err_buf = io.BytesIO()
+    surr_err_stream = io.TextIOWrapper(surr_err_buf, encoding="ascii", errors="strict")
+    with monkeypatch.context() as mp_surr_err:
+        mp_surr_err.setattr(sys, "stderr", surr_err_stream)
+        rc_se_in = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--scope",
+                "global",
+                "--antigravity-home",
+                "/tmp/bad\ud800-café",
+                "--no-mcp",
+                "--no-skills",
+            ]
+        )
+        rc_se_un = cli.main(
+            [
+                "uninstall",
+                "antigravity",
+                "--scope",
+                "global",
+                "--antigravity-home",
+                "/tmp/bad\ud800-café",
+            ]
+        )
+        rc_se_scope = cli.main(
+            [
+                "uninstall",
+                "antigravity",
+                "--scope",
+                "global",
+                "--target",
+                "/tmp/café-\ud800",
+            ]
+        )
+    surr_err_stream.flush()
+    assert rc_se_in == cli.EXIT_PROBLEM
+    assert rc_se_un == cli.EXIT_PROBLEM
+    assert rc_se_scope == cli.EXIT_USAGE
+    surr_err_text = surr_err_buf.getvalue().decode("ascii")
+    assert "lone UTF-16 surrogate" in surr_err_text, surr_err_text
+    assert "cannot be combined with --scope global" in surr_err_text, surr_err_text
+
 
 def test_cli_install_antigravity_r11_s1_enforce_summary_text_non_contradictory(
     tmp_path: Path,
@@ -5343,6 +5815,110 @@ def test_cli_serve_r16_s2_catches_permission_and_os_errors_cleanly(
             bad_raw_sock,
             cap_raw.err,
         )
+
+    # 4) COLD-R105-S1 + R105-SEC-L3: lone surrogates in PACT_PLUGIN_ROOT are rejected cleanly
+    # in playbook build / mcp serve / serve (including strict-ASCII stderr), and lone surrogates
+    # in --socket plus ValueError from warm.serve exit cleanly with EXIT_PROBLEM.
+    for bad_surr_pr, use_real_env in (
+        ("/tmp/bad\udc80/plugin", True),
+        ("/tmp/bad\ud800/plugin", False),
+    ):
+        for surr_argv in (
+            ["playbook", "build", "--platform", "dsh", "--out", str(tmp_path / "r105-pb.json")],
+            ["mcp", "serve"],
+            ["serve", "--socket", str(private_sock_dir / "surr-pr.sock")],
+        ):
+            s_err_buf = io.BytesIO()
+            s_err_stream = io.TextIOWrapper(s_err_buf, encoding="ascii", errors="strict")
+            with monkeypatch.context() as mp_surr_pr:
+                if use_real_env:
+                    mp_surr_pr.setenv("PACT_PLUGIN_ROOT", bad_surr_pr)
+                else:
+                    fake_env = dict(os.environ)
+                    fake_env["PACT_PLUGIN_ROOT"] = bad_surr_pr
+                    mp_surr_pr.setattr(cli.os, "environ", fake_env)
+                mp_surr_pr.setattr(sys, "stderr", s_err_stream)
+                rc_surr_pr = cli.main(surr_argv)
+            s_err_stream.flush()
+            err_surr_pr = s_err_buf.getvalue().decode("ascii")
+            assert rc_surr_pr == cli.EXIT_PROBLEM, (bad_surr_pr, surr_argv, err_surr_pr)
+            assert err_surr_pr.startswith("pact: "), (bad_surr_pr, surr_argv, err_surr_pr)
+            assert "lone UTF-16 surrogate" in err_surr_pr, (bad_surr_pr, surr_argv, err_surr_pr)
+            assert "Traceback" not in err_surr_pr
+
+    with monkeypatch.context() as mp_res_surr:
+        mp_res_surr.delenv("PACT_PLUGIN_ROOT", raising=False)
+        mp_res_surr.setattr(
+            cli,
+            "_plugin_root_from",
+            lambda _v: Path("/tmp/resolved\ud800/plugin"),
+        )
+        rc_res_env = cli.main(["serve", "--socket", str(private_sock_dir / "res-env.sock")])
+        cap_res_env = capsys.readouterr()
+        assert rc_res_env == cli.EXIT_PROBLEM, cap_res_env
+        assert "lone UTF-16 surrogate" in cap_res_env.err, cap_res_env.err
+
+        rc_res_flag = cli.main(
+            [
+                "serve",
+                "--socket",
+                str(private_sock_dir / "res-flag.sock"),
+                "--plugin-root",
+                str(plugin_root),
+            ]
+        )
+        cap_res_flag = capsys.readouterr()
+        assert rc_res_flag == cli.EXIT_USAGE, cap_res_flag
+        assert "lone UTF-16 surrogate" in cap_res_flag.err, cap_res_flag.err
+
+    for bad_surr_sock in (
+        f"{private_sock_dir}/bad\ud800.sock",
+        f"{private_sock_dir}/bad\udc80.sock",
+    ):
+        sock_err_buf = io.BytesIO()
+        sock_err_stream = io.TextIOWrapper(sock_err_buf, encoding="ascii", errors="strict")
+        with monkeypatch.context() as mp_surr_sock:
+            mp_surr_sock.setattr(sys, "stderr", sock_err_stream)
+            rc_surr_sock = cli.main(
+                [
+                    "serve",
+                    "--socket",
+                    bad_surr_sock,
+                    "--plugin-root",
+                    str(plugin_root),
+                ]
+            )
+        sock_err_stream.flush()
+        err_surr_sock = sock_err_buf.getvalue().decode("ascii")
+        assert rc_surr_sock == cli.EXIT_PROBLEM, (bad_surr_sock, err_surr_sock)
+        assert err_surr_sock.startswith("pact: "), (bad_surr_sock, err_surr_sock)
+        assert "Traceback" not in err_surr_sock, err_surr_sock
+
+    def _raise_serve_value_error(
+        _sock: Path,
+        _plugin: Path,
+        *,
+        idle_timeout_s: float | None = None,
+    ) -> None:
+        raise ValueError("bad \ud800 socket path")
+
+    with monkeypatch.context() as mp_serve_ve:
+        mp_serve_ve.setattr(warm_mod, "serve", _raise_serve_value_error)
+        rc_serve_ve = cli.main(
+            [
+                "serve",
+                "--socket",
+                str(private_sock_dir / "clean-ve.sock"),
+                "--plugin-root",
+                str(plugin_root),
+            ]
+        )
+        cap_serve_ve = capsys.readouterr()
+    assert rc_serve_ve == cli.EXIT_PROBLEM, cap_serve_ve
+    assert cap_serve_ve.err.startswith("pact: "), cap_serve_ve.err
+    assert "socket path" in cap_serve_ve.err, cap_serve_ve.err
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in cap_serve_ve.err), cap_serve_ve.err
+    assert "Traceback" not in cap_serve_ve.err, cap_serve_ve.err
 
 
 def test_r19_s1_symlinked_parent_mount_allows_venv_state_root_doctor_and_omits_reset_hint_on_cli(
@@ -9920,6 +10496,93 @@ def test_r67_s2_migrate_state_handles_python312_symlink_loop_runtime_errors(
         cap_m5.err
     )
     assert fc_pinned.is_symlink() and os.readlink(fc_pinned) == str(fc_db)
+
+    # R105-TEST-S4 (C21-09h): _cmd_migrate_state preserves "My  Work" consecutive spaces
+    # across all three error diagnostic sinks (resolve failure, old_link failure, post-move link failure).
+    mw_m_home = tmp_path / "r105-mw-m-home"
+    mw_m_home.mkdir()
+    mw_m_src = tmp_path / "r105-mw-m-src"
+    mw_m_src.mkdir()
+    (mw_m_src / "keep.txt").write_text("ok\n", encoding="utf-8")
+
+    def _resolve_mw_fail(self: Path, strict: bool = False) -> Path:
+        if self == mw_m_src:
+            raise RuntimeError("loop at /tmp/My  Work/mig-resolve")
+        return real_path_resolve(self, strict=strict)
+
+    with monkeypatch.context() as mp_mw_m1:
+        mp_mw_m1.setenv("HOME", str(mw_m_home))
+        mp_mw_m1.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        mp_mw_m1.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+        mp_mw_m1.setattr(Path, "resolve", _resolve_mw_fail)
+        rc_mw_m1 = cli.main(
+            ["migrate-state", "--from", str(mw_m_src), "--to", str(tmp_path / "r105-mw-m-dst1")]
+        )
+        cap_mw_m1 = capsys.readouterr()
+    assert rc_mw_m1 == cli.EXIT_PROBLEM, cap_mw_m1
+    assert "My  Work/mig-resolve" in cap_mw_m1.err, cap_mw_m1.err
+
+    mw_ol_home = tmp_path / "r105-mw-ol-home"
+    mw_ol_src = tmp_path / "r105-mw-ol-src"
+    mw_ol_dst = tmp_path / "r105-mw-ol-dst"
+    mw_ol_db = mw_ol_src / "memory" / "memory.db"
+    mw_ol_db.parent.mkdir(parents=True)
+    mw_ol_db.write_bytes(b"sqlite-mw-ol")
+    mw_ol_pinned = mw_ol_home / ".claude" / "pact-memory" / "memory.db"
+    mw_ol_pinned.parent.mkdir(parents=True)
+    mw_ol_pinned.symlink_to(mw_ol_db)
+    mw_ol_calls = 0
+
+    def _resolve_mw_ol(self: Path, strict: bool = False) -> Path:
+        nonlocal mw_ol_calls
+        if self == mw_ol_pinned:
+            mw_ol_calls += 1
+            if mw_ol_calls == 2:
+                raise RuntimeError("loop at /tmp/My  Work/mig-oldlink")
+        return real_path_resolve(self, strict=strict)
+
+    def _readlink_mw_ol(path: os.PathLike[str] | str, *args: Any, **kwargs: Any) -> str:
+        if mw_ol_calls >= 2 and os.fspath(path) == str(mw_ol_pinned):
+            raise OSError("ELOOP")
+        return real_os_readlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp_mw_m2:
+        mp_mw_m2.setenv("HOME", str(mw_ol_home))
+        mp_mw_m2.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        mp_mw_m2.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+        mp_mw_m2.delenv("PACT_PLUGIN_ROOT", raising=False)
+        mp_mw_m2.setattr(Path, "resolve", _resolve_mw_ol)
+        mp_mw_m2.setattr(cli.os, "readlink", _readlink_mw_ol)
+        rc_mw_m2 = cli.main(["migrate-state", "--from", str(mw_ol_src), "--to", str(mw_ol_dst)])
+        cap_mw_m2 = capsys.readouterr()
+    assert rc_mw_m2 == cli.EXIT_PROBLEM, cap_mw_m2
+    assert "My  Work/mig-oldlink" in cap_mw_m2.err, cap_mw_m2.err
+
+    mw_st_home = tmp_path / "r105-mw-st-home"
+    mw_st_src = tmp_path / "r105-mw-st-src"
+    mw_st_dst = tmp_path / "r105-mw-st-dst"
+    mw_st_db = mw_st_src / "memory" / "memory.db"
+    mw_st_db.parent.mkdir(parents=True)
+    mw_st_db.write_bytes(b"sqlite-mw-st")
+    mw_st_pinned = mw_st_home / ".claude" / "pact-memory" / "memory.db"
+    mw_st_pinned.parent.mkdir(parents=True)
+    mw_st_pinned.symlink_to(mw_st_db)
+    with monkeypatch.context() as mp_mw_m3:
+        mp_mw_m3.setenv("HOME", str(mw_st_home))
+        mp_mw_m3.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        mp_mw_m3.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+        mp_mw_m3.delenv("PACT_PLUGIN_ROOT", raising=False)
+        mp_mw_m3.setattr(
+            memory_mod.CliMemoryBackend,
+            "status",
+            lambda self: (_ for _ in ()).throw(
+                OSError("status failed at /tmp/My  Work/mig-status")
+            ),
+        )
+        rc_mw_m3 = cli.main(["migrate-state", "--from", str(mw_st_src), "--to", str(mw_st_dst)])
+        cap_mw_m3 = capsys.readouterr()
+    assert rc_mw_m3 == cli.EXIT_PROBLEM, cap_mw_m3
+    assert "My  Work/mig-status" in cap_mw_m3.err, cap_mw_m3.err
 
 
 def test_r81_cold_n2_install_help_documents_enforce_gate_shadow_and_enforce_opt_in(

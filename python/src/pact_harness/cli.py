@@ -164,6 +164,11 @@ def _safe_print(line: str, *, file: Any = None) -> None:
             print(safe_line, file=file)
 
 
+def _has_lone_surrogate(value: str) -> bool:
+    """Return True when ``value`` contains a lone UTF-16 surrogate (U+D800..U+DFFF)."""
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in value)
+
+
 def capabilities_for(adapter: str) -> CapabilitySet:
     """The capabilities an adapter declares, or nothing when it is not shipped."""
     try:
@@ -191,7 +196,7 @@ def _launch_claude(
     """Exec the same command upstream's launcher runs, preserving usage."""
     executable = which("claude")
     if not executable:
-        print(
+        _safe_print(
             "pact: no subcommand given and no claude executable on PATH.\n"
             "Run pact --help for the harness commands.",
             file=sys.stderr,
@@ -206,7 +211,7 @@ def _emit(payload: Mapping[str, Any], *, as_json: bool, text: str) -> None:
     if as_json:
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
-        print(text)
+        _safe_print(text)
 
 
 def _cmd_version(args: argparse.Namespace) -> int:
@@ -243,25 +248,37 @@ def _cmd_paths(args: argparse.Namespace) -> int:
     # Normalise before the state-root lookup and before printing: a legacy alias
     # must report the same shipped id that doctor and capabilities report.
     adapter = normalize_adapter_id(args.adapter or detect_adapter())
-    state = resolve_state_root(adapter=adapter)
-    root = find_harness_root()
-    plugin = resolve_plugin_root(harness_root=root)
-    cwd = Path.cwd()
+    try:
+        state = resolve_state_root(adapter=adapter)
+        root = find_harness_root()
+        plugin = resolve_plugin_root(harness_root=root)
+        source = plugin_source()
+        memory_dir = resolve_memory_dir()
+        backlog_dir = resolve_backlog_dir()
+        resolved_home = resolve_safe_home()
+        cwd = Path.cwd()
+        contract = contract_payload(
+            state_root=state.path, env=os.environ, home=resolved_home, cwd=cwd
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(
+            f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+            file=sys.stderr,
+        )
+        return EXIT_PROBLEM
     payload = {
         "adapter": adapter,
         "harness_root": str(root) if root else None,
         "plugin_root": str(plugin) if plugin else None,
-        "plugin_source": plugin_source(),
+        "plugin_source": source,
         "state_root": str(state.path),
         "state_root_source": state.source,
-        "memory_dir": str(resolve_memory_dir()),
-        "backlog_dir": str(resolve_backlog_dir()),
+        "memory_dir": str(memory_dir),
+        "backlog_dir": str(backlog_dir),
         "project_dir": str(cwd),
     }
     # P3 (G-11): the same state-contract payload the doctor reports.
-    payload.update(
-        contract_payload(state_root=state.path, env=os.environ, home=Path.home(), cwd=cwd)
-    )
+    payload.update(contract)
     compat_lines = "".join(
         f"  {class_id:13}: {entry['path']} ({entry['kind']})"
         + (f" -> {entry['target']}" if entry.get("target") else "")
@@ -1499,14 +1516,21 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     if adapter == "kimi-code":
         from .install.kimi_code import doctor_kimi_code
 
-        kimi_code_payload = doctor_kimi_code(
-            kimi_home=resolve_kimi_code_home(),
-            state_root=effective_state_root,
-            env=os.environ,
-        )
-        errors.extend(kimi_code_payload["errors"])
-        warnings.extend(kimi_code_payload["warnings"])
-        notes.extend(kimi_code_payload["notes"])
+        try:
+            resolved_kimi_home = resolve_kimi_code_home()
+        except (OSError, RuntimeError, ValueError) as exc:
+            errors.append(
+                f"invalid_kimi_code_home: {_sanitize_diagnostic_text(str(exc), bound=240)}"
+            )
+        else:
+            kimi_code_payload = doctor_kimi_code(
+                kimi_home=resolved_kimi_home,
+                state_root=effective_state_root,
+                env=os.environ,
+            )
+            errors.extend(kimi_code_payload["errors"])
+            warnings.extend(kimi_code_payload["warnings"])
+            notes.extend(kimi_code_payload["notes"])
 
     # R5-S3: resolve Antigravity plugin config (stateRoot, pluginRoot, warmSocket)
     # BEFORE HookRegistry, modules, applicability, event_coverage, and matrix_registry
@@ -2702,23 +2726,23 @@ def _cmd_install_generic(args: argparse.Namespace, *, uninstall: bool = False) -
                 link_skills=not getattr(args, "no_skills", False),
             )
     except (GenericInstallError, PactHarnessError) as exc:
-        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if getattr(args, "json", False):
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
         return EXIT_OK
     verb = "uninstalled" if uninstall else "installed"
-    print(f"{verb} generic advisory surface")
-    print(f"target      : {result.target}")
-    print(f"agents.md   : {result.agents_md}")
-    print(f"skills root : {result.skills_root}")
-    print(f"skills      : {len(result.linked)} linked")
+    _safe_print(f"{verb} generic advisory surface")
+    _safe_print(f"target      : {result.target}")
+    _safe_print(f"agents.md   : {result.agents_md}")
+    _safe_print(f"skills root : {result.skills_root}")
+    _safe_print(f"skills      : {len(result.linked)} linked")
     for name in result.skipped:
-        print(f"skipped     : {name}")
+        _safe_print(f"skipped     : {name}")
     for note in result.notes:
-        print(f"note        : {note}")
+        _safe_print(f"note        : {note}")
     if not uninstall:
-        print("next        : start the server with: pact mcp serve")
+        _safe_print("next        : start the server with: pact mcp serve")
     return EXIT_OK
 
 
@@ -2739,14 +2763,14 @@ def _cmd_install(args: argparse.Namespace) -> int:
             return scope_error
         normalized_ag_args, preflight_err = _preflight_antigravity_install_args(args)
         if preflight_err is not None or normalized_ag_args is None:
-            print(f"pact: {preflight_err or 'invalid install arguments'}", file=sys.stderr)
+            _safe_print(f"pact: {preflight_err or 'invalid install arguments'}", file=sys.stderr)
             return EXIT_PROBLEM
         if getattr(args, "venv", False):
             ag_venv_state_root, venv_preflight_err = _preflight_antigravity_venv_state(
                 args, normalized=normalized_ag_args
             )
             if venv_preflight_err is not None:
-                print(f"pact: {venv_preflight_err}", file=sys.stderr)
+                _safe_print(f"pact: {venv_preflight_err}", file=sys.stderr)
                 return EXIT_PROBLEM
 
     if getattr(args, "venv", False):
@@ -2763,7 +2787,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
             try:
                 venv_state = resolve_state_root(adapter=args.platform).path
             except (OSError, RuntimeError, ValueError) as exc:
-                print(
+                _safe_print(
                     f"pact: cannot resolve state root: {_sanitize_diagnostic_text(str(exc))}",
                     file=sys.stderr,
                 )
@@ -2771,11 +2795,11 @@ def _cmd_install(args: argparse.Namespace) -> int:
         try:
             venv = ensure_venv(venv_root(state_root=venv_state))
         except (VenvError, OSError, RuntimeError, ValueError) as exc:
-            print(f"pact: {_sanitize_diagnostic_text(str(exc))}", file=sys.stderr)
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc))}", file=sys.stderr)
             return EXIT_PROBLEM
         state_word = "created" if venv.created else "reused"
         line = f"venv {state_word}: {venv.path} ({venv.python_version or 'unknown'})"
-        print(line, file=sys.stderr if args.json else sys.stdout)
+        _safe_print(line, file=sys.stderr if args.json else sys.stdout)
 
     if args.platform == "antigravity":
         return _cmd_install_antigravity(args, normalized=normalized_ag_args)
@@ -2786,7 +2810,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
     if args.platform == "kimi-code":
         return _cmd_install_kimi_code(args)
     if args.platform != "dsh":
-        print(f"pact: install for {args.platform!r} is not implemented yet", file=sys.stderr)
+        _safe_print(f"pact: install for {args.platform!r} is not implemented yet", file=sys.stderr)
         return EXIT_PROBLEM
     from .install.modes import ModeTableError
 
@@ -2803,27 +2827,27 @@ def _cmd_install(args: argparse.Namespace) -> int:
         )
     except ModeTableError as exc:
         # A refused profile/id argument is a usage error, not a failed install.
-        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_USAGE
     except (InstallError, PactHarnessError) as exc:
-        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if args.json:
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
-        print(f"installed {args.platform} into profile {result.profile!r}")
-        print(f"profile dir : {result.profile_dir}")
-        print(f"patch       : {result.patch_path}")
-        print(f"mode        : {result.mode}")
-        print(f"enforcing   : {', '.join(result.enforce_gates) or 'nothing'}")
+        _safe_print(f"installed {args.platform} into profile {result.profile!r}")
+        _safe_print(f"profile dir : {result.profile_dir}")
+        _safe_print(f"patch       : {result.patch_path}")
+        _safe_print(f"mode        : {result.mode}")
+        _safe_print(f"enforcing   : {', '.join(result.enforce_gates) or 'nothing'}")
         for note in result.notes:
-            print(f"note        : {note}")
+            _safe_print(f"note        : {note}")
         if is_gui_profile(result.profile):
             # G-19: the desktop profile is app-managed; telling the user to dump
             # it from the CLI is exactly the boot the design forbids.
-            print("next        : restart DeepSeek Harness to pick up the profile patch")
+            _safe_print("next        : restart DeepSeek Harness to pick up the profile patch")
         else:
-            print("next        : dsh --profile " + result.profile + " --dump-config | grep pact-dsh")
+            _safe_print("next        : dsh --profile " + result.profile + " --dump-config | grep pact-dsh")
     return EXIT_OK
 
 
@@ -2840,7 +2864,7 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
     if args.platform == "kimi-code":
         return _cmd_uninstall_kimi_code(args)
     if args.platform != "dsh":
-        print(f"pact: uninstall for {args.platform!r} is not implemented yet", file=sys.stderr)
+        _safe_print(f"pact: uninstall for {args.platform!r} is not implemented yet", file=sys.stderr)
         return EXIT_PROBLEM
     try:
         result = uninstall_dsh(
@@ -2850,16 +2874,16 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
             unregister=not args.no_unregister,
         )
     except (InstallError, PactHarnessError) as exc:
-        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if args.json:
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
-        print(f"uninstalled {args.platform} from profile {result.profile!r}")
-        print(f"patch       : {result.patch_path}")
-        print(f"block       : {'removed' if result.block_removed else 'not present'}")
+        _safe_print(f"uninstalled {args.platform} from profile {result.profile!r}")
+        _safe_print(f"patch       : {result.patch_path}")
+        _safe_print(f"block       : {'removed' if result.block_removed else 'not present'}")
         for note in result.notes:
-            print(f"note        : {note}")
+            _safe_print(f"note        : {note}")
     return EXIT_OK
 
 
@@ -2883,26 +2907,26 @@ def _cmd_mode(args: argparse.Namespace) -> int:
 
     adapter = args.adapter or "dsh"
     if adapter != "dsh":
-        print(f"pact: pact mode supports only the dsh adapter, not {adapter!r}", file=sys.stderr)
+        _safe_print(f"pact: pact mode supports only the dsh adapter, not {adapter!r}", file=sys.stderr)
         return EXIT_USAGE
 
     changes: dict[str, str] = {}
     if args.gate and args.all is not None:
-        print("pact: --all cannot be combined with --gate", file=sys.stderr)
+        _safe_print("pact: --all cannot be combined with --gate", file=sys.stderr)
         return EXIT_USAGE
     for spec in args.gate or []:
         gate, separator, value = spec.partition("=")
         if not separator or not gate.strip() or not value.strip():
-            print(f"pact: expected --gate ID=MODE, got {spec!r}", file=sys.stderr)
+            _safe_print(f"pact: expected --gate ID=MODE, got {spec!r}", file=sys.stderr)
             return EXIT_USAGE
         value = value.strip()
         if value not in MODES:
-            print(f"pact: mode must be one of {', '.join(sorted(MODES))}, got {value!r}", file=sys.stderr)
+            _safe_print(f"pact: mode must be one of {', '.join(sorted(MODES))}, got {value!r}", file=sys.stderr)
             return EXIT_USAGE
         changes[gate.strip()] = value
     all_mode = args.all
     if all_mode is not None and all_mode not in MODES:
-        print(f"pact: mode must be one of {', '.join(sorted(MODES))}, got {all_mode!r}", file=sys.stderr)
+        _safe_print(f"pact: mode must be one of {', '.join(sorted(MODES))}, got {all_mode!r}", file=sys.stderr)
         return EXIT_USAGE
 
     matrix = None
@@ -2921,26 +2945,30 @@ def _cmd_mode(args: argparse.Namespace) -> int:
         try:
             validate_gate_id(gate)
         except ModeTableError as exc:
-            print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_USAGE
     if matrix is not None:
         known = matrix.gate_ids()
         for gate in changes:
             if gate not in known:
-                print(f'pact: unknown gate "{gate}"; known: {", ".join(known)}', file=sys.stderr)
+                _safe_print(f'pact: unknown gate "{gate}"; known: {", ".join(known)}', file=sys.stderr)
                 return EXIT_USAGE
 
-    home = Path(args.dsh_home) if args.dsh_home else resolve_dsh_home()
+    try:
+        home = Path(args.dsh_home) if args.dsh_home else resolve_dsh_home()
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        return EXIT_PROBLEM
     try:
         target = resolve_target(home, args.profile)
     except ModeTableError as exc:
-        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_USAGE
 
     editing = bool(changes) or all_mode is not None
     if editing:
         if matrix is None:
-            print(
+            _safe_print(
                 f"pact: note: gate matrix unavailable ({matrix_error}); "
                 "gate ids are not validated against the matrix",
                 file=sys.stderr,
@@ -2961,16 +2989,16 @@ def _cmd_mode(args: argparse.Namespace) -> int:
                 protected_gates=protected_gates,
             )
         except ModeTableError as exc:
-            print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_USAGE
         if args.json:
             print(json.dumps(outcome.to_dict(), indent=2, sort_keys=True))
         else:
-            print(f"profile     : {outcome.profile}")
-            print(f"patch       : {outcome.patch_path}")
+            _safe_print(f"profile     : {outcome.profile}")
+            _safe_print(f"patch       : {outcome.patch_path}")
             for line in outcome.diff or ("(no change)",):
-                print(line)
-            print(
+                _safe_print(line)
+            _safe_print(
                 "dry run     : nothing written"
                 if outcome.dry_run
                 else "written     : gates table updated"
@@ -2979,7 +3007,7 @@ def _cmd_mode(args: argparse.Namespace) -> int:
 
     table = read_profile_table(target)
     if table is None:
-        print(
+        _safe_print(
             f"pact: no pact-harness block in {target.patch_path}; "
             f"run pact install dsh --profile {target.profile}",
             file=sys.stderr,
@@ -2987,7 +3015,11 @@ def _cmd_mode(args: argparse.Namespace) -> int:
         return EXIT_USAGE
 
     activation: dict[str, Any] | None = None
-    state = resolve_state_root(adapter=adapter)
+    try:
+        state = resolve_state_root(adapter=adapter)
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        return EXIT_PROBLEM
     activation_path = state.path / "pact-harness" / "dsh-activation.json"
     if activation_path.is_file():
         try:
@@ -3054,29 +3086,29 @@ def _cmd_mode(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2, sort_keys=True))
         return EXIT_PROBLEM if failures else EXIT_OK
 
-    print(f"profile    : {table.profile} ({table.patch_path})")
+    _safe_print(f"profile    : {table.profile} ({table.patch_path})")
     enforce_text = ", ".join(table.enforce_gates) if table.enforce_gates else "(none)"
-    print(f"global     : mode {table.mode}, enforceGates: {enforce_text}")
+    _safe_print(f"global     : mode {table.mode}, enforceGates: {enforce_text}")
     if matrix is None:
-        print(f"matrix     : unavailable ({matrix_error})")
-        print(f"{'gate':28} mode      source")
+        _safe_print(f"matrix     : unavailable ({matrix_error})")
+        _safe_print(f"{'gate':28} mode      source")
         for gate, mode in sorted(table.gates.items()):
-            print(f"  {gate:26} {mode:8} profile")
+            _safe_print(f"  {gate:26} {mode:8} profile")
         return EXIT_OK
-    print(
+    _safe_print(
         f"{'gate':28} {'event':22} {'control':7} {'mode':8} {'source':12} "
         f"{'parity':8} eligible"
     )
     for row in rows:
         events = " / ".join(row.events)
-        print(
+        _safe_print(
             f"  {row.gate:26} {events:22} {row.control:7} {row.mode:8} "
             f"{row.source:12} {row.parity:8} {'yes' if row.eligible else 'no'}"
         )
     for failure in failures:
-        print(f"problem: {failure}", file=sys.stderr)
+        _safe_print(f"problem: {failure}", file=sys.stderr)
     for warning in warnings:
-        print(f"warning: {warning}", file=sys.stderr)
+        _safe_print(f"warning: {warning}", file=sys.stderr)
     return EXIT_PROBLEM if failures else EXIT_OK
 
 
@@ -3090,28 +3122,33 @@ def _cmd_event(args: argparse.Namespace) -> int:
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError as exc:
-        print(
+        _safe_print(
             f"pact: event stdin is not JSON: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
             file=sys.stderr,
         )
         return EXIT_PROBLEM
     event = EventV1.from_dict(payload)
     adapter = get_adapter(args.adapter)
-    event_plugin_root, plugin_rc = _resolve_cli_state_root(
-        args.plugin_root, flag="--plugin-root"
-    )
-    if plugin_rc is not None:
-        return plugin_rc
+    event_plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or event_plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     event_state_root, state_rc = _resolve_cli_state_root(args.state_root)
     if state_rc is not None:
         return state_rc
-    config = config_for(
-        adapter_id=args.adapter,
-        plugin_root=event_plugin_root,
-        state_root=event_state_root,
-        python=args.python,
-        base_env=dict(os.environ),
-    )
+    try:
+        config = config_for(
+            adapter_id=args.adapter,
+            plugin_root=event_plugin_root,
+            state_root=event_state_root,
+            python=args.python,
+            base_env=dict(os.environ),
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(
+            f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+            file=sys.stderr,
+        )
+        return EXIT_PROBLEM
     envelope = evaluate(event, config, adapter=adapter)
 
     def _scrub_json_surrogates(value: Any) -> Any:
@@ -3157,7 +3194,7 @@ def _cmd_conformance(args: argparse.Namespace) -> int:
         try:
             extra_frames = load_recorded_frames(Path(recorded))
         except UpstreamCorpusError as exc:
-            print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_PROBLEM
     try:
         report = run_conformance(
@@ -3168,7 +3205,7 @@ def _cmd_conformance(args: argparse.Namespace) -> int:
             extra_frames=extra_frames,
         )
     except PactHarnessError as exc:
-        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     parity = None
     if getattr(args, "parity", False):
@@ -3182,7 +3219,7 @@ def _cmd_conformance(args: argparse.Namespace) -> int:
                 extra_frames=extra_frames,
             )
         except PactHarnessError as exc:
-            print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_PROBLEM
     if args.json:
         payload = report.to_dict()
@@ -3190,23 +3227,23 @@ def _cmd_conformance(args: argparse.Namespace) -> int:
             payload["parity"] = parity.to_dict()
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
-        print(f"conformance  : {len(report.checks)} checks across {len(report.frames)} frames")
-        print(
+        _safe_print(f"conformance  : {len(report.checks)} checks across {len(report.frames)} frames")
+        _safe_print(
             "registrations: "
             f"{report.exercised}/{report.total_registrations} exercised"
         )
-        print(f"failures     : {len(report.failures)}")
+        _safe_print(f"failures     : {len(report.failures)}")
         for failure in report.failures:
-            print(f"  failed: {failure}")
+            _safe_print(f"  failed: {failure}")
         for key in report.uncovered:
-            print(f"  uncovered: {key}")
+            _safe_print(f"  uncovered: {key}")
         if parity is not None:
-            print(
+            _safe_print(
                 f"byte parity  : {len(parity.cells)} cells across {parity.frames} frames, "
                 f"{parity.mismatched} mismatch(es)"
             )
             for failure in parity.failures:
-                print(f"  diverged: {failure}")
+                _safe_print(f"  diverged: {failure}")
     if not report.ok:
         return EXIT_PROBLEM
     if parity is not None and not parity.ok:
@@ -3240,7 +3277,7 @@ def _cmd_playbook_build(args: argparse.Namespace) -> int:
             commit=commit,
         )
     except PlaybookError as exc:
-        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
 
     destination = Path(args.out)
@@ -3268,9 +3305,9 @@ def _cmd_playbook_build(args: argparse.Namespace) -> int:
         )
     else:
         counts = playbook.to_dict()["counts"]
-        print(f"playbook     : {destination}")
-        print(f"platform     : {playbook.platform}")
-        print(
+        _safe_print(f"playbook     : {destination}")
+        _safe_print(f"platform     : {playbook.platform}")
+        _safe_print(
             "contents     : "
             f"{counts['personas']} personas, {counts['commands']} commands, "
             f"{counts['skills']} skills, {counts['protocols']} protocols"
@@ -3278,9 +3315,9 @@ def _cmd_playbook_build(args: argparse.Namespace) -> int:
         # G-15 follow-up: informational exclusions live on the notes channel, so
         # the build output must surface them instead of silently dropping them.
         for note in playbook.notes:
-            print(f"note         : {note}")
+            _safe_print(f"note         : {note}")
         for warning in playbook.warnings:
-            print(f"warning      : {warning}")
+            _safe_print(f"warning      : {warning}")
     return EXIT_OK
 
 
@@ -3313,14 +3350,21 @@ def _resolve_cli_plugin_root(
     if value is None:
         raw_env = os.environ.get("PACT_PLUGIN_ROOT") or ""
         if _has_unsafe_path_controls(raw_env):
-            print(
+            _safe_print(
                 "pact: invalid PACT_PLUGIN_ROOT: must not contain NUL or control/bidi characters: "
                 f"{_sanitize_diagnostic_text(raw_env, bound=240)}",
                 file=sys.stderr,
             )
             return None, EXIT_PROBLEM
+        if _has_lone_surrogate(raw_env):
+            _safe_print(
+                "pact: invalid PACT_PLUGIN_ROOT: must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_diagnostic_text(raw_env, bound=240)}",
+                file=sys.stderr,
+            )
+            return None, EXIT_PROBLEM
         if any(ch != " " and ch.isspace() for ch in raw_env):
-            print(
+            _safe_print(
                 "pact: invalid PACT_PLUGIN_ROOT: must not contain non-ASCII-space whitespace: "
                 f"{_format_whitespace_display(raw_env, bound=240)}",
                 file=sys.stderr,
@@ -3332,43 +3376,57 @@ def _resolve_cli_plugin_root(
         plugin_root = _plugin_root_from(value)
     except (ValueError, RuntimeError, OSError) as exc:
         if value is not None:
-            print(
+            _safe_print(
                 f"pact: invalid --plugin-root: {_sanitize_diagnostic_text(str(exc), bound=320)}",
                 file=sys.stderr,
             )
             return None, EXIT_USAGE
-        print(
+        _safe_print(
             f"pact: invalid {env_label}: {_sanitize_diagnostic_text(str(exc), bound=240)}",
             file=sys.stderr,
         )
         return None, EXIT_PROBLEM
     if plugin_root is None:
-        print(missing_message, file=sys.stderr)
+        _safe_print(missing_message, file=sys.stderr)
         return None, EXIT_PROBLEM
     resolved_str = str(plugin_root)
     if _has_unsafe_path_controls(resolved_str):
         if value is not None:
-            print(
+            _safe_print(
                 "pact: invalid --plugin-root: expanded path must not contain NUL or control/bidi characters: "
                 f"{_sanitize_diagnostic_text(resolved_str, bound=240)}",
                 file=sys.stderr,
             )
             return None, EXIT_USAGE
-        print(
+        _safe_print(
             f"pact: invalid {env_label}: must not contain NUL or control/bidi characters: "
+            f"{_sanitize_diagnostic_text(resolved_str, bound=240)}",
+            file=sys.stderr,
+        )
+        return None, EXIT_PROBLEM
+    if _has_lone_surrogate(resolved_str):
+        if value is not None:
+            _safe_print(
+                "pact: invalid --plugin-root: expanded path must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_diagnostic_text(resolved_str, bound=240)}",
+                file=sys.stderr,
+            )
+            return None, EXIT_USAGE
+        _safe_print(
+            f"pact: invalid {env_label}: must not contain lone UTF-16 surrogate characters: "
             f"{_sanitize_diagnostic_text(resolved_str, bound=240)}",
             file=sys.stderr,
         )
         return None, EXIT_PROBLEM
     if any(ch != " " and ch.isspace() for ch in resolved_str):
         if value is not None:
-            print(
+            _safe_print(
                 "pact: invalid --plugin-root: expanded path must not contain non-ASCII-space whitespace: "
                 f"{_format_whitespace_display(resolved_str, bound=240)}",
                 file=sys.stderr,
             )
             return None, EXIT_USAGE
-        print(
+        _safe_print(
             f"pact: invalid {env_label}: must not contain non-ASCII-space whitespace: "
             f"{_format_whitespace_display(resolved_str, bound=240)}",
             file=sys.stderr,
@@ -3385,7 +3443,7 @@ def _resolve_cli_state_root(
         return None, None
     expanded, err = _validate_explicit_cli_path(value)
     if err is not None or expanded is None:
-        print(f"pact: invalid {flag}: {err}", file=sys.stderr)
+        _safe_print(f"pact: invalid {flag}: {err}", file=sys.stderr)
         return None, EXIT_USAGE
     return expanded, None
 
@@ -3420,27 +3478,27 @@ def _cmd_upstream_check(args: argparse.Namespace) -> int:
 
     harness = find_harness_root()
     if harness is None:
-        print("pact: harness root not found", file=sys.stderr)
+        _safe_print("pact: harness root not found", file=sys.stderr)
         return EXIT_PROBLEM
     try:
         pin = load_pin(harness)
     except VendorError as exc:
-        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     report = check_release(pin, repository=args.repository)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     elif not report.checked:
-        print(
+        _safe_print(
             f"upstream check failed: {_sanitize_diagnostic_text(str(report.error), bound=1024)}",
             file=sys.stderr,
         )
     else:
-        print(f"pinned       : {report.pinned_version} ({report.pinned_commit[:12]})")
-        print(f"latest       : {report.latest_version} ({report.latest_tag})")
-        print(f"behind       : {report.behind}")
+        _safe_print(f"pinned       : {report.pinned_version} ({report.pinned_commit[:12]})")
+        _safe_print(f"latest       : {report.latest_version} ({report.latest_tag})")
+        _safe_print(f"behind       : {report.behind}")
         for tag in report.newer_tags[:10]:
-            print(f"  newer: {tag}")
+            _safe_print(f"  newer: {tag}")
     return EXIT_OK if report.checked or args.json else EXIT_PROBLEM
 
 
@@ -3452,19 +3510,19 @@ def _cmd_upstream_diff(args: argparse.Namespace) -> int:
         old = _load_surface_document(args.old)
         new = _load_surface_document(args.new)
     except (OSError, ValueError, PactHarnessError) as exc:
-        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     report = diff_surfaces(old, new)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     else:
-        print(f"level        : {report.level.value} ({'automatic' if report.automatic else 'needs work'})")
-        print(f"differences  : {len(report.differences)}")
+        _safe_print(f"level        : {report.level.value} ({'automatic' if report.automatic else 'needs work'})")
+        _safe_print(f"differences  : {len(report.differences)}")
         for difference in report.differences:
             detail = f" — {difference.detail}" if difference.detail else ""
-            print(f"  {difference.level.value} {difference.kind}: {difference.identity}{detail}")
+            _safe_print(f"  {difference.level.value} {difference.kind}: {difference.identity}{detail}")
         facts = report.facts
-        print(
+        _safe_print(
             "registrations: "
             f"{facts['registrations']['old']} -> {facts['registrations']['new']}"
         )
@@ -3495,7 +3553,7 @@ def _cmd_upstream(args: argparse.Namespace) -> int:
             plugin_root, pact_version=pact_version, commit=commit, tag=tag
         )
     except InspectError as exc:
-        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
 
     if args.action == "inspect":
@@ -3509,9 +3567,9 @@ def _cmd_upstream(args: argparse.Namespace) -> int:
             destination.write_text(
                 json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8"
             )
-            print(f"surface      : {destination}")
+            _safe_print(f"surface      : {destination}")
             registry = document["registry"]
-            print(
+            _safe_print(
                 "contents     : "
                 f"{registry['registrations']} registrations, {registry['events']} events, "
                 f"{registry['modules']} modules, {len(document['env_reads'])} env reads, "
@@ -3526,14 +3584,14 @@ def _cmd_upstream(args: argparse.Namespace) -> int:
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     else:
         facts = report.facts
-        print(f"registrations: {facts.get('registrations')}")
-        print(f"env reads    : {facts.get('env_reads')}")
-        print(f"artifacts    : {facts.get('artifacts')}")
-        print(f"errors       : {len(report.errors)}")
+        _safe_print(f"registrations: {facts.get('registrations')}")
+        _safe_print(f"env reads    : {facts.get('env_reads')}")
+        _safe_print(f"artifacts    : {facts.get('artifacts')}")
+        _safe_print(f"errors       : {len(report.errors)}")
         for item in report.errors:
-            print(f"  error: {item}")
+            _safe_print(f"  error: {item}")
         for item in report.warnings:
-            print(f"  warning: {item}")
+            _safe_print(f"  warning: {item}")
     return EXIT_OK if report.ok else EXIT_PROBLEM
 
 
@@ -3550,20 +3608,20 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     try:
         frame = json.loads(raw)
     except json.JSONDecodeError as exc:
-        print(
+        _safe_print(
             f"pact: stdin is not JSON: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
             file=sys.stderr,
         )
         return EXIT_PROBLEM
     if not isinstance(frame, dict):
-        print("pact: stdin must be a JSON object", file=sys.stderr)
+        _safe_print("pact: stdin must be a JSON object", file=sys.stderr)
         return EXIT_PROBLEM
     adapter = get_adapter(args.adapter)
     if "kind" in frame and "adapter" in frame:
         try:
             event = EventV1.from_dict(frame)
         except PactHarnessError as exc:
-            print(
+            _safe_print(
                 f"pact: not a pact.event.v1 document: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
                 file=sys.stderr,
             )
@@ -3572,7 +3630,7 @@ def _cmd_hook(args: argparse.Namespace) -> int:
         try:
             event = adapter.normalize(frame)
         except Exception as exc:  # noqa: BLE001 -- a bad frame is a usage error
-            print(
+            _safe_print(
                 "pact: frame is neither pact.event.v1 nor a native event: "
                 f"{_sanitize_diagnostic_text(str(exc), bound=1024)}",
                 file=sys.stderr,
@@ -3606,7 +3664,7 @@ def _cmd_hook(args: argparse.Namespace) -> int:
         ]
     if not candidates:
         modules = ", ".join(registry.modules())
-        print(
+        _safe_print(
             f"pact: no registration named {args.hook_id!r} on {manifest_event}; modules: {modules}",
             file=sys.stderr,
         )
@@ -3615,11 +3673,17 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     explicit_state_root, state_rc = _resolve_cli_state_root(args.state_root)
     if state_rc is not None:
         return state_rc
-    state_root = (
-        explicit_state_root
-        if explicit_state_root is not None
-        else resolve_state_root(adapter=args.adapter).path
-    )
+    if explicit_state_root is not None:
+        state_root = explicit_state_root
+    else:
+        try:
+            state_root = resolve_state_root(adapter=args.adapter).path
+        except (OSError, RuntimeError, ValueError) as exc:
+            _safe_print(
+                f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+                file=sys.stderr,
+            )
+            return EXIT_PROBLEM
     # The shim must be transparent: a directive tells Claude Code to run
     # "python3 <script>", and the shim was started by that python3, so its child
     # runs on the same interpreter. Resolving independently could pick another
@@ -3669,20 +3733,27 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
     import shutil
 
     adapter = args.adapter or detect_adapter()
-    source = (
-        Path(args.from_dir).expanduser()
-        if args.from_dir
-        else resolve_state_root(adapter=adapter).path
-    )
-    target = Path(args.to).expanduser()
+    try:
+        source = (
+            expand_tilde_path_strict(args.from_dir)
+            if args.from_dir
+            else resolve_state_root(adapter=adapter).path
+        )
+        target = expand_tilde_path_strict(args.to)
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(
+            f"pact: cannot resolve migrate-state path: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+            file=sys.stderr,
+        )
+        return EXIT_PROBLEM
     if not source.is_dir():
-        print(f"pact: nothing to migrate: {source} does not exist")
+        _safe_print(f"pact: nothing to migrate: {source} does not exist")
         return EXIT_OK
     try:
         source_resolved = source.resolve()
         target_resolved = target.resolve()
     except (OSError, RuntimeError, ValueError) as exc:
-        print(
+        _safe_print(
             f"pact: cannot resolve migrate-state path: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
             file=sys.stderr,
         )
@@ -3690,7 +3761,14 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
     # A-B2: if the pinned memory path is a compat symlink into this state root,
     # the move would leave it dangling. Record where it points (relative) and
     # re-point it atomically after the move.
-    pinned = resolve_memory_dir() / "memory.db"
+    try:
+        pinned = resolve_memory_dir() / "memory.db"
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(
+            f"pact: cannot resolve memory directory: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+            file=sys.stderr,
+        )
+        return EXIT_PROBLEM
     link_relative: Path | None = None
     if pinned.is_symlink():
         try:
@@ -3702,20 +3780,20 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
         or source_resolved in target_resolved.parents
         or target_resolved in source_resolved.parents
     ):
-        print("pact: source and target must not contain one another", file=sys.stderr)
+        _safe_print("pact: source and target must not contain one another", file=sys.stderr)
         return EXIT_PROBLEM
     entries = sorted(source.iterdir())
     conflicts = [entry.name for entry in entries if (target / entry.name).exists()]
     if conflicts:
-        print(
+        _safe_print(
             "pact: refusing a partial move; target already has: " + ", ".join(conflicts),
             file=sys.stderr,
         )
         return EXIT_PROBLEM
     if args.dry_run:
-        print(f"would move {len(entries)} entries: {source} -> {target}")
+        _safe_print(f"would move {len(entries)} entries: {source} -> {target}")
         for entry in entries:
-            print(f"  {entry.name}")
+            _safe_print(f"  {entry.name}")
         return EXIT_OK
     target.mkdir(parents=True, exist_ok=True)
     for entry in entries:
@@ -3725,7 +3803,7 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
     if link_relative is not None:
         moved_store = target_resolved / link_relative
         if not moved_store.is_file():
-            print(
+            _safe_print(
                 f"pact: MIGRATE_STATE_LINK_FAILED: the moved memory store is missing at {moved_store}",
                 file=sys.stderr,
             )
@@ -3740,7 +3818,7 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
                 except OSError:
                     fallback_link = None
             if not fallback_link:
-                print(
+                _safe_print(
                     "pact: MIGRATE_STATE_LINK_FAILED: cannot resolve existing compat link: "
                     f"{_sanitize_diagnostic_text(str(exc), bound=1024)}",
                     file=sys.stderr,
@@ -3780,13 +3858,13 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
                 os.replace(restore, pinned)
             except OSError:
                 pass
-            print(
+            _safe_print(
                 f"pact: MIGRATE_STATE_LINK_FAILED: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
                 file=sys.stderr,
             )
             return EXIT_PROBLEM
-        print(f"compat link re-pointed: {pinned} -> {moved_store}")
-    print(f"moved {len(entries)} entries: {source} -> {target}")
+        _safe_print(f"compat link re-pointed: {pinned} -> {moved_store}")
+    _safe_print(f"moved {len(entries)} entries: {source} -> {target}")
     return EXIT_OK
 
 
@@ -3801,24 +3879,29 @@ def _cmd_migrate_memory(args: argparse.Namespace) -> int:
     )
 
     if args.apply and args.dry_run:
-        print("pact: --apply and --dry-run are mutually exclusive", file=sys.stderr)
+        _safe_print("pact: --apply and --dry-run are mutually exclusive", file=sys.stderr)
         return EXIT_USAGE
     plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
     if plugin_rc is not None or plugin_root is None:
         return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     adapter = args.adapter or detect_adapter()
-    state = resolve_state_root(adapter=adapter)
+    try:
+        state = resolve_state_root(adapter=adapter)
+        target = expand_tilde_path_strict(args.to) if args.to else None
+        source_file = expand_tilde_path_strict(args.from_file) if args.from_file else None
+        rollback_dir = expand_tilde_path_strict(args.rollback) if args.rollback else None
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        return EXIT_PROBLEM
     backend = CliMemoryBackend(
         plugin_root=plugin_root,
         python=args.python or "",
         state_root=state.path,
     )
-    target = Path(args.to).expanduser() if args.to else None
-    source_file = Path(args.from_file).expanduser() if args.from_file else None
     try:
-        if args.rollback:
+        if rollback_dir is not None:
             report = rollback_migration(
-                backup_dir=Path(args.rollback).expanduser(),
+                backup_dir=rollback_dir,
                 backend=backend,
                 apply=args.apply,
             )
@@ -3836,10 +3919,10 @@ def _cmd_migrate_memory(args: argparse.Namespace) -> int:
                 backend=backend,
                 state_root=state.path,
             )
-    except (MemoryMigrationError, MemoryBackendError) as exc:
+    except (MemoryMigrationError, MemoryBackendError, OSError, RuntimeError, ValueError) as exc:
         code = getattr(exc, "code", "")
         prefix = f"{code}: " if code else ""
-        print(
+        _safe_print(
             f"pact: {prefix}{_sanitize_diagnostic_text(str(exc), bound=1024)}",
             file=sys.stderr,
         )
@@ -3848,7 +3931,7 @@ def _cmd_migrate_memory(args: argparse.Namespace) -> int:
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
         return EXIT_OK
     label = "dry run (nothing written)" if not report.applied else "applied"
-    print(f"migrate-memory: {report.mode} {label}")
+    _safe_print(f"migrate-memory: {report.mode} {label}")
     rows = (
         ("source", report.source),
         ("pinned", report.pinned),
@@ -3862,11 +3945,11 @@ def _cmd_migrate_memory(args: argparse.Namespace) -> int:
     )
     for key, value in rows:
         if value is not None:
-            print(f"  {key:9}: {value}")
+            _safe_print(f"  {key:9}: {value}")
     if report.rollback_command:
-        print(f"  rollback : {report.rollback_command}")
+        _safe_print(f"  rollback : {report.rollback_command}")
     for note in report.notes:
-        print(f"  note     : {note}")
+        _safe_print(f"  note     : {note}")
     return EXIT_OK
 
 
@@ -3875,7 +3958,7 @@ def _cmd_install_kimi_code(args: argparse.Namespace) -> int:
 
     mode = args.mode
     if mode is not None and mode not in {"shadow", "enforce"}:
-        print("pact: kimi-code mode must be shadow or enforce", file=sys.stderr)
+        _safe_print("pact: kimi-code mode must be shadow or enforce", file=sys.stderr)
         return EXIT_USAGE
     try:
         result = install_kimi_code(
@@ -3889,24 +3972,24 @@ def _cmd_install_kimi_code(args: argparse.Namespace) -> int:
                 else getattr(args, "main_agent", None)
             ),
         )
-    except (KimiCodeInstallError, PactHarnessError) as exc:
-        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+    except (KimiCodeInstallError, PactHarnessError, OSError, RuntimeError, ValueError) as exc:
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if args.json:
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
-        print(f"installed kimi-code in {result.mode} mode")
-        print(f"Kimi home   : {result.kimi_home}")
-        print(f"state root  : {result.state_root}")
-        print(f"plugin root : {result.plugin_root}")
-        print(f"MCP config  : {result.mcp_config}")
-        print(f"Python      : {result.python}")
-        print(f"main agent  : {result.main_agent or 'host default'}")
-        print(f"assets      : {result.installed} tracked")
+        _safe_print(f"installed kimi-code in {result.mode} mode")
+        _safe_print(f"Kimi home   : {result.kimi_home}")
+        _safe_print(f"state root  : {result.state_root}")
+        _safe_print(f"plugin root : {result.plugin_root}")
+        _safe_print(f"MCP config  : {result.mcp_config}")
+        _safe_print(f"Python      : {result.python}")
+        _safe_print(f"main agent  : {result.main_agent or 'host default'}")
+        _safe_print(f"assets      : {result.installed} tracked")
         for path in result.preserved:
-            print(f"preserved   : {path}")
+            _safe_print(f"preserved   : {path}")
         for note in result.notes:
-            print(f"note        : {note}")
+            _safe_print(f"note        : {note}")
     return EXIT_OK
 
 
@@ -3918,18 +4001,18 @@ def _cmd_uninstall_kimi_code(args: argparse.Namespace) -> int:
             kimi_home=Path(args.kimi_home) if getattr(args, "kimi_home", None) else None,
             state_root=Path(args.state_root) if getattr(args, "state_root", None) else None,
         )
-    except (KimiCodeInstallError, PactHarnessError) as exc:
-        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+    except (KimiCodeInstallError, PactHarnessError, OSError, RuntimeError, ValueError) as exc:
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if args.json:
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
-        print(f"uninstalled kimi-code ({result.removed} owned assets removed)")
-        print(f"plugin root : {result.plugin_root}")
+        _safe_print(f"uninstalled kimi-code ({result.removed} owned assets removed)")
+        _safe_print(f"plugin root : {result.plugin_root}")
         for path in result.preserved:
-            print(f"preserved   : {path}")
+            _safe_print(f"preserved   : {path}")
         for note in result.notes:
-            print(f"note        : {note}")
+            _safe_print(f"note        : {note}")
     return EXIT_OK
 
 
@@ -3945,7 +4028,7 @@ def _cmd_install_claude_code(args: argparse.Namespace) -> int:
         from .install.claude_code import ClaudeCodeInstallError, install_bridged
 
         if not getattr(args, "target", None) or args.target == ".":
-            print(
+            _safe_print(
                 "pact: bridged mode owns a directory; pass --target DIR",
                 file=sys.stderr,
             )
@@ -3953,22 +4036,22 @@ def _cmd_install_claude_code(args: argparse.Namespace) -> int:
         try:
             result = install_bridged(Path(args.target), plugin_root)
         except ClaudeCodeInstallError as exc:
-            print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_PROBLEM
         if args.json:
             print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
         else:
-            print(f"bridged      : {result.target}")
-            print(f"commands     : {result.commands} rewritten to call the shim")
-            print(f"parity       : {result.parity_cells} cells byte-identical")
+            _safe_print(f"bridged      : {result.target}")
+            _safe_print(f"commands     : {result.commands} rewritten to call the shim")
+            _safe_print(f"parity       : {result.parity_cells} cells byte-identical")
             for note in result.notes:
-                print(f"note         : {note}")
+                _safe_print(f"note         : {note}")
         return EXIT_OK
     registry = HookRegistry.from_plugin_root(plugin_root)
-    print("claude-code native: nothing to install")
-    print(f"plugin root  : {plugin_root}")
-    print(f"hook registry: {len(registry)} registrations on {len(registry.events)} events")
-    print("note         : Claude Code keeps its own hooks; the harness reads the same tree")
+    _safe_print("claude-code native: nothing to install")
+    _safe_print(f"plugin root  : {plugin_root}")
+    _safe_print(f"hook registry: {len(registry)} registrations on {len(registry.events)} events")
+    _safe_print("note         : Claude Code keeps its own hooks; the harness reads the same tree")
     return EXIT_OK
 
 
@@ -3981,15 +4064,15 @@ def _cmd_uninstall_claude_code(args: argparse.Namespace) -> int:
         try:
             manifest = uninstall_bridged(Path(target))
         except ClaudeCodeInstallError as exc:
-            print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_PROBLEM
         if getattr(args, "json", False):
             print(json.dumps({"removed": manifest}, indent=2, sort_keys=True))
         else:
-            print(f"removed      : {target}")
-            print(f"had commands : {manifest.get('commands')}")
+            _safe_print(f"removed      : {target}")
+            _safe_print(f"had commands : {manifest.get('commands')}")
         return EXIT_OK
-    print("claude-code native: nothing was installed, so there is nothing to remove")
+    _safe_print("claude-code native: nothing was installed, so there is nothing to remove")
     return EXIT_OK
 
 
@@ -4021,11 +4104,11 @@ def _cmd_corpus(args: argparse.Namespace) -> int:
                 destination = Path(args.out)
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
-                print(f"corpus       : {destination}")
-                print(f"frames       : {len(frames)}")
+                _safe_print(f"corpus       : {destination}")
+                _safe_print(f"frames       : {len(frames)}")
                 return EXIT_OK
             if not args.repo:
-                print("pact: harvest-upstream needs --repo or --from-recorded", file=sys.stderr)
+                _safe_print("pact: harvest-upstream needs --repo or --from-recorded", file=sys.stderr)
                 return EXIT_PROBLEM
             harness = find_harness_root()
             recorder = (
@@ -4040,12 +4123,12 @@ def _cmd_corpus(args: argparse.Namespace) -> int:
                 select=args.select,
                 limit=args.limit,
             )
-            print(f"corpus       : {args.out}")
-            print(f"frames       : {count}")
-            print(f"pytest exit  : {code}")
+            _safe_print(f"corpus       : {args.out}")
+            _safe_print(f"frames       : {count}")
+            _safe_print(f"pytest exit  : {code}")
             return EXIT_OK if code == 0 else EXIT_PROBLEM
         except UpstreamCorpusError as exc:
-            print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_PROBLEM
 
     plugin_root, plugin_rc = _resolve_cli_plugin_root(getattr(args, "plugin_root", None))
@@ -4068,29 +4151,29 @@ def _cmd_corpus(args: argparse.Namespace) -> int:
             if args.json:
                 print(json.dumps(record.to_dict(), indent=2, sort_keys=True))
             else:
-                print(f"baseline     : {destination}")
-                print(f"pact         : {version or 'unknown'}")
-                print(f"cells        : {len(record.cells)}")
-                print(f"hooks        : {len({cell.hook for cell in record.cells})}")
-                print(f"frames       : {len({cell.frame for cell in record.cells})}")
+                _safe_print(f"baseline     : {destination}")
+                _safe_print(f"pact         : {version or 'unknown'}")
+                _safe_print(f"cells        : {len(record.cells)}")
+                _safe_print(f"hooks        : {len({cell.hook for cell in record.cells})}")
+                _safe_print(f"frames       : {len({cell.frame for cell in record.cells})}")
             return EXIT_OK
         recorded = load_harvest(Path(args.file))
         report = replay_harvest(plugin_root, recorded, current_version=version)
     except HarvestError as exc:
-        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if args.json:
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     else:
-        print(f"recorded     : {report.recorded_version or 'unknown'} ({report.cells} cells)")
-        print(f"current      : {report.current_version or 'unknown'}")
-        print(f"changes      : {len(report.changes)}")
+        _safe_print(f"recorded     : {report.recorded_version or 'unknown'} ({report.cells} cells)")
+        _safe_print(f"current      : {report.current_version or 'unknown'}")
+        _safe_print(f"changes      : {len(report.changes)}")
         for change in report.changes[:20]:
-            print(f"  changed: {change.key} {change.field}: {change.before!r} -> {change.after!r}")
+            _safe_print(f"  changed: {change.key} {change.field}: {change.before!r} -> {change.after!r}")
         for key in report.added:
-            print(f"  added  : {key}")
+            _safe_print(f"  added  : {key}")
         for key in report.removed:
-            print(f"  removed: {key}")
+            _safe_print(f"  removed: {key}")
     return EXIT_OK if report.ok else EXIT_PROBLEM
 
 
@@ -4101,46 +4184,51 @@ def _cmd_dev(args: argparse.Namespace) -> int:
 
     if args.action == "link":
         if not args.plugin:
-            print("pact: dev link needs --plugin DIR", file=sys.stderr)
+            _safe_print("pact: dev link needs --plugin DIR", file=sys.stderr)
             return EXIT_PROBLEM
         try:
-            result = link(Path(args.plugin).expanduser())
-        except DevLinkError as exc:
-            print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+            result = link(expand_tilde_path_strict(args.plugin))
+            link_path = dev_link_file()
+        except (DevLinkError, OSError, RuntimeError, ValueError) as exc:
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_PROBLEM
         payload = result.to_dict()
-        payload["link_file"] = str(dev_link_file())
+        payload["link_file"] = str(link_path)
         if args.json:
             print(json.dumps(payload, indent=2, sort_keys=True))
         else:
-            print(f"linked       : {result.plugin_root}")
-            print(f"version      : {result.version or 'unknown'}")
-            print(f"dirty        : {'yes' if result.dirty else 'no' if result.dirty is False else 'not a git checkout'}")
-            print("note         : PACT_PLUGIN_ROOT still wins for a single command")
+            _safe_print(f"linked       : {result.plugin_root}")
+            _safe_print(f"version      : {result.version or 'unknown'}")
+            _safe_print(f"dirty        : {'yes' if result.dirty else 'no' if result.dirty is False else 'not a git checkout'}")
+            _safe_print("note         : PACT_PLUGIN_ROOT still wins for a single command")
         return EXIT_OK
     if args.action == "unlink":
         try:
             removed = unlink()
-        except DevLinkError as exc:
-            print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        except (DevLinkError, OSError, RuntimeError, ValueError) as exc:
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_PROBLEM
         if args.json:
             print(json.dumps({"removed": removed.to_dict() if removed else None}, indent=2, sort_keys=True))
         else:
-            print(f"unlinked     : {removed.plugin_root}" if removed else "nothing was linked")
+            _safe_print(f"unlinked     : {removed.plugin_root}" if removed else "nothing was linked")
         return EXIT_OK
-    payload = status()
+    try:
+        payload = status()
+    except (DevLinkError, OSError, RuntimeError, ValueError) as exc:
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        return EXIT_PROBLEM
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
         return EXIT_OK
-    print(f"link file    : {payload['link_file']}")
-    print(f"recorded     : {'yes' if payload['recorded'] else 'no'}")
-    print(f"plugin root  : {payload['plugin_root'] or 'none'}")
-    print(f"present      : {'yes' if payload['present'] else 'no'}")
+    _safe_print(f"link file    : {payload['link_file']}")
+    _safe_print(f"recorded     : {'yes' if payload['recorded'] else 'no'}")
+    _safe_print(f"plugin root  : {payload['plugin_root'] or 'none'}")
+    _safe_print(f"present      : {'yes' if payload['present'] else 'no'}")
     if payload["present"]:
-        print(f"version      : {payload['version'] or 'unknown'}")
+        _safe_print(f"version      : {payload['version'] or 'unknown'}")
         dirty = payload["dirty"]
-        print(f"dirty        : {'yes' if dirty else 'no' if dirty is False else 'unknown'}")
+        _safe_print(f"dirty        : {'yes' if dirty else 'no' if dirty is False else 'unknown'}")
     return EXIT_OK
 
 
@@ -4151,25 +4239,30 @@ def _cmd_memory_status(args: argparse.Namespace) -> int:
     plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
     if plugin_rc is not None or plugin_root is None:
         return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
+    try:
+        state_root = resolve_state_root(adapter=detect_adapter()).path
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        return EXIT_PROBLEM
     backend = CliMemoryBackend(
         plugin_root=plugin_root,
         python=args.python or "",
-        state_root=resolve_state_root(adapter=detect_adapter()).path,
+        state_root=state_root,
     )
     try:
         status = backend.status()
     except MemoryBackendError as exc:
-        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if args.json:
         print(json.dumps(status.to_dict(), indent=2, sort_keys=True))
     else:
-        print(f"backend      : {status.backend}")
-        print(f"location     : {status.location}")
-        print(f"present      : {'yes' if status.exists else 'no'}")
+        _safe_print(f"backend      : {status.backend}")
+        _safe_print(f"location     : {status.location}")
+        _safe_print(f"present      : {'yes' if status.exists else 'no'}")
         if status.size_bytes is not None:
-            print(f"size         : {status.size_bytes} bytes")
-        print(f"detail       : {status.detail}")
+            _safe_print(f"size         : {status.size_bytes} bytes")
+        _safe_print(f"detail       : {status.detail}")
     return EXIT_OK
 
 
@@ -4207,7 +4300,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     if idle_timeout is not None and (
         not math.isfinite(idle_timeout) or idle_timeout <= 0
     ):
-        print(
+        _safe_print(
             f"pact: --idle-timeout must be a finite number > 0, got {idle_timeout!r}",
             file=sys.stderr,
         )
@@ -4221,6 +4314,13 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     )
     if plugin_rc is not None or plugin_root is None:
         return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
+    if _has_lone_surrogate(str(args.socket)):
+        _safe_print(
+            "pact: invalid --socket: must not contain lone UTF-16 surrogate characters: "
+            f"{_sanitize_diagnostic_text(str(args.socket), bound=240)}",
+            file=sys.stderr,
+        )
+        return EXIT_PROBLEM
     adapter_state_root = getattr(args, "adapter_state_root", None)
     resolved_adapter_sr: Path | None = None
     if adapter_state_root is not None:
@@ -4239,8 +4339,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             )
         else:
             serve(args.socket, plugin_root, idle_timeout_s=idle_timeout)
-    except (WarmTransportError, PrivateDirError, PermissionError, OSError) as exc:
-        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+    except (WarmTransportError, PrivateDirError, PermissionError, OSError, ValueError) as exc:
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     return EXIT_OK
 
@@ -4741,7 +4841,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return int(args.func(args))
     except PactHarnessError as exc:
-        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
 
 

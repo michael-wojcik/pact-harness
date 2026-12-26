@@ -55,6 +55,26 @@ def _cli_symbol(name: str, default: Any) -> Any:
     return default
 
 
+def _safe_print(line: str, *, file: Any = None) -> None:
+    """Print ``line`` without crashing on strict-ASCII streams (R105-COD-B2/R105-SEC-L2)."""
+    try:
+        if file is None:
+            print(line)
+        else:
+            print(line, file=file)
+    except UnicodeEncodeError:
+        stream = sys.stdout if file is None else file
+        encoding = getattr(stream, "encoding", None) or "ascii"
+        try:
+            safe_line = line.encode(encoding, errors="replace").decode(encoding, errors="replace")
+        except LookupError:
+            safe_line = line.encode("ascii", errors="replace").decode("ascii")
+        if file is None:
+            print(safe_line)
+        else:
+            print(safe_line, file=file)
+
+
 def _validate_explicit_cli_path(value: str) -> tuple[Path | None, str | None]:
     """Validate and strictly expand an explicit CLI path flag value (COLD-R93-N1/R94-WARM-S4/COLD-R99-S2/R100-COD-N1)."""
     if _has_unsafe_path_controls(value):
@@ -4431,7 +4451,7 @@ def _validate_antigravity_scope_args(args: argparse.Namespace, *, verb: str) -> 
     raw_target = getattr(args, "target", None)
     raw_agy_home = getattr(args, "antigravity_home", None)
     if scope == "global" and raw_target is not None:
-        print(
+        _safe_print(
             f"pact: --target cannot be combined with --scope global for `{verb} antigravity`; "
             f"pass `--scope workspace --target {_sanitize_path_display(str(raw_target), bound=240)}` for a workspace plugin, "
             "or omit --target (and use --antigravity-home DIR if needed) for a global plugin",
@@ -4439,7 +4459,7 @@ def _validate_antigravity_scope_args(args: argparse.Namespace, *, verb: str) -> 
         )
         return EXIT_USAGE
     if scope == "workspace" and raw_agy_home is not None:
-        print(
+        _safe_print(
             f"pact: --antigravity-home cannot be combined with --scope workspace for "
             f"`{verb} antigravity`; pass `--scope global --antigravity-home DIR` for a global "
             "plugin, or `--scope workspace --target DIR` for a workspace plugin",
@@ -5052,7 +5072,7 @@ def _cmd_install_antigravity(
             return scope_error
         normalized, preflight_err = _preflight_antigravity_install_args(args)
         if preflight_err is not None or normalized is None:
-            print(f"pact: {preflight_err or 'invalid install arguments'}", file=sys.stderr)
+            _safe_print(f"pact: {preflight_err or 'invalid install arguments'}", file=sys.stderr)
             return EXIT_PROBLEM
 
     if normalized.plugin_root is not None:
@@ -5060,7 +5080,7 @@ def _cmd_install_antigravity(
     else:
         plugin_root, plugin_err = _resolve_default_antigravity_plugin_root()
         if plugin_err is not None or plugin_root is None:
-            print(
+            _safe_print(
                 f"pact: {plugin_err or 'plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT'}",
                 file=sys.stderr,
             )
@@ -5081,23 +5101,23 @@ def _cmd_install_antigravity(
             state_root=normalized.state_root,
         )
     except (AntigravityInstallError, PactHarnessError, OSError, ValueError) as exc:
-        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if getattr(args, "json", False):
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
         return EXIT_OK
-    print(f"installed antigravity plugin ({_sanitize_diagnostic_text(str(result.scope), bound=60)})")
-    print(f"plugin dir  : {_sanitize_path_display(str(result.plugin_dir), bound=512)}")
-    print(f"config      : {_sanitize_path_display(str(result.config_path), bound=512)}")
-    print(f"hooks       : {_sanitize_path_display(str(result.hooks_path), bound=512)}")
-    print(f"rules       : {_sanitize_path_display(str(result.rules_path), bound=512)}")
+    _safe_print(f"installed antigravity plugin ({_sanitize_diagnostic_text(str(result.scope), bound=60)})")
+    _safe_print(f"plugin dir  : {_sanitize_path_display(str(result.plugin_dir), bound=512)}")
+    _safe_print(f"config      : {_sanitize_path_display(str(result.config_path), bound=512)}")
+    _safe_print(f"hooks       : {_sanitize_path_display(str(result.hooks_path), bound=512)}")
+    _safe_print(f"rules       : {_sanitize_path_display(str(result.rules_path), bound=512)}")
     mcp_display = (
         _sanitize_path_display(str(result.mcp_config_path), bound=512)
         if result.mcp_config_path
         else "disabled (--no-mcp)"
     )
-    print(f"mcp         : {mcp_display}")
-    print(f"mode        : {result.mode}")
+    _safe_print(f"mcp         : {mcp_display}")
+    _safe_print(f"mode        : {result.mode}")
     if result.mode == "enforce":
         non_enforced = [
             f"{gate}={gate_mode}"
@@ -5119,34 +5139,34 @@ def _cmd_install_antigravity(
             | {g for g, m in result.gates.items() if m == "enforce"}
         )
         enforcing_text = ", ".join(effective_shadow_enforced) or "nothing"
-    print(f"enforcing   : {enforcing_text}")
+    _safe_print(f"enforcing   : {enforcing_text}")
     if result.gates:
         gates_text = ", ".join(
             f"{gate}={gate_mode}" for gate, gate_mode in sorted(result.gates.items())
         )
-        print(f"gates       : {gates_text}")
+        _safe_print(f"gates       : {gates_text}")
     else:
-        print("gates       : (none)")
-    print(f"role        : {result.default_role}")
+        _safe_print("gates       : (none)")
+    _safe_print(f"role        : {result.default_role}")
     if result.state_root is not None:
-        print(f"state root  : {_sanitize_path_display(str(result.state_root), bound=512)}")
+        _safe_print(f"state root  : {_sanitize_path_display(str(result.state_root), bound=512)}")
     if result.warm_socket is not None:
-        print(f"warm socket : {_sanitize_path_display(str(result.warm_socket), bound=512)}")
-    print(
+        _safe_print(f"warm socket : {_sanitize_path_display(str(result.warm_socket), bound=512)}")
+    _safe_print(
         "contents    : "
         f"{len(result.agents)} agents, "
         f"{len(result.command_skills)} command skills, "
         f"{len(result.vendored_skills)} vendored skills"
     )
     for name in result.skipped_skills:
-        print(f"skipped     : {_sanitize_diagnostic_text(str(name), bound=240)}")
+        _safe_print(f"skipped     : {_sanitize_diagnostic_text(str(name), bound=240)}")
     for note in result.notes:
         safe_note = _sanitize_diagnostic_text(str(note), bound=1024)
         if safe_note.startswith("warning:"):
-            print(f"warning     : {safe_note[len('warning:'):].strip()}")
+            _safe_print(f"warning     : {safe_note[len('warning:'):].strip()}")
         else:
-            print(f"note        : {safe_note}")
-    print("next        : agy --agent pact-orchestrator")
+            _safe_print(f"note        : {safe_note}")
+    _safe_print("next        : agy --agent pact-orchestrator")
     return EXIT_OK
 
 
@@ -5174,26 +5194,26 @@ def _cmd_uninstall_antigravity(args: argparse.Namespace) -> int:
                 leaf_parts=("plugins", PLUGIN_NAME),
             )
             if home_err is not None:
-                print(f"pact: {home_err}", file=sys.stderr)
+                _safe_print(f"pact: {home_err}", file=sys.stderr)
                 return EXIT_PROBLEM
         else:
             raw_env_agy_home = os.environ.get("ANTIGRAVITY_CONFIG_DIR") or ""
             if _has_unsafe_path_controls(raw_env_agy_home):
-                print(
+                _safe_print(
                     "pact: ANTIGRAVITY_CONFIG_DIR must not contain NUL or control/bidi characters: "
                     f"{_sanitize_diagnostic_text(raw_env_agy_home, bound=240)}",
                     file=sys.stderr,
                 )
                 return EXIT_PROBLEM
             if _has_lone_surrogate(raw_env_agy_home):
-                print(
+                _safe_print(
                     "pact: ANTIGRAVITY_CONFIG_DIR must not contain lone UTF-16 surrogate characters: "
                     f"{_sanitize_diagnostic_text(raw_env_agy_home, bound=240)}",
                     file=sys.stderr,
                 )
                 return EXIT_PROBLEM
             if any(ch != " " and ch.isspace() for ch in raw_env_agy_home):
-                print(
+                _safe_print(
                     "pact: ANTIGRAVITY_CONFIG_DIR must not contain non-ASCII-space whitespace: "
                     f"{_format_whitespace_display(raw_env_agy_home)}",
                     file=sys.stderr,
@@ -5206,7 +5226,7 @@ def _cmd_uninstall_antigravity(args: argparse.Namespace) -> int:
                     leaf_parts=("plugins", PLUGIN_NAME),
                 )
                 if env_err is not None:
-                    print(f"pact: {env_err}", file=sys.stderr)
+                    _safe_print(f"pact: {env_err}", file=sys.stderr)
                     return EXIT_PROBLEM
     elif scope == "workspace":
         raw_target = getattr(args, "target", None)
@@ -5217,7 +5237,7 @@ def _cmd_uninstall_antigravity(args: argparse.Namespace) -> int:
             leaf_parts=(".agents", "plugins", PLUGIN_NAME),
         )
         if target_err is not None:
-            print(f"pact: {target_err}", file=sys.stderr)
+            _safe_print(f"pact: {target_err}", file=sys.stderr)
             return EXIT_PROBLEM
 
     try:
@@ -5227,16 +5247,16 @@ def _cmd_uninstall_antigravity(args: argparse.Namespace) -> int:
             antigravity_home=antigravity_home,
         )
     except (AntigravityInstallError, PactHarnessError, OSError, ValueError) as exc:
-        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if getattr(args, "json", False):
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
         return EXIT_OK
-    print(f"uninstalled antigravity plugin ({_sanitize_diagnostic_text(str(result.scope), bound=60)})")
-    print(f"plugin dir  : {_sanitize_path_display(str(result.plugin_dir), bound=512)}")
-    print(f"removed     : {'yes' if result.removed else 'no'}")
+    _safe_print(f"uninstalled antigravity plugin ({_sanitize_diagnostic_text(str(result.scope), bound=60)})")
+    _safe_print(f"plugin dir  : {_sanitize_path_display(str(result.plugin_dir), bound=512)}")
+    _safe_print(f"removed     : {'yes' if result.removed else 'no'}")
     for note in result.notes:
-        print(f"note        : {_sanitize_diagnostic_text(str(note), bound=1024)}")
+        _safe_print(f"note        : {_sanitize_diagnostic_text(str(note), bound=1024)}")
     return EXIT_OK
 
 

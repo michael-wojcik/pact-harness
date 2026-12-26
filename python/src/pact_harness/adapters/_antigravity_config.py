@@ -482,10 +482,14 @@ def _expand_path_strict(
     try:
         return expand_tilde_path_strict(raw_text, env=env)
     except ValueError as exc:
-        if "must not contain control characters" in str(exc):
-            raise ValueError(f"invalid {label} path: {scrub_surrogates(str(exc))}") from exc
+        exc_text = str(exc)
+        if (
+            "must not contain control characters" in exc_text
+            or "must not contain non-ASCII-space whitespace" in exc_text
+        ):
+            raise ValueError(f"invalid {label} path: {scrub_surrogates(exc_text)}") from exc
         raise ValueError(
-            f"invalid {label} path: unexpandable home prefix {raw_text!r}"
+            f"invalid {label} path: unexpandable home prefix {scrub_surrogates(raw_text)!r}"
         ) from exc
     except (OSError, RuntimeError) as exc:
         raise ValueError(f"invalid {label} path: {scrub_surrogates(str(exc))}") from exc
@@ -677,6 +681,37 @@ def _redact_secrets(text: str) -> str:
     return redacted
 
 
+def _neutralize_broken_stderr(stream: TextIO) -> None:
+    """Redirect a broken real ``sys.stderr`` fd to ``os.devnull`` so CPython exits 0 instead of 120 (R105-COD-B1)."""
+    if stream is not sys.stderr:
+        return
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return
+    if not isinstance(fd, int) or fd < 0:
+        return
+    try:
+        stdout_fd = sys.stdout.fileno()
+    except (AttributeError, OSError, ValueError):
+        stdout_fd = None
+    if stdout_fd is not None and fd == stdout_fd:
+        return
+    try:
+        devnull_fd = os.open(os.devnull, os.O_WRONLY)
+    except OSError:
+        return
+    try:
+        os.dup2(devnull_fd, fd)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(devnull_fd)
+        except OSError:
+            pass
+
+
 def _stderr_log(stream: TextIO | None, message: str) -> None:
     """Emit a secret-redacted, sanitized, single-line diagnostic to ``stream`` when non-None."""
     if stream is not None:
@@ -691,7 +726,12 @@ def _stderr_log(stream: TextIO | None, message: str) -> None:
                 print(single_line, file=stream)
             except UnicodeEncodeError:
                 ascii_line = single_line.encode("ascii", errors="replace").decode("ascii")
-                print(ascii_line, file=stream)
+                try:
+                    print(ascii_line, file=stream)
+                except (OSError, UnicodeEncodeError):
+                    _neutralize_broken_stderr(stream)
+            except OSError:
+                _neutralize_broken_stderr(stream)
 
 
 def _sanitize_reason(
@@ -1141,10 +1181,13 @@ def _is_synthetic_session_key(raw_session_id: str | None, session_key: str) -> b
 
 
 def _sanitize_project_dir(value: Any) -> str | None:
-    """Return a validated absolute project directory string without control chars or ``..``, or None (R36-S2 / R60-C-S1)."""
+    """Return a validated absolute project directory string without control chars, lone surrogates, or ``..``, or None (R36-S2 / R60-C-S1 / R105-COD-S1)."""
     if not isinstance(value, str) or not value.strip():
         return None
-    if value == "." or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+    if value == "." or any(
+        ord(ch) < 32 or ord(ch) == 127 or 0xD800 <= ord(ch) <= 0xDFFF
+        for ch in value
+    ):
         return None
     try:
         path = Path(value)

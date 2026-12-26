@@ -826,6 +826,27 @@ def test_r25_c_s4_refuses_group_world_writable_pact_harness_and_tightens_legacy_
                         base_env=package_env(),
                     )
             assert not r30_dot_base.exists()
+
+            # R105-SEC-L3: lone UTF-16 surrogates in warm socket paths are rejected with
+            # sanitized PrivateDirError before any filesystem syscall or directory creation.
+            for sur_sock in (
+                f"{r30_dot_base}/w\ud800.sock",
+                f"{r30_dot_base}/w\udcff.sock",
+            ):
+                with pytest.raises(PrivateDirError, match="lone UTF-16 surrogate") as sur_err:
+                    warm._validate_raw_socket_path(sur_sock)
+                assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(sur_err.value))
+                assert "\ufffd" in str(sur_err.value)
+                with pytest.raises(PrivateDirError, match="lone UTF-16 surrogate"):
+                    warm.serve(sur_sock, root, idle_timeout_s=0.2)
+                with pytest.raises(PrivateDirError, match="lone UTF-16 surrogate"):
+                    warm.spawn_worker(
+                        python=sys.executable,
+                        plugin_root=root,
+                        socket_path=sur_sock,
+                        base_env=package_env(),
+                    )
+            assert not r30_dot_base.exists()
     finally:
         for key in list(sys.modules):
             if key == "shared" or key.startswith("shared."):

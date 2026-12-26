@@ -856,6 +856,47 @@ def test_a_swapped_in_live_record_is_not_unlinked(
             )
     assert list(s637_dir.iterdir()) == []
 
+    # R105-SEC-L3: ensure_private_dir rejects NUL / lone UTF-16 surrogates and wraps
+    # ValueError as sanitized PrivateDirError; write_identity_record scrubs lone surrogates.
+    for bad_priv_dir in (
+        Path(f"{tmp_path}/r105-sur-\ud800"),
+        Path(f"{tmp_path}/r105-sur-\udcff"),
+        Path(f"{tmp_path}/r105-nul-\x00"),
+    ):
+        with pytest.raises(worker_identity.PrivateDirError) as priv_sur_err:
+            worker_identity.ensure_private_dir(bad_priv_dir)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(priv_sur_err.value))
+        if "\x00" not in str(bad_priv_dir):
+            assert "\ufffd" in str(priv_sur_err.value)
+
+    with monkeypatch.context() as mp_val:
+        mp_val.setattr(
+            worker_identity.os,
+            "lstat",
+            lambda _p: (_ for _ in ()).throw(ValueError("bad \ud800 path")),
+        )
+        with pytest.raises(worker_identity.PrivateDirError) as lstat_val_err:
+            worker_identity.ensure_private_dir(s637_dir)
+        assert "\ud800" not in str(lstat_val_err.value)
+        assert "\ufffd" in str(lstat_val_err.value)
+
+    sur_rec_path = worker_identity.write_identity_record(
+        s637_dir / "sur-identity.sock",
+        root,
+        identity={
+            "plugin_root": "/tmp/plugin-\ud800",
+            "digest": "dig-\udcff",
+            "pin": {"k-\ud800": "v-\udcff"},
+        },
+        strict_parent=True,
+    )
+    sur_rec_raw = sur_rec_path.read_text(encoding="utf-8")
+    assert "\\ud800" not in sur_rec_raw and "\\udcff" not in sur_rec_raw
+    sur_rec_doc = json.loads(sur_rec_raw)
+    assert sur_rec_doc["plugin_root"] == "/tmp/plugin-\ufffd"
+    assert sur_rec_doc["digest"] == "dig-\ufffd"
+    assert sur_rec_doc["pin"] == {"k-\ufffd": "v-\ufffd"}
+
 
 def test_worker_records_ignores_a_fifo_identity_record(tmp_path: Path) -> None:
     import subprocess

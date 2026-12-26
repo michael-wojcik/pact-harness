@@ -686,6 +686,12 @@ def _validate_raw_socket_path(socket_path: Path | str) -> Path:
             f"pact-harness: unsafe private directory {raw!r}: "
             "refusing relative dot segment or empty name in warm socket path"
         )
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw):
+        safe_raw = "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in raw)
+        raise PrivateDirError(
+            f"pact-harness: unsafe private directory {safe_raw!r}: "
+            "refusing lone UTF-16 surrogate in warm socket path"
+        )
     if (
         not raw
         or "\x00" in raw
@@ -730,14 +736,20 @@ def _inspect_socket_leaf(socket_path: Path, *, unlink: bool) -> None:
     )
     try:
         parent_fd = os.open(str(parent), open_flags)
-    except OSError as exc:
-        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+    except (OSError, ValueError) as exc:
+        safe_parent = "".join(
+            "\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in str(parent)
+        )
+        safe_exc = "".join(
+            "\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in str(exc)
+        )
+        if isinstance(exc, OSError) and exc.errno in (errno.ELOOP, errno.ENOTDIR):
             raise PrivateDirError(
-                f"pact-harness: unsafe private directory {parent}: "
+                f"pact-harness: unsafe private directory {safe_parent}: "
                 "refusing symlinked or non-directory warm socket parent"
             ) from exc
         raise PrivateDirError(
-            f"pact-harness: unsafe private directory {parent}: {exc}"
+            f"pact-harness: unsafe private directory {safe_parent}: {safe_exc}"
         ) from exc
     try:
         euid = os.geteuid()

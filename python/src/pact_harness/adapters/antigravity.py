@@ -1324,6 +1324,34 @@ class AntigravityAdapter:
                     raw=frame,
                 )
 
+            if native_name == "run_command":
+                has_explicit_cwd = (
+                    (
+                        "Cwd" in raw_args
+                        and raw_args["Cwd"] is not None
+                        and raw_args["Cwd"] != ""
+                    )
+                    or (
+                        "cwd" in raw_args
+                        and raw_args["cwd"] is not None
+                        and raw_args["cwd"] != ""
+                    )
+                )
+                if (
+                    not has_explicit_cwd
+                    and _first_valid_workspace_path(frame.get("workspacePaths")) is None
+                ):
+                    raw_frame_cwd = frame.get("cwd")
+                    if isinstance(raw_frame_cwd, str) and any(
+                        ord(ch) < 32
+                        or ord(ch) == 127
+                        or 0xD800 <= ord(ch) <= 0xDFFF
+                        for ch in raw_frame_cwd
+                    ):
+                        raise RunCommandCwdError(
+                            f"invalid run_command frame cwd: {_safe_path_text(raw_frame_cwd)!r}"
+                        )
+
             session = _session_with_run_command_cwd(
                 session, native_name, raw_args, strict=True
             )
@@ -1738,7 +1766,17 @@ class AntigravityAdapter:
         """Build the child environment for one hook invocation per ABI §5."""
         raw_proj = event.session.project_dir or event.session.cwd
         safe_proj = (
-            raw_proj if (isinstance(raw_proj, str) and "\x00" not in raw_proj) else None
+            raw_proj
+            if (
+                isinstance(raw_proj, str)
+                and not any(
+                    ord(ch) < 32
+                    or ord(ch) == 127
+                    or 0xD800 <= ord(ch) <= 0xDFFF
+                    for ch in raw_proj
+                )
+            )
+            else None
         )
         return build_hook_env(
             state_root=context.state_root,
@@ -1820,24 +1858,39 @@ class AntigravityAdapter:
 
 
 def _resolve_simulation_target(file_path: str, base_dir: str | None) -> Path:
-    """Resolve a CLAUDE.md simulation path against ``~`` and ``base_dir`` without following symlinks (R53-C-S2)."""
+    """Resolve a CLAUDE.md simulation path against ``~`` and ``base_dir`` without following symlinks (R53-C-S2 / R105-SEC-M1)."""
     if "\x00" in file_path:
         raise ClaudeMdSimulationError(
-            f"refusing simulation on CLAUDE.md path containing NUL byte: {file_path!r}"
+            f"refusing simulation on CLAUDE.md path containing NUL byte: {_safe_path_text(file_path)!r}"
+        )
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in file_path):
+        raise ClaudeMdSimulationError(
+            f"refusing simulation on CLAUDE.md path containing lone UTF-16 surrogates: {_safe_path_text(file_path)!r}"
         )
     if isinstance(base_dir, str) and "\x00" in base_dir:
         raise ClaudeMdSimulationError(
-            f"refusing simulation on CLAUDE.md base_dir containing NUL byte: {base_dir!r}"
+            f"refusing simulation on CLAUDE.md base_dir containing NUL byte: {_safe_path_text(base_dir)!r}"
+        )
+    if isinstance(base_dir, str) and any(
+        0xD800 <= ord(ch) <= 0xDFFF for ch in base_dir
+    ):
+        raise ClaudeMdSimulationError(
+            f"refusing simulation on CLAUDE.md base_dir containing lone UTF-16 surrogates: {_safe_path_text(base_dir)!r}"
         )
     if file_path.startswith("~"):
         from ..paths import expand_tilde_path_strict
 
         try:
-            return expand_tilde_path_strict(file_path)
+            expanded_target = expand_tilde_path_strict(file_path)
         except (OSError, ValueError, RuntimeError) as exc:
             raise ClaudeMdSimulationError(
-                f"refusing simulation on unexpandable home path: {file_path!r}: {scrub_surrogates(str(exc))}"
+                f"refusing simulation on unexpandable home path: {_safe_path_text(file_path)!r}: {scrub_surrogates(str(exc))}"
             ) from exc
+        if any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(expanded_target)):
+            raise ClaudeMdSimulationError(
+                f"refusing simulation on CLAUDE.md path containing lone UTF-16 surrogates: {_safe_path_text(expanded_target)!r}"
+            )
+        return expanded_target
     target = Path(file_path)
     if not target.is_absolute() and isinstance(base_dir, str) and base_dir.strip():
         if base_dir.startswith("~"):
@@ -1847,8 +1900,12 @@ def _resolve_simulation_target(file_path: str, base_dir: str | None) -> Path:
                 base_path = expand_tilde_path_strict(base_dir)
             except (OSError, ValueError, RuntimeError) as exc:
                 raise ClaudeMdSimulationError(
-                    f"refusing simulation on unexpandable base_dir path: {base_dir!r}: {scrub_surrogates(str(exc))}"
+                    f"refusing simulation on unexpandable base_dir path: {_safe_path_text(base_dir)!r}: {scrub_surrogates(str(exc))}"
                 ) from exc
+            if any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(base_path)):
+                raise ClaudeMdSimulationError(
+                    f"refusing simulation on CLAUDE.md base_dir containing lone UTF-16 surrogates: {_safe_path_text(base_path)!r}"
+                )
         else:
             base_path = Path(base_dir)
         target = base_path / target
@@ -1863,12 +1920,20 @@ def _prepare_simulation_target(
     raise_on_symlink: bool,
     strict: bool,
 ) -> Path | None:
-    """Resolve and validate ``file_path`` for CLAUDE.md simulation, wrapping NUL/tilde/symlink errors (R53-C-S2)."""
+    """Resolve and validate ``file_path`` for CLAUDE.md simulation, wrapping NUL/surrogate/tilde/symlink errors (R53-C-S2 / R105-SEC-M1)."""
     for extra in extra_base_dirs:
         if isinstance(extra, str) and "\x00" in extra:
             if strict:
                 raise ClaudeMdSimulationError(
-                    f"refusing simulation on CLAUDE.md extra_base_dir containing NUL byte: {extra!r}"
+                    f"refusing simulation on CLAUDE.md extra_base_dir containing NUL byte: {_safe_path_text(extra)!r}"
+                )
+            return None
+        if isinstance(extra, str) and any(
+            0xD800 <= ord(ch) <= 0xDFFF for ch in extra
+        ):
+            if strict:
+                raise ClaudeMdSimulationError(
+                    f"refusing simulation on CLAUDE.md extra_base_dir containing lone UTF-16 surrogates: {_safe_path_text(extra)!r}"
                 )
             return None
     try:
@@ -1884,8 +1949,13 @@ def _prepare_simulation_target(
         )
     except (OSError, ValueError) as exc:
         if strict:
+            detail = (
+                "path encoding invalid"
+                if isinstance(exc, UnicodeEncodeError)
+                else scrub_surrogates(str(exc))
+            )
             raise ClaudeMdSimulationError(
-                f"refusing simulation on invalid CLAUDE.md path: {safe_target}: {scrub_surrogates(str(exc))}"
+                f"refusing simulation on invalid CLAUDE.md path: {safe_target}: {detail}"
             ) from exc
         return None
     if is_sym:
@@ -1976,12 +2046,13 @@ def _resolve_cwd_candidate(
             )
         return None
     if resolve_dotdot:
+        resolved_realpath: str | None = None
         try:
             st = os.stat(joined)
             if ".." in joined.split("/"):
                 if not stat.S_ISDIR(st.st_mode):
                     return joined
-                return os.path.realpath(joined, strict=True)
+                resolved_realpath = os.path.realpath(joined, strict=True)
         except (OSError, ValueError) as exc:
             if isinstance(exc, ValueError):
                 if strict:
@@ -1998,6 +2069,17 @@ def _resolve_cwd_candidate(
             # ENOENT / ENOTDIR / EACCES / ENAMETOOLONG / ESTALE:
             # Never lexically fold '..' past missing, non-dir, or inaccessible segments.
             return joined
+        if resolved_realpath is not None:
+            if any(
+                ord(ch) < 32 or ord(ch) == 127 or 0xD800 <= ord(ch) <= 0xDFFF
+                for ch in resolved_realpath
+            ):
+                if strict:
+                    raise RunCommandCwdError(
+                        f"invalid resolved run_command Cwd: {_safe_path_text(resolved_realpath)!r}"
+                    )
+                return None
+            return resolved_realpath
     return joined
 
 
@@ -2033,6 +2115,8 @@ def _resolve_frame_session_paths(
         resolved_cwd = _resolve_cwd_candidate(raw_cwd, None, resolve_dotdot=False)
         if resolved_cwd is not None:
             return resolved_cwd, resolved_cwd
+        if any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw_cwd):
+            return ".", "."
         safe_proj = (
             "."
             if (

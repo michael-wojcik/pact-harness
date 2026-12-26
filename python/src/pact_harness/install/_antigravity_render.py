@@ -424,8 +424,8 @@ def _render_mcp_config(
 
 def _compute_coverage_counts(
     plugin_root: Path,
-) -> tuple[int, int, int, int, int, int]:
-    """Derive live module-applicability and registration-coverage counts for rules/AGENTS.md."""
+) -> tuple[int, int, int, int, int, int, int]:
+    """Derive live module-applicability, distinct runtime-reachable module, and registration-coverage counts for rules/AGENTS.md."""
     from ..adapters.registry import get_adapter
     from ..capabilities import applicability_for
     from ..conformance.coverage import (
@@ -445,6 +445,9 @@ def _compute_coverage_counts(
     reachable_regs = sum(1 for row in report.rows if row.verdict == EMITTED)
     unsupported_regs = sum(1 for row in report.rows if row.verdict == DECLARE_UNSUPPORTED)
     total_regs = report.registrations
+    reachable_modules = len(
+        {row.hook for row in report.rows if row.verdict == EMITTED}
+    )
     return (
         run_modules,
         disabled_modules,
@@ -452,6 +455,7 @@ def _compute_coverage_counts(
         reachable_regs,
         unsupported_regs,
         total_regs,
+        reachable_modules,
     )
 
 
@@ -476,7 +480,10 @@ def _render_rules_md(
     gates: Mapping[str, str] | None = None,
     default_role: str,
     include_mcp: bool,
-    coverage_counts: tuple[int, int, int, int, int, int],
+    coverage_counts: (
+        tuple[int, int, int, int, int, int]
+        | tuple[int, int, int, int, int, int, int]
+    ),
     agent_count: int = 13,
     specialist_count: int = 12,
     command_count: int = 13,
@@ -491,14 +498,26 @@ def _render_rules_md(
     state_root: str | Path | None = None,
 ) -> str:
     """Render plain Markdown ``rules/AGENTS.md`` (no YAML frontmatter, <= 24 KB)."""
-    (
-        run_modules,
-        disabled_modules,
-        total_modules,
-        reachable_regs,
-        unsupported_regs,
-        total_regs,
-    ) = coverage_counts
+    if len(coverage_counts) == 7:
+        (
+            run_modules,
+            disabled_modules,
+            total_modules,
+            reachable_regs,
+            unsupported_regs,
+            total_regs,
+            reachable_modules,
+        ) = coverage_counts
+    else:
+        (
+            run_modules,
+            disabled_modules,
+            total_modules,
+            reachable_regs,
+            unsupported_regs,
+            total_regs,
+        ) = coverage_counts
+        reachable_modules = None
     total_skill_count = command_count + vendored_skill_count
     gate_overrides = gates or {}
     overrides = (
@@ -554,10 +573,23 @@ def _render_rules_md(
     command_word = "command" if command_count == 1 else "commands"
     remaining_workflow_word = "workflow" if len(slash_commands) == 1 else "workflows"
     module_word = "module" if total_modules == 1 else "modules"
-    run_verb = "runs" if run_modules == 1 else "run"
-    disabled_verb = "is" if disabled_modules == 1 else "are"
     reg_word = "registration" if total_regs == 1 else "registrations"
-    reachable_verb = "is" if reachable_regs == 1 else "are"
+    if reachable_modules is not None:
+        reachable_module_word = "module" if reachable_modules == 1 else "modules"
+        coverage_clause = (
+            f"  (static capability applicability: {run_modules} run / {disabled_modules} disable "
+            f"across {total_modules} vendored hook {module_word}; "
+            f"{reachable_modules} distinct runtime-reachable {reachable_module_word} across "
+            f"{reachable_regs} of {total_regs} {reg_word}, "
+            f"{unsupported_regs} declared unsupported).\n"
+        )
+    else:
+        coverage_clause = (
+            f"  (static capability applicability: {run_modules} run / {disabled_modules} disable "
+            f"across {total_modules} vendored hook {module_word}; "
+            f"{reachable_regs} of {total_regs} {reg_word} reachable, "
+            f"{unsupported_regs} declared unsupported).\n"
+        )
     if skills_enabled:
         bootstrap_step = (
             "2. Run `/pact-bootstrap` (or `/pact:pact-bootstrap`) as your first action to\n"
@@ -805,9 +837,7 @@ def _render_rules_md(
         "  `Stop`), and declares `SessionEnd`, `SubagentStart`, `SubagentStop`,\n"
         "  `TeammateIdle`, `TaskCompleted`, `PreCompact`, and `PostCompact` unsupported,\n"
         "  with no native task-board tools (`TaskCreate`/`TaskUpdate`)\n"
-        f"  ({run_modules} of {total_modules} vendored hook {module_word} {run_verb}; "
-        f"{disabled_modules} {disabled_verb} disabled; {reachable_regs} of {total_regs} "
-        f"{reg_word} {reachable_verb} reachable, {unsupported_regs} declared unsupported).\n"
+        f"{coverage_clause}"
         f"{task_board_coord_lines}"
         f"  Under `--mode enforce`, {incompatible_label} are auto-pinned to `shadow`\n"
         "  unless explicitly opted in via `--enforce-gate`.\n"
@@ -1166,6 +1196,11 @@ _PLUGIN_ROOT_HOOKS_RE = re.compile(
 _PLUGIN_ROOT_CMD_RE = re.compile(r"\{plugin_root\}/commands/([A-Za-z0-9_-]+)\.md")
 
 
+_RENDER_UNSAFE_PATH_CONTROL_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
+)
+
+
 def _installed_plugin_base(
     installed_plugin_dir: Path | None,
     *,
@@ -1175,13 +1210,37 @@ def _installed_plugin_base(
     if portable_workspace:
         return f".agents/plugins/{PLUGIN_NAME}"
     if installed_plugin_dir is not None:
+        def _scrub_local(value: object) -> str:
+            text = "".join(
+                "\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch
+                for ch in str(value)
+            )
+            return _RENDER_UNSAFE_PATH_CONTROL_RE.sub("", text)
+
         try:
             resolved_inst_dir = installed_plugin_dir.resolve()
-        except (OSError, RuntimeError) as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             raise AntigravityInstallError(
-                f"cannot resolve plugin directory {installed_plugin_dir}: {exc}"
+                f"cannot resolve plugin directory {_scrub_local(installed_plugin_dir)}: "
+                f"{_scrub_local(exc)}"
             ) from exc
-        return str(resolved_inst_dir).rstrip("/")
+        resolved_text = str(resolved_inst_dir)
+        if _RENDER_UNSAFE_PATH_CONTROL_RE.search(resolved_text):
+            raise AntigravityInstallError(
+                "installed plugin directory must not contain NUL or control/bidi characters: "
+                f"{_scrub_local(resolved_text)}"
+            )
+        if any(0xD800 <= ord(ch) <= 0xDFFF for ch in resolved_text):
+            raise AntigravityInstallError(
+                "installed plugin directory must not contain lone UTF-16 surrogate characters: "
+                f"{_scrub_local(resolved_text)}"
+            )
+        if any(ch != " " and ch.isspace() for ch in resolved_text):
+            raise AntigravityInstallError(
+                "installed plugin directory must not contain non-ASCII-space whitespace: "
+                f"{_scrub_local(resolved_text)!r}"
+            )
+        return resolved_text.rstrip("/")
     return ""
 
 

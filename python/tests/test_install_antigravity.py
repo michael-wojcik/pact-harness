@@ -356,6 +356,7 @@ def test_global_install_creates_complete_valid_plugin_tree(tmp_path: Path) -> No
         "pact_task_*",
         "pact_message_*",
         "24,000-byte",
+        "static capability applicability: 21 run / 8 disable across 29 vendored hook modules; 20 distinct runtime-reachable modules across 25 of 35 registrations, 10 declared unsupported",
         "10 declared unsupported",
     ):
         assert required_token in rules_text, f"missing {required_token!r} in rules/AGENTS.md"
@@ -3836,6 +3837,45 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
         doc_bp = json.loads(bp_out_buf.getvalue().strip())
         assert doc_bp["decision"] == "deny", (fail_unicode_first, doc_bp)
         assert doc_bp["reason"].startswith("PACT harness unavailable:"), (fail_unicode_first, doc_bp)
+
+    # (e) R105-COD-B1: real subprocess with closed os.pipe() stderr MUST exit rc=0
+    #     (never CPython 3.12 Py_FinalizeEx rc=120) and emit valid fail-closed JSON on stdout,
+    #     both when stderr has no prior buffered bytes and when prior buffered bytes sit in
+    #     sys.stderr's BufferedWriter before the startup exception fires.
+    for case_label, init_body in (
+        (
+            "closed_pipe_direct",
+            'raise ImportError("simulated broken pact_harness r105 closed pipe")\n',
+        ),
+        (
+            "closed_pipe_prebuffered",
+            'import sys\nsys.stderr.write("prebuffered diagnostic")\n'
+            'raise ImportError("simulated broken pact_harness r105 prebuffered")\n',
+        ),
+    ):
+        broken_init.write_text(init_body, encoding="utf-8")
+        r_fd, w_fd = os.pipe()
+        os.close(r_fd)
+        try:
+            proc_closed = subprocess.run(
+                [sys.executable, "-P", "./scripts/pact-hook.py", "--event", "PreToolUse"],
+                input=b"{}",
+                stdout=subprocess.PIPE,
+                stderr=w_fd,
+                cwd=str(plugin_dir),
+                env=broken_env,
+                timeout=15,
+            )
+        finally:
+            os.close(w_fd)
+        assert proc_closed.returncode == 0, (
+            f"{case_label}: expected rc=0 on closed stderr pipe, got {proc_closed.returncode}"
+        )
+        stdout_line = proc_closed.stdout.decode("utf-8").strip()
+        assert "\n" not in stdout_line, (case_label, stdout_line)
+        doc_closed = json.loads(stdout_line)
+        assert doc_closed["decision"] == "deny", (case_label, doc_closed)
+        assert doc_closed["reason"].startswith("PACT harness unavailable:"), (case_label, doc_closed)
 
 
 def test_f07_workspace_install_is_portable_with_no_machine_local_paths(tmp_path: Path) -> None:
@@ -10982,14 +11022,18 @@ def test_r22_s1_resolve_antigravity_home_lazy_and_validates_home_and_expansion(
         with pytest.raises(AntigravityInstallError, match="parent-traversal"):
             resolve_antigravity_home(env={"ANTIGRAVITY_CONFIG_DIR": "~tricky/cfg"})
 
-    # 4) R104-SEC-M2 / R104-COD-S1: lone surrogates rejected cleanly with sanitized
-    #    AntigravityInstallError across resolve_antigravity_home, _resolve_base_and_destination,
-    #    preflight_install_destination, and install_antigravity (zero raw surrogates leaked).
+    # 4) R104-SEC-M2 / R104-COD-S1 / R105-TEST-B3 / R105-TEST-B4 / R105-TEST-S5 / R105-SEC-M2:
+    #    lone surrogates, symlinked parent mounts, relative cwd, _installed_plugin_base, and
+    #    PlaybookError scrubbing rejected cleanly with sanitized AntigravityInstallError.
     from unittest import mock as _mock_r104_fs
+    import pact_harness.install.antigravity as _agy_mod_r105
     from pact_harness.install._antigravity_fs import _resolve_base_and_destination
+    from pact_harness.install._antigravity_render import _installed_plugin_base
+    from pact_harness.playbook.compile import PlaybookError as _PlaybookError_r105
 
     sur_path_d800 = "/tmp/\ud800/plugin"
     sur_path_dcff = "/tmp/\udcff/plugin"
+    clean_home_b3 = str(tmp_path / "clean-home-r105-b3")
     for sur_val in (sur_path_d800, sur_path_dcff):
         with pytest.raises(AntigravityInstallError) as exc_env:
             resolve_antigravity_home(env={"ANTIGRAVITY_CONFIG_DIR": sur_val})
@@ -11015,6 +11059,18 @@ def test_r22_s1_resolve_antigravity_home_lazy_and_validates_home_and_expansion(
             _resolve_base_and_destination(scope="workspace", target=sur_val)
         assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(exc_tgt.value))
         assert "\ufffd" in str(exc_tgt.value)
+
+    # R105-TEST-B3 (kills C21-06a: deletion of _antigravity_fs.py:177-181):
+    # ~/... override with clean HOME takes the startswith("~/") branch and MUST still reject lone surrogates.
+    for tilde_sur in ("~/\ud800", "~/\udcff"):
+        with pytest.raises(AntigravityInstallError) as exc_tilde_cfg:
+            resolve_antigravity_home(
+                env={"HOME": clean_home_b3, "ANTIGRAVITY_CONFIG_DIR": tilde_sur}
+            )
+        msg_tilde_cfg = str(exc_tilde_cfg.value)
+        assert "lone UTF-16 surrogate" in msg_tilde_cfg, msg_tilde_cfg
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in msg_tilde_cfg)
+        assert "\ufffd" in msg_tilde_cfg
 
     # Post-expansion lone surrogate rejection on ANTIGRAVITY_CONFIG_DIR, antigravity_home, target
     def _sur_post_expanduser(self: Path) -> Path:
@@ -11072,6 +11128,7 @@ def test_r22_s1_resolve_antigravity_home_lazy_and_validates_home_and_expansion(
             antigravity_home=clean_agy_r104,
             env={"HOME": "/tmp/\ud800/home"},
         )
+    assert "lone UTF-16 surrogate" in str(exc_inst_tilde_pr.value)
     assert "\ud800" not in str(exc_inst_tilde_pr.value) and "\ufffd" in str(exc_inst_tilde_pr.value)
 
     with pytest.raises(AntigravityInstallError) as exc_pref_tilde_pr:
@@ -11081,7 +11138,45 @@ def test_r22_s1_resolve_antigravity_home_lazy_and_validates_home_and_expansion(
             plugin_root="~/plugin",
             env={"HOME": "/tmp/\ud800/home"},
         )
+    assert "lone UTF-16 surrogate" in str(exc_pref_tilde_pr.value)
     assert "\ud800" not in str(exc_pref_tilde_pr.value) and "\ufffd" in str(exc_pref_tilde_pr.value)
+
+    # R105-TEST-B4 (kills C21-07a / C21-07e: deletion of install/antigravity.py:1645-1649 or :1961-1965):
+    # Real OS surrogateescape HOME (home-\xff) containing a ~/plugin symlink targeting a CLEAN UTF-8
+    # plugin root MUST be rejected BEFORE source.resolve() strips the surrogate from the path.
+    clean_source_r105 = pin_plugin_root()
+    sur_home_b4 = tmp_path / os.fsdecode(b"home-\xff")
+    try:
+        sur_home_b4.mkdir()
+        (sur_home_b4 / "plugin").symlink_to(clean_source_r105, target_is_directory=True)
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+    else:
+        with pytest.raises(AntigravityInstallError) as exc_pref_sur_home:
+            preflight_install_destination(
+                scope="global",
+                antigravity_home=clean_agy_r104,
+                plugin_root="~/plugin",
+                env={"HOME": str(sur_home_b4)},
+            )
+        msg_pref_sur_home = str(exc_pref_sur_home.value)
+        assert "lone UTF-16 surrogate" in msg_pref_sur_home, msg_pref_sur_home
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in msg_pref_sur_home)
+        assert "\ufffd" in msg_pref_sur_home
+
+        with pytest.raises(AntigravityInstallError) as exc_inst_sur_home:
+            install_antigravity(
+                "~/plugin",
+                scope="global",
+                antigravity_home=clean_agy_r104,
+                env={"HOME": str(sur_home_b4)},
+            )
+        msg_inst_sur_home = str(exc_inst_sur_home.value)
+        assert "lone UTF-16 surrogate" in msg_inst_sur_home, msg_inst_sur_home
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in msg_inst_sur_home)
+        assert "\ufffd" in msg_inst_sur_home
+        assert not clean_agy_r104.exists()
 
     sur_pr_target = tmp_path / os.fsdecode(b"plug-target-\xff")
     sur_pr_link = tmp_path / "plug-link-r104"
@@ -11140,6 +11235,204 @@ def test_r22_s1_resolve_antigravity_home_lazy_and_validates_home_and_expansion(
                 scope="global", antigravity_home=clean_agy_r104, plugin_root=real_plug_dir
             )
         assert "\ud800" not in str(exc_res_pref.value)
+        # R105-SEC-M2: _installed_plugin_base catches ValueError and scrubs lone surrogates.
+        with pytest.raises(AntigravityInstallError, match="cannot resolve plugin directory") as exc_ipb_val:
+            _installed_plugin_base(real_plug_dir, portable_workspace=False)
+        assert "\ud800" not in str(exc_ipb_val.value)
+    with _mock_r104_fs.patch.object(
+        Path, "resolve", side_effect=ValueError("resolve boom \ud800")
+    ):
+        with pytest.raises(AntigravityInstallError, match="cannot resolve plugin directory") as exc_ipb_sur_exc:
+            _installed_plugin_base(real_plug_dir, portable_workspace=False)
+        assert "\ud800" not in str(exc_ipb_sur_exc.value)
+        assert "\ufffd" in str(exc_ipb_sur_exc.value)
+
+    # R105-TEST-S5 (kills C21-07j) + install_antigravity parity: PlaybookError carrying lone
+    # surrogates, 7-bit/8-bit ANSI escapes, bidi controls, and newlines is scrubbed cleanly in
+    # BOTH preflight_install_destination() and install_antigravity().
+    crafted_pb_exc = _PlaybookError_r105(
+        "bad \x1b[31mred\x1b[0m \x9b32mgrn\x9b0m \ud800 \u202e\nline2"
+    )
+    with _mock_r104_fs.patch.object(
+        _agy_mod_r105, "compile_playbook", side_effect=crafted_pb_exc
+    ):
+        for pb_label, call_fn in (
+            (
+                "preflight",
+                lambda: preflight_install_destination(
+                    scope="global",
+                    antigravity_home=clean_agy_r104,
+                    plugin_root=clean_source_r105,
+                ),
+            ),
+            (
+                "install",
+                lambda: install_antigravity(
+                    clean_source_r105,
+                    scope="global",
+                    antigravity_home=clean_agy_r104,
+                    include_skills=False,
+                ),
+            ),
+        ):
+            with pytest.raises(AntigravityInstallError) as exc_pb_san:
+                call_fn()
+            msg_pb = str(exc_pb_san.value)
+            assert "failed to compile playbook:" in msg_pb, (pb_label, msg_pb)
+            assert "red" in msg_pb and "grn" in msg_pb and "line2" in msg_pb, (pb_label, msg_pb)
+            assert "\ufffd" in msg_pb, (pb_label, msg_pb)
+            for forbidden_ch in ("\ud800", "\x1b", "\x9b", "31m", "32m", "\u202e", "\n"):
+                assert forbidden_ch not in msg_pb, (pb_label, forbidden_ch, msg_pb)
+    assert not clean_agy_r104.exists()
+
+    # R105-SEC-M2: (a) symlinked parent mount dir -> OS surrogateescape dir_\xff blocks fresh
+    # global install AND reinstall (preflight + install fail BEFORE mutating existing reinstall files!).
+    fresh_sur_mount = tmp_path / os.fsdecode(b"fresh_dir_\xff")
+    fresh_mount_link = tmp_path / "fresh_mount_link_r105"
+    try:
+        fresh_sur_mount.mkdir()
+        fresh_mount_link.symlink_to(fresh_sur_mount, target_is_directory=True)
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+    else:
+        with pytest.raises(AntigravityInstallError) as exc_fresh_pref:
+            preflight_install_destination(
+                scope="global",
+                antigravity_home=fresh_mount_link / "agy",
+                plugin_root=clean_source_r105,
+            )
+        assert "lone UTF-16 surrogate" in str(exc_fresh_pref.value)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(exc_fresh_pref.value))
+        assert "\ufffd" in str(exc_fresh_pref.value)
+
+        with pytest.raises(AntigravityInstallError) as exc_fresh_inst:
+            install_antigravity(
+                clean_source_r105,
+                scope="global",
+                antigravity_home=fresh_mount_link / "agy",
+                include_skills=False,
+            )
+        assert "lone UTF-16 surrogate" in str(exc_fresh_inst.value)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(exc_fresh_inst.value))
+        assert "\ufffd" in str(exc_fresh_inst.value)
+        assert not (fresh_sur_mount / "agy").exists()
+
+        # Reinstall over pre-existing install relocated behind surrogateescape parent mount:
+        reinst_clean_root = tmp_path / "reinst_clean_r105"
+        reinst_clean_root.mkdir()
+        reinst_first = install_antigravity(
+            clean_source_r105,
+            scope="global",
+            antigravity_home=reinst_clean_root / "agy",
+            mode="shadow",
+            include_skills=False,
+        )
+        orig_cfg_bytes = (reinst_first.plugin_dir / CONFIG_NAME).read_bytes()
+        orig_manifest_bytes = (reinst_first.plugin_dir / MANIFEST_NAME).read_bytes()
+        reinst_sur_mount = tmp_path / os.fsdecode(b"reinst_dir_\xff")
+        reinst_clean_root.rename(reinst_sur_mount)
+        reinst_mount_link = tmp_path / "reinst_mount_link_r105"
+        reinst_mount_link.symlink_to(reinst_sur_mount, target_is_directory=True)
+        with pytest.raises(AntigravityInstallError) as exc_reinst_pref:
+            preflight_install_destination(
+                scope="global",
+                antigravity_home=reinst_mount_link / "agy",
+                plugin_root=clean_source_r105,
+                mode="enforce",
+                reset=True,
+                include_skills=False,
+            )
+        assert "lone UTF-16 surrogate" in str(exc_reinst_pref.value)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(exc_reinst_pref.value))
+
+        with pytest.raises(AntigravityInstallError) as exc_reinst_inst:
+            install_antigravity(
+                clean_source_r105,
+                scope="global",
+                antigravity_home=reinst_mount_link / "agy",
+                mode="enforce",
+                reset=True,
+                include_skills=False,
+            )
+        assert "lone UTF-16 surrogate" in str(exc_reinst_inst.value)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(exc_reinst_inst.value))
+        reinst_existing_plugin = reinst_sur_mount / "agy" / "plugins" / PLUGIN_NAME
+        assert (reinst_existing_plugin / CONFIG_NAME).read_bytes() == orig_cfg_bytes
+        assert (reinst_existing_plugin / MANIFEST_NAME).read_bytes() == orig_manifest_bytes
+
+        # Defensive _installed_plugin_base() check on surrogateescape target:
+        with pytest.raises(AntigravityInstallError) as exc_ipb_sur:
+            _installed_plugin_base(reinst_mount_link / "agy", portable_workspace=False)
+        assert "lone UTF-16 surrogate" in str(exc_ipb_sur.value)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(exc_ipb_sur.value))
+
+    # R105-SEC-M2: (b) symlinked parent mount dir resolving to control/bidi/newline/non-ASCII-ws paths
+    for mount_idx, (mount_name, expected_frag) in enumerate(
+        (
+            ("ctrl\nmount_r105", "NUL or control/bidi"),
+            ("bidi\u202emount_r105", "NUL or control/bidi"),
+            ("esc\x1b[31mmount_r105", "NUL or control/bidi"),
+            ("nbsp\u00a0mount_r105", "non-ASCII-space whitespace"),
+        )
+    ):
+        bad_mount_dir = tmp_path / mount_name
+        bad_mount_link = tmp_path / f"bad_mount_link_r105_{mount_idx}"
+        bad_mount_dir.mkdir()
+        bad_mount_link.symlink_to(bad_mount_dir, target_is_directory=True)
+        with pytest.raises(AntigravityInstallError, match=expected_frag) as exc_m_pref:
+            preflight_install_destination(
+                scope="global",
+                antigravity_home=bad_mount_link / "agy",
+                plugin_root=clean_source_r105,
+            )
+        assert "\n" not in str(exc_m_pref.value) and "\u202e" not in str(exc_m_pref.value)
+        assert "\x1b" not in str(exc_m_pref.value)
+
+        with pytest.raises(AntigravityInstallError, match=expected_frag) as exc_m_inst:
+            install_antigravity(
+                clean_source_r105,
+                scope="global",
+                antigravity_home=bad_mount_link / "agy",
+                include_skills=False,
+            )
+        assert "\n" not in str(exc_m_inst.value) and "\u202e" not in str(exc_m_inst.value)
+        assert "\x1b" not in str(exc_m_inst.value)
+        assert not (bad_mount_dir / "agy").exists()
+
+        with pytest.raises(AntigravityInstallError, match=expected_frag) as exc_ipb_bad:
+            _installed_plugin_base(bad_mount_link / "agy", portable_workspace=False)
+        assert "\n" not in str(exc_ipb_bad.value) and "\u202e" not in str(exc_ipb_bad.value)
+        assert "\x1b" not in str(exc_ipb_bad.value)
+
+    # R105-SEC-M2: (c) relative target / Path(".") validates Path.cwd() before any mutation
+    for cwd_case, cwd_result in (
+        ("surrogate", lambda _cls=Path: Path("/tmp/cwd-\ud800")),
+        ("control", lambda _cls=Path: Path("/tmp/cwd-\x1b[31m")),
+        ("non_ascii_ws", lambda _cls=Path: Path("/tmp/cwd-\u00a0")),
+        ("oserror", lambda _cls=Path: (_ for _ in ()).throw(OSError("cwd removed \ud800"))),
+    ):
+        with monkeypatch.context() as mp_cwd:
+            mp_cwd.setattr(Path, "cwd", classmethod(cwd_case_fn := cwd_result))
+            del cwd_case_fn
+            for scope_arg, kwargs_arg in (
+                ("workspace", {"target": None}),
+                ("workspace", {"target": "rel-ws"}),
+                ("global", {"antigravity_home": "rel-agy"}),
+            ):
+                with pytest.raises(AntigravityInstallError) as exc_cwd:
+                    _resolve_base_and_destination(scope=scope_arg, **kwargs_arg)
+                assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(exc_cwd.value)), (
+                    cwd_case,
+                    scope_arg,
+                    exc_cwd.value,
+                )
+            # Absolute global destination is unaffected by poisoned Path.cwd()
+            abs_base, abs_dest, _ = _resolve_base_and_destination(
+                scope="global", antigravity_home=tmp_path / "abs-ok-r105"
+            )
+            assert abs_base == tmp_path / "abs-ok-r105"
+            assert abs_dest == tmp_path / "abs-ok-r105" / "plugins" / PLUGIN_NAME
 
 
 def test_r22_s2_install_antigravity_preflights_env_paths_before_venv_and_without_venv(
@@ -14309,15 +14602,49 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
         enforce_gates=("git_commit_check",),
         default_role="unknown",
         include_mcp=True,
-        coverage_counts=(1, 1, 1, 1, 0, 1),
+        coverage_counts=(1, 1, 1, 1, 0, 1, 1),
         agent_count=2,
         specialist_count=1,
         command_count=0,
         vendored_skill_count=1,
         workflow_commands=(),
     )
-    assert "(1 of 1 vendored hook module runs; 1 is disabled; 1 of 1 registration is reachable, 0 declared unsupported)" in singular_cov
+    assert (
+        "(static capability applicability: 1 run / 1 disable across 1 vendored hook module; "
+        "1 distinct runtime-reachable module across 1 of 1 registration, 0 declared unsupported)"
+    ) in singular_cov
     assert "1 bundled skill (1 copied vendored + 0 compiled commands)" in singular_cov
+    # COLD-R105-N1: _compute_coverage_counts returns 7-tuple (21 run / 8 disable / 29 modules /
+    # 25 reachable regs / 10 unsupported regs / 35 total regs / 20 distinct reachable modules),
+    # and _render_rules_md accepts both 7-tuple and backward-compatible 6-tuple forms.
+    from pact_harness.install.antigravity import _compute_coverage_counts
+
+    live_cov = _compute_coverage_counts(pin_plugin_root())
+    assert live_cov == (21, 8, 29, 25, 10, 35, 20), live_cov
+    live_rules = _render_rules_md(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="unknown",
+        include_mcp=True,
+        coverage_counts=live_cov,
+    )
+    assert (
+        "(static capability applicability: 21 run / 8 disable across 29 vendored hook modules; "
+        "20 distinct runtime-reachable modules across 25 of 35 registrations, 10 declared unsupported)"
+    ) in live_rules
+    assert len(live_rules.encode("utf-8")) <= MAX_RULE_BYTES
+    legacy_six_rules = _render_rules_md(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="unknown",
+        include_mcp=True,
+        coverage_counts=(21, 8, 29, 25, 10, 35),
+    )
+    assert (
+        "(static capability applicability: 21 run / 8 disable across 29 vendored hook modules; "
+        "25 of 35 registrations reachable, 10 declared unsupported)"
+    ) in legacy_six_rules
+    assert len(legacy_six_rules.encode("utf-8")) <= MAX_RULE_BYTES
 
 
 def test_r48_c_n2_newly_wrapped_command_skill_shifts_inline_code_links_to_depth_3(
