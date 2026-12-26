@@ -847,6 +847,13 @@ def test_r25_c_s4_refuses_group_world_writable_pact_harness_and_tightens_legacy_
                         base_env=package_env(),
                     )
             assert not r30_dot_base.exists()
+
+            # R106-TEST-S4 (B20): direct _inspect_socket_leaf on lone-surrogate parent
+            # wraps ValueError/UnicodeEncodeError as scrubbed PrivateDirError.
+            with pytest.raises(PrivateDirError) as leaf_sur_err:
+                warm._inspect_socket_leaf(Path("/tmp/bad\ud800/w.sock"), unlink=False)
+            assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(leaf_sur_err.value))
+            assert "\ufffd" in str(leaf_sur_err.value)
     finally:
         for key in list(sys.modules):
             if key == "shared" or key.startswith("shared."):

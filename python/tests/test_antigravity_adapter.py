@@ -5636,6 +5636,8 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
         sur_cfg_link = sym_dir / os.fsdecode(b"bad\xffcfg.json")
         sur_cfg_link.symlink_to(sur_cfg_target)
     except OSError:
+        if sys.platform.startswith("linux"):
+            raise
         sur_cfg_link = None
     if sur_cfg_link is not None:
         with pytest.raises(UnsafeStatePathError) as exc_info:
@@ -6440,24 +6442,30 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
     # 16c. R105-TEST-B2: ASCII symlink pointing to surrogateescape dir (<clean-link>/sub/pact-config.json)
     # fails closed across _validate_cli_config_value, is_clean_hook_help_request, and sticky --config.
     r105_sur_parent_bytes = os.fsencode(tmp_path) + b"/cfg-\xff"
-    os.makedirs(r105_sur_parent_bytes + b"/sub", exist_ok=True)
-    with open(r105_sur_parent_bytes + b"/sub/pact-config.json", "wb") as r105_fh:
-        r105_fh.write(b'{"mode":"off"}\n')
-    r105_clean_link = tmp_path / "r105-clean-link"
-    os.symlink(r105_sur_parent_bytes, os.fsencode(r105_clean_link))
-    r105_link_cfg = str(r105_clean_link / "sub" / "pact-config.json")
-    r105_val_err = bridge_mod._validate_cli_config_value(r105_link_cfg)
-    assert r105_val_err is not None and "\udcff" not in r105_val_err
-    assert is_clean_hook_help_request(["--config", r105_link_cfg, "--help"]) is False
-    out_r105_sticky = io.StringIO()
-    rc_r105_sticky = run_cli_hook(
-        ["--config", r105_link_cfg, "--config", str(off_cfg_r104), "--event", "PreToolUse"],
-        stdin=io.StringIO(pre_frame_json),
-        stdout=out_r105_sticky,
-        stderr=io.StringIO(),
-    )
-    assert rc_r105_sticky == 0
-    assert json.loads(out_r105_sticky.getvalue())["decision"] == "deny"
+    r105_clean_link: Path | None = tmp_path / "r105-clean-link"
+    try:
+        os.makedirs(r105_sur_parent_bytes + b"/sub", exist_ok=True)
+        with open(r105_sur_parent_bytes + b"/sub/pact-config.json", "wb") as r105_fh:
+            r105_fh.write(b'{"mode":"off"}\n')
+        os.symlink(r105_sur_parent_bytes, os.fsencode(r105_clean_link))
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+        r105_clean_link = None
+    if r105_clean_link is not None:
+        r105_link_cfg = str(r105_clean_link / "sub" / "pact-config.json")
+        r105_val_err = bridge_mod._validate_cli_config_value(r105_link_cfg)
+        assert r105_val_err is not None and "\udcff" not in r105_val_err
+        assert is_clean_hook_help_request(["--config", r105_link_cfg, "--help"]) is False
+        out_r105_sticky = io.StringIO()
+        rc_r105_sticky = run_cli_hook(
+            ["--config", r105_link_cfg, "--config", str(off_cfg_r104), "--event", "PreToolUse"],
+            stdin=io.StringIO(pre_frame_json),
+            stdout=out_r105_sticky,
+            stderr=io.StringIO(),
+        )
+        assert rc_r105_sticky == 0
+        assert json.loads(out_r105_sticky.getvalue())["decision"] == "deny"
 
     # 16d. R105-TEST-B1: low-surrogate Cwd="/tmp/\udcff", clean raw_cwd="~/sub" under
     # HOME="/tmp/\udcff", and resolve_dotdot=False surrogate workspacePaths / cwd.
@@ -6647,35 +6655,381 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
 
     # 16f. R105-SEC-L1: ASCII symlink -> dir_\xff with Cwd="<good_link>/sub/.." rejected post-realpath.
     r105_l1_dir_bytes = os.fsencode(tmp_path) + b"/r105-dir-\xff"
-    os.makedirs(r105_l1_dir_bytes + b"/sub", exist_ok=True)
-    r105_l1_link = tmp_path / "r105-good-link"
-    os.symlink(r105_l1_dir_bytes, os.fsencode(r105_l1_link))
-    l1_cwd_expr = f"{r105_l1_link}/sub/.."
-    with pytest.raises(RunCommandCwdError) as l1_exc:
-        AntigravityAdapter().normalize_events(
+    r105_l1_link: Path | None = tmp_path / "r105-good-link"
+    try:
+        os.makedirs(r105_l1_dir_bytes + b"/sub", exist_ok=True)
+        os.symlink(r105_l1_dir_bytes, os.fsencode(r105_l1_link))
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+        r105_l1_link = None
+    if r105_l1_link is not None:
+        l1_cwd_expr = f"{r105_l1_link}/sub/.."
+        with pytest.raises(RunCommandCwdError) as l1_exc:
+            AntigravityAdapter().normalize_events(
+                {
+                    **pre_cwd_frame,
+                    "toolCall": {
+                        "id": "tc-r105-l1-pre",
+                        "name": "run_command",
+                        "args": {"CommandLine": "echo hi", "Cwd": l1_cwd_expr},
+                    },
+                }
+            )
+        assert type(l1_exc.value) is RunCommandCwdError
+        assert "\udcff" not in str(l1_exc.value) and "\ufffd" in str(l1_exc.value)
+        l1_post_events = AntigravityAdapter().normalize_events(
             {
-                **pre_cwd_frame,
+                **post_cwd_frame,
                 "toolCall": {
-                    "id": "tc-r105-l1-pre",
+                    "id": "tc-r105-l1-post",
                     "name": "run_command",
                     "args": {"CommandLine": "echo hi", "Cwd": l1_cwd_expr},
                 },
             }
         )
-    assert type(l1_exc.value) is RunCommandCwdError
-    assert "\udcff" not in str(l1_exc.value) and "\ufffd" in str(l1_exc.value)
-    l1_post_events = AntigravityAdapter().normalize_events(
+        assert len(l1_post_events) == 1
+        assert l1_post_events[0].session.cwd == str(tmp_path)
+
+    # 17. Cycle 105 (R106-SEC-M1 / R106-SEC-M2 / R106-COD-M1 / R106-COD-N1 /
+    #     R106-TEST-B1 / R106-TEST-B3 / R106-TEST-S1 / R106-TEST-S2 /
+    #     R106-TEST-S3 / R106-TEST-S6):
+
+    # 17a. R106-TEST-B1 (C21-03a): _resolve_cwd_candidate pre-expansion surrogate guard
+    # rejects relative and tilde lone-surrogate inputs directly with RunCommandCwdError.
+    with pytest.raises(RunCommandCwdError) as r106_rel_sur_exc:
+        ag_mod_r105._resolve_cwd_candidate("sub/\udcff", None, strict=True)
+    assert "sub/\ufffd" in str(r106_rel_sur_exc.value)
+    assert "\udcff" not in str(r106_rel_sur_exc.value)
+
+    with patch.dict(os.environ, {"HOME": ""}):
+        with pytest.raises(RunCommandCwdError) as r106_tilde_sur_exc:
+            ag_mod_r105._resolve_cwd_candidate("~/\udcff", None, strict=True)
+        assert "~/\ufffd" in str(r106_tilde_sur_exc.value)
+        assert "unexpandable home prefix" not in str(r106_tilde_sur_exc.value)
+        assert "\udcff" not in str(r106_tilde_sur_exc.value)
+
+    # 17b. R106-TEST-B3 (B12..B15): real Linux low-surrogate \udcff across all 4
+    # _resolve_simulation_target / _prepare_simulation_target guards.
+    assert (
+        ag_mod_r105._prepare_simulation_target(
+            "/tmp/bad\udcff/CLAUDE.md",
+            base_dir=None,
+            extra_base_dirs=(),
+            raise_on_symlink=False,
+            strict=False,
+        )
+        is None
+    )
+    with pytest.raises(ClaudeMdSimulationError) as r106_b12_exc:
+        ag_mod_r105._prepare_simulation_target(
+            "/tmp/bad\udcff/CLAUDE.md",
+            base_dir=None,
+            extra_base_dirs=(),
+            raise_on_symlink=True,
+            strict=True,
+        )
+    assert "lone UTF-16 surrogates" in str(r106_b12_exc.value)
+    assert "\ufffd" in str(r106_b12_exc.value) and "\udcff" not in str(r106_b12_exc.value)
+
+    with pytest.raises(ClaudeMdSimulationError) as r106_b13_exc:
+        ag_mod_r105._resolve_simulation_target("CLAUDE.md", "/tmp/bad\udcff")
+    assert "lone UTF-16 surrogates" in str(r106_b13_exc.value)
+    assert "\ufffd" in str(r106_b13_exc.value) and "\udcff" not in str(r106_b13_exc.value)
+
+    with patch.dict(os.environ, {"HOME": "/tmp/bad\udcff"}):
+        with pytest.raises(ClaudeMdSimulationError) as r106_b14_exc:
+            ag_mod_r105._resolve_simulation_target("~/CLAUDE.md", None)
+        assert "lone UTF-16 surrogates" in str(r106_b14_exc.value)
+        assert "\ufffd" in str(r106_b14_exc.value) and "\udcff" not in str(r106_b14_exc.value)
+
+        with pytest.raises(ClaudeMdSimulationError) as r106_b15_exc:
+            ag_mod_r105._resolve_simulation_target("CLAUDE.md", "~")
+        assert "lone UTF-16 surrogates" in str(r106_b15_exc.value)
+        assert "\ufffd" in str(r106_b15_exc.value) and "\udcff" not in str(r106_b15_exc.value)
+
+    # 17c. R106-TEST-S2 (B10): lowercase "cwd" arg on run_command overrides bad frame["cwd"].
+    ev_lower_cwd = AntigravityAdapter().normalize(
         {
-            **post_cwd_frame,
+            "hookEventName": "PreToolUse",
+            "conversationId": "r106-s2-lower-cwd",
+            "cwd": "/tmp/bad\ud800dir",
+            "workspacePaths": [],
             "toolCall": {
-                "id": "tc-r105-l1-post",
+                "id": "tc-r106-s2-lower",
                 "name": "run_command",
-                "args": {"CommandLine": "echo hi", "Cwd": l1_cwd_expr},
+                "args": {"CommandLine": "echo ok", "cwd": "/tmp"},
             },
         }
     )
-    assert len(l1_post_events) == 1
-    assert l1_post_events[0].session.cwd == str(tmp_path)
+    assert ev_lower_cwd.session.cwd == "/tmp"
+
+    # 17d. R106-TEST-S3 (B17): UnicodeEncodeError from _has_symlink_ancestor yields fixed detail.
+    with patch.object(
+        ag_mod_r105,
+        "_has_symlink_ancestor",
+        side_effect=UnicodeEncodeError("utf-8", "x", 0, 1, "bad"),
+    ):
+        with pytest.raises(ClaudeMdSimulationError) as r106_b17_exc:
+            ag_mod_r105._prepare_simulation_target(
+                "CLAUDE.md",
+                base_dir=str(tmp_path),
+                extra_base_dirs=(),
+                raise_on_symlink=True,
+                strict=True,
+            )
+    assert "path encoding invalid" in str(r106_b17_exc.value)
+    assert "codec" not in str(r106_b17_exc.value)
+    assert "'x'" not in str(r106_b17_exc.value)
+
+    # 17e. R106-TEST-S6 (B07): _expand_path_strict scrubs raw_text in unexpandable home error.
+    with pytest.raises(ValueError) as r106_b07_exc:
+        agy_cfg_mod._expand_path_strict("~/cfg\ud800", label="config", env={"HOME": ""})
+    assert "~/cfg\ufffd" in str(r106_b07_exc.value)
+    assert "\ud800" not in str(r106_b07_exc.value)
+    assert "\\ud800" not in str(r106_b07_exc.value)
+
+    # 17f. R106-SEC-M2: relative CLAUDE.md write_file(Append=True) and all Edit variants fail
+    # closed when workspacePaths is absent and raw frame["cwd"] has surrogates or controls.
+    r106_pin_cfg = BridgeConfig(
+        mode="enforce",
+        enforce_gates=("pin_caps_gate",),
+        plugin_root=plugin_root(),
+        state_root=tmp_path / "r106-m2-state",
+        warm_worker=False,
+    )
+    r106_rel_tool_calls = (
+        {
+            "id": "tc-r106-write-append",
+            "name": "write_file",
+            "args": {"Path": "CLAUDE.md", "Content": "pin line\n", "Append": True},
+        },
+        {
+            "id": "tc-r106-edit-single",
+            "name": "edit_file",
+            "args": {"Path": "CLAUDE.md", "Target": "a", "Replacement": "b"},
+        },
+        {
+            "id": "tc-r106-edit-multi",
+            "name": "edit_file",
+            "args": {
+                "Path": "CLAUDE.md",
+                "Edits": [
+                    {"Target": "a", "Replacement": "b"},
+                    {"Target": "c", "Replacement": "d"},
+                ],
+            },
+        },
+        {
+            "id": "tc-r106-replace-ranged",
+            "name": "replace_file_content",
+            "args": {
+                "TargetFile": "CLAUDE.md",
+                "StartLine": 1,
+                "EndLine": 2,
+                "TargetContent": "a",
+                "ReplacementContent": "b",
+            },
+        },
+        {
+            "id": "tc-r106-replace-unranged",
+            "name": "replace_file_content",
+            "args": {
+                "TargetFile": "CLAUDE.md",
+                "TargetContent": "a",
+                "ReplacementContent": "b",
+            },
+        },
+        {
+            "id": "tc-r106-multi-replace",
+            "name": "multi_replace_file_content",
+            "args": {
+                "TargetFile": "CLAUDE.md",
+                "ReplacementChunks": [
+                    {
+                        "StartLine": 1,
+                        "EndLine": 1,
+                        "TargetContent": "a",
+                        "ReplacementContent": "b",
+                    },
+                    {
+                        "StartLine": 2,
+                        "EndLine": 2,
+                        "TargetContent": "c",
+                        "ReplacementContent": "d",
+                    },
+                ],
+            },
+        },
+    )
+    for bad_claude_cwd in ("/tmp/repo\udc80", "/tmp/repo\n"):
+        for r106_tc in r106_rel_tool_calls:
+            r106_bad_frame = {
+                "hookEventName": "PreToolUse",
+                "conversationId": "r106-m2-conv",
+                "cwd": bad_claude_cwd,
+                "workspacePaths": [],
+                "toolCall": r106_tc,
+            }
+            with pytest.raises(ClaudeMdSimulationError) as r106_m2_norm_exc:
+                AntigravityAdapter().normalize(r106_bad_frame)
+            assert not any(
+                0xD800 <= ord(ch) <= 0xDFFF for ch in str(r106_m2_norm_exc.value)
+            )
+            with pytest.raises(ClaudeMdSimulationError) as r106_m2_ev_exc:
+                AntigravityAdapter().normalize_events(r106_bad_frame)
+            assert not any(
+                0xD800 <= ord(ch) <= 0xDFFF for ch in str(r106_m2_ev_exc.value)
+            )
+            r106_deny = handle_hook_payload(
+                r106_bad_frame, r106_pin_cfg, stderr=io.StringIO()
+            )
+            assert r106_deny["decision"] == "deny", (bad_claude_cwd, r106_tc["id"], r106_deny)
+            assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in r106_deny["reason"])
+
+    # Contrasts for R106-SEC-M2: valid workspacePaths, absolute Path, write_file Append=False,
+    # and non-PreToolUse observer hooks remain unaffected.
+    r106_valid_ws_events = AntigravityAdapter().normalize_events(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "r106-m2-ws-ok",
+            "cwd": "/tmp/repo\udc80",
+            "workspacePaths": [str(tmp_path)],
+            "toolCall": r106_rel_tool_calls[0],
+        }
+    )
+    assert len(r106_valid_ws_events) == 1
+    assert r106_valid_ws_events[0].session.cwd == str(tmp_path)
+
+    r106_abs_claude = str(tmp_path / "CLAUDE.md")
+    r106_abs_events = AntigravityAdapter().normalize_events(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "r106-m2-abs-ok",
+            "cwd": "/tmp/repo\udc80",
+            "workspacePaths": [],
+            "toolCall": {
+                "id": "tc-r106-abs-edit",
+                "name": "edit_file",
+                "args": {
+                    "Path": r106_abs_claude,
+                    "Edits": [
+                        {"Target": "a", "Replacement": "b"},
+                        {"Target": "c", "Replacement": "d"},
+                    ],
+                },
+            },
+        }
+    )
+    assert len(r106_abs_events) >= 1
+
+    r106_write_overwrite = AntigravityAdapter().normalize(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "r106-m2-overwrite-ok",
+            "cwd": "/tmp/repo\udc80",
+            "workspacePaths": [],
+            "toolCall": {
+                "id": "tc-r106-overwrite",
+                "name": "write_file",
+                "args": {"Path": "CLAUDE.md", "Content": "full content\n", "Append": False},
+            },
+        }
+    )
+    assert r106_write_overwrite.tool is not None
+    assert r106_write_overwrite.tool.canonical == "Write"
+
+    r106_obs_ss = AntigravityAdapter().normalize(
+        {
+            "hookEventName": "SessionStart",
+            "conversationId": "r106-m2-obs-ok",
+            "cwd": "/tmp/repo\udc80",
+            "workspacePaths": [],
+        }
+    )
+    assert (r106_obs_ss.session.cwd, r106_obs_ss.session.project_dir) == (".", ".")
+
+    # 17g. R106-SEC-M1 / R106-COD-M1 / R106-COD-N1 / R106-TEST-S1 (B04):
+    # (i) Real subprocess where fd 2 is closed (EBADF) exits rc=0 (not 120) with valid JSON stdout.
+    proc_ebadf_cfg = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import json, os, sys; "
+                "os.close(2); "
+                "from pact_harness.adapters._antigravity_config import _stderr_log; "
+                "_stderr_log(sys.stderr, 'ebadf diag warning'); "
+                "sys.stdout.write(json.dumps({'decision': 'allow'}) + '\\n'); "
+                "sys.stdout.flush()"
+            ),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=r105_sub_env,
+    )
+    assert proc_ebadf_cfg.returncode == 0, (proc_ebadf_cfg.returncode, proc_ebadf_cfg.stdout)
+    assert json.loads(proc_ebadf_cfg.stdout.decode("utf-8")) == {"decision": "allow"}
+
+    # (ii) Shared stdout/stderr fd, stream is sys.stdin, fd == stdin_fd, fd in (0, 1), and bool fd
+    # must NEVER invoke os.dup2 or overwrite stdout/stdin with /dev/null.
+    with (
+        open(tmp_path / "r106-shared-out.txt", "w+", encoding="utf-8") as shared_out_fh,
+        open(tmp_path / "r106-shared-in.txt", "w+", encoding="utf-8") as shared_in_fh,
+    ):
+        before_out_stat = os.fstat(shared_out_fh.fileno())
+        dup2_calls: list[tuple[int, int]] = []
+
+        def _record_dup2(src_fd: int, dst_fd: int) -> int:
+            dup2_calls.append((src_fd, dst_fd))
+            return dst_fd
+
+        class _FakeFdStream:
+            def __init__(self, fd_val: Any) -> None:
+                self._fd_val = fd_val
+
+            def fileno(self) -> Any:
+                return self._fd_val
+
+        with patch.object(agy_cfg_mod.os, "dup2", side_effect=_record_dup2):
+            # Case 1: sys.stderr is sys.stdout (same object & real fd >= 2)
+            with (
+                patch.object(agy_cfg_mod.sys, "stdout", shared_out_fh),
+                patch.object(agy_cfg_mod.sys, "stderr", shared_out_fh),
+            ):
+                agy_cfg_mod._neutralize_broken_stderr(shared_out_fh)
+            # Case 2: distinct stream object sharing stdout's real fd >= 2
+            alias_out = _FakeFdStream(shared_out_fh.fileno())
+            with (
+                patch.object(agy_cfg_mod.sys, "stdout", shared_out_fh),
+                patch.object(agy_cfg_mod.sys, "stderr", alias_out),
+            ):
+                agy_cfg_mod._neutralize_broken_stderr(alias_out)
+            # Case 3: sys.stderr is sys.stdin (same object)
+            with (
+                patch.object(agy_cfg_mod.sys, "stdin", shared_in_fh),
+                patch.object(agy_cfg_mod.sys, "stderr", shared_in_fh),
+            ):
+                agy_cfg_mod._neutralize_broken_stderr(shared_in_fh)
+            # Case 4: distinct stream object sharing stdin's real fd >= 2
+            alias_in = _FakeFdStream(shared_in_fh.fileno())
+            with (
+                patch.object(agy_cfg_mod.sys, "stdin", shared_in_fh),
+                patch.object(agy_cfg_mod.sys, "stderr", alias_in),
+            ):
+                agy_cfg_mod._neutralize_broken_stderr(alias_in)
+            # Case 5: fd in (0, 1, True, False)
+            for bad_fd in (0, 1, True, False):
+                fake_bad = _FakeFdStream(bad_fd)
+                with patch.object(agy_cfg_mod.sys, "stderr", fake_bad):
+                    agy_cfg_mod._neutralize_broken_stderr(fake_bad)
+
+        after_out_stat = os.fstat(shared_out_fh.fileno())
+        assert (before_out_stat.st_dev, before_out_stat.st_ino) == (
+            after_out_stat.st_dev,
+            after_out_stat.st_ino,
+        )
+        assert dup2_calls == []
 
 
 def test_r03_blk02_real_pin_caps_gate_crlf_multi_hunk_denies(tmp_path: Path) -> None:

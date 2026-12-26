@@ -3175,6 +3175,41 @@ def test_r06_n3_n4_fut04_fut05_doctor_empty_activation_preflight_assets_logo_and
     stub = json.loads((pdir_logo / MANIFEST_NAME).read_text(encoding="utf-8"))
     assert stub["installed"] is False
 
+    # COLD-R106-N1: explicit "ownedAssets": [] preserves assets/logo.svg on uninstall,
+    # whereas legacy manifests omitting the "ownedAssets" key still remove assets/logo.svg.
+    agy_owned_empty = tmp_path / "agy-r106-owned-empty"
+    res_owned_empty = install_antigravity(source, antigravity_home=agy_owned_empty, include_skills=False)
+    pdir_owned_empty = res_owned_empty.plugin_dir
+    logo_owned_empty = pdir_owned_empty / "assets" / "logo.svg"
+    logo_owned_empty_bytes = logo_owned_empty.read_bytes()
+    manifest_owned_empty_path = pdir_owned_empty / MANIFEST_NAME
+    manifest_owned_empty = json.loads(manifest_owned_empty_path.read_text(encoding="utf-8"))
+    manifest_owned_empty["ownedAssets"] = []
+    manifest_owned_empty_path.write_text(
+        json.dumps(manifest_owned_empty, indent=2) + "\n", encoding="utf-8"
+    )
+    un_owned_empty = uninstall_antigravity(antigravity_home=agy_owned_empty)
+    assert un_owned_empty.removed is True
+    assert logo_owned_empty.read_bytes() == logo_owned_empty_bytes
+    stub_owned_empty = json.loads(manifest_owned_empty_path.read_text(encoding="utf-8"))
+    assert stub_owned_empty["installed"] is False
+
+    agy_owned_legacy = tmp_path / "agy-r106-owned-legacy"
+    res_owned_legacy = install_antigravity(source, antigravity_home=agy_owned_legacy, include_skills=False)
+    pdir_owned_legacy = res_owned_legacy.plugin_dir
+    logo_owned_legacy = pdir_owned_legacy / "assets" / "logo.svg"
+    assert logo_owned_legacy.is_file()
+    manifest_owned_legacy_path = pdir_owned_legacy / MANIFEST_NAME
+    manifest_owned_legacy = json.loads(manifest_owned_legacy_path.read_text(encoding="utf-8"))
+    del manifest_owned_legacy["ownedAssets"]
+    manifest_owned_legacy_path.write_text(
+        json.dumps(manifest_owned_legacy, indent=2) + "\n", encoding="utf-8"
+    )
+    un_owned_legacy = uninstall_antigravity(antigravity_home=agy_owned_legacy)
+    assert un_owned_legacy.removed is True
+    assert not logo_owned_legacy.exists()
+    assert not pdir_owned_legacy.exists()
+
     # FUT-05: .github/workflows/contract.yml exercises `doctor --adapter antigravity`
     repo_root = paths.find_harness_root()
     assert repo_root is not None
@@ -3876,6 +3911,244 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
         doc_closed = json.loads(stdout_line)
         assert doc_closed["decision"] == "deny", (case_label, doc_closed)
         assert doc_closed["reason"].startswith("PACT harness unavailable:"), (case_label, doc_closed)
+
+    # (f) R106-SEC-M1 / R106-COD-M1 / R106-COD-N1 / COLD-R106-S1:
+    #     1) Real subprocess with fd 2 closed (EBADF) and prebuffered sys.stderr MUST exit rc=0
+    #        (POSIX open(/dev/null) returns lowest free fd 2 == fd; must NOT self-close fd 2)
+    #        and emit valid fail-closed JSON on stdout.
+    #     2) Shared-fd sys.stderr/sys.stdout on a real non-blocking pipe MUST NOT os.dup2
+    #        stdout's fd onto /dev/null; stdout's consumer still receives fail-closed JSON.
+    #     3) Unit checks verify os.dup2 is never called for sys.stdin, fd == stdin_fd,
+    #        fd in (0, 1), bool fd (True/False), or devnull_fd == fd.
+    broken_init.write_text(
+        'import os, sys\n'
+        'sys.stderr.write("prebuffered ebadf diagnostic")\n'
+        'os.close(2)\n'
+        'raise ImportError("simulated broken pact_harness r106 ebadf")\n',
+        encoding="utf-8",
+    )
+    proc_ebadf = subprocess.run(
+        [sys.executable, "-P", "./scripts/pact-hook.py", "--event", "PreToolUse"],
+        input=b"{}",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=str(plugin_dir),
+        env=broken_env,
+        timeout=15,
+    )
+    assert proc_ebadf.returncode == 0, (
+        f"ebadf_prebuffered: expected rc=0 on closed fd 2, got {proc_ebadf.returncode}"
+    )
+    ebadf_stdout_line = proc_ebadf.stdout.decode("utf-8").strip()
+    assert "\n" not in ebadf_stdout_line, ebadf_stdout_line
+    doc_ebadf = json.loads(ebadf_stdout_line)
+    assert doc_ebadf["decision"] == "deny", doc_ebadf
+    assert doc_ebadf["reason"].startswith("PACT harness unavailable:"), doc_ebadf
+
+    devnull_stat = os.stat(os.devnull)
+    devnull_id = (devnull_stat.st_dev, devnull_stat.st_ino)
+    for shared_mode in ("same_object", "distinct_objects_same_fd"):
+        pipe_r, pipe_w = os.pipe()
+        out_wrapper: io.TextIOWrapper | None = None
+        err_wrapper: io.TextIOWrapper | None = None
+        try:
+            orig_stat = os.fstat(pipe_w)
+            orig_id = (orig_stat.st_dev, orig_stat.st_ino)
+            assert orig_id != devnull_id
+            os.set_blocking(pipe_w, False)
+            os.set_blocking(pipe_r, False)
+            while True:
+                try:
+                    os.write(pipe_w, b"x" * 4096)
+                except BlockingIOError:
+                    break
+            out_wrapper = io.TextIOWrapper(
+                io.FileIO(pipe_w, mode="wb", closefd=False), encoding="utf-8"
+            )
+            if shared_mode == "same_object":
+                err_stream: object = out_wrapper
+            else:
+                err_wrapper = io.TextIOWrapper(
+                    io.FileIO(pipe_w, mode="wb", closefd=False), encoding="utf-8"
+                )
+                err_stream = err_wrapper
+            with (
+                mock.patch.object(sys, "stdout", out_wrapper),
+                mock.patch.object(sys, "stderr", err_stream),
+            ):
+                shim_mod._write_stderr_best_effort("shared-fd diagnostic line\n")
+            after_stat = os.fstat(pipe_w)
+            after_id = (after_stat.st_dev, after_stat.st_ino)
+            assert after_id != devnull_id, (shared_mode, "stdout fd redirected to /dev/null")
+            assert after_id == orig_id, (shared_mode, "stdout fd identity changed")
+            while True:
+                try:
+                    drained = os.read(pipe_r, 65536)
+                    if not drained:
+                        break
+                except BlockingIOError:
+                    break
+            os.set_blocking(pipe_w, True)
+            with mock.patch.object(sys, "stdout", out_wrapper):
+                assert shim_mod._emit({"decision": "deny", "reason": f"ok:{shared_mode}"}) == 0
+            if err_wrapper is not None:
+                err_wrapper.close()
+                err_wrapper = None
+            out_wrapper.close()
+            out_wrapper = None
+            os.set_blocking(pipe_r, True)
+            os.close(pipe_w)
+            pipe_w = -1
+            emitted_chunks: list[bytes] = []
+            while True:
+                chunk = os.read(pipe_r, 4096)
+                if not chunk:
+                    break
+                emitted_chunks.append(chunk)
+            emitted_doc = json.loads(b"".join(emitted_chunks).decode("utf-8").strip())
+            assert emitted_doc == {"decision": "deny", "reason": f"ok:{shared_mode}"}
+        finally:
+            for wrapper in (err_wrapper, out_wrapper):
+                if wrapper is not None:
+                    try:
+                        wrapper.close()
+                    except OSError:
+                        pass
+            if pipe_w >= 0:
+                os.close(pipe_w)
+            os.close(pipe_r)
+
+    class _FailingFdStream:
+        def __init__(self, fd_val: object) -> None:
+            self._fd_val = fd_val
+
+        def fileno(self) -> object:
+            return self._fd_val
+
+        def flush(self) -> None:
+            raise BrokenPipeError("simulated broken stderr fd")
+
+    class _FlakySameStream:
+        def __init__(self, first_fd: int) -> None:
+            self._first_fd = first_fd
+            self._calls = 0
+
+        def fileno(self) -> int:
+            self._calls += 1
+            if self._calls == 1:
+                return self._first_fd
+            raise OSError("fileno unavailable on second call")
+
+        def flush(self) -> None:
+            raise BrokenPipeError("simulated broken shared stream")
+
+    class _StaticFdStream:
+        def __init__(self, fd_val: int) -> None:
+            self._fd_val = fd_val
+
+        def fileno(self) -> int:
+            return self._fd_val
+
+    class _BoolFdStream:
+        def __init__(self, fd_val: bool) -> None:
+            self._fd_val = fd_val
+            self.written: list[str] = []
+
+        def fileno(self) -> bool:
+            return self._fd_val
+
+        def write(self, data: str) -> int:
+            self.written.append(data)
+            return len(data)
+
+    class _AttrErrorFilenoStream:
+        def fileno(self) -> int:
+            raise AttributeError("wrapper lacks inner fileno")
+
+    # stream is sys.stdout (isolated from protected_fds via flaky 2nd fileno)
+    flaky_out = _FlakySameStream(7)
+    with (
+        mock.patch.object(sys, "stdout", flaky_out),
+        mock.patch.object(sys, "stderr", flaky_out),
+        mock.patch.object(shim_mod.os, "open") as m_open,
+        mock.patch.object(shim_mod.os, "dup2") as m_dup2,
+    ):
+        shim_mod._write_stderr_best_effort("same stdout\n")
+    assert not m_open.called and not m_dup2.called
+
+    # stream is sys.stdin (isolated from protected_fds via flaky 2nd fileno)
+    flaky_in = _FlakySameStream(8)
+    with (
+        mock.patch.object(sys, "stdin", flaky_in),
+        mock.patch.object(sys, "stderr", flaky_in),
+        mock.patch.object(shim_mod.os, "open") as m_open,
+        mock.patch.object(shim_mod.os, "dup2") as m_dup2,
+    ):
+        shim_mod._write_stderr_best_effort("same stdin\n")
+    assert not m_open.called and not m_dup2.called
+
+    # distinct stream with fd == stdin_fd (>= 2)
+    with (
+        mock.patch.object(sys, "stdin", _StaticFdStream(9)),
+        mock.patch.object(sys, "stdout", io.StringIO()),
+        mock.patch.object(sys, "stderr", _FailingFdStream(9)),
+        mock.patch.object(shim_mod.os, "open") as m_open,
+        mock.patch.object(shim_mod.os, "dup2") as m_dup2,
+    ):
+        shim_mod._write_stderr_best_effort("shared stdin fd\n")
+    assert not m_open.called and not m_dup2.called
+
+    # fd in (0, 1) with StringIO stdin/stdout (isolated fd >= 2 guard)
+    for low_fd in (0, 1):
+        with (
+            mock.patch.object(sys, "stdin", io.StringIO()),
+            mock.patch.object(sys, "stdout", io.StringIO()),
+            mock.patch.object(sys, "stderr", _FailingFdStream(low_fd)),
+            mock.patch.object(shim_mod.os, "open") as m_open,
+            mock.patch.object(shim_mod.os, "dup2") as m_dup2,
+        ):
+            shim_mod._write_stderr_best_effort(f"low fd {low_fd}\n")
+        assert not m_open.called and not m_dup2.called, low_fd
+
+    # bool fd (True / False) refused at raw_fd check -> falls back to stderr.write without os.write/os.dup2
+    for bool_fd in (True, False):
+        bool_stream = _BoolFdStream(bool_fd)
+        with (
+            mock.patch.object(sys, "stderr", bool_stream),
+            mock.patch.object(shim_mod.os, "write") as m_write,
+            mock.patch.object(shim_mod.os, "open") as m_open,
+            mock.patch.object(shim_mod.os, "dup2") as m_dup2,
+        ):
+            shim_mod._write_stderr_best_effort("bool-fd line\n")
+        assert not m_write.called and not m_open.called and not m_dup2.called, bool_fd
+        assert bool_stream.written == ["bool-fd line\n"], bool_fd
+
+    # devnull_fd == fd (2 == 2): skips os.dup2 and os.close; AttributeError from stdout.fileno() handled
+    with (
+        mock.patch.object(sys, "stdin", io.StringIO()),
+        mock.patch.object(sys, "stdout", _AttrErrorFilenoStream()),
+        mock.patch.object(sys, "stderr", _FailingFdStream(2)),
+        mock.patch.object(shim_mod.os, "open", return_value=2) as m_open,
+        mock.patch.object(shim_mod.os, "dup2") as m_dup2,
+        mock.patch.object(shim_mod.os, "close") as m_close,
+    ):
+        shim_mod._write_stderr_best_effort("ebadf lowest fd\n")
+    m_open.assert_called_once_with(os.devnull, os.O_WRONLY)
+    assert not m_dup2.called and not m_close.called
+
+    # devnull_fd != fd (99 != 2): calls os.dup2(99, 2) and closes temporary fd 99
+    with (
+        mock.patch.object(sys, "stdin", io.StringIO()),
+        mock.patch.object(sys, "stdout", _AttrErrorFilenoStream()),
+        mock.patch.object(sys, "stderr", _FailingFdStream(2)),
+        mock.patch.object(shim_mod.os, "open", return_value=99) as m_open,
+        mock.patch.object(shim_mod.os, "dup2") as m_dup2,
+        mock.patch.object(shim_mod.os, "close") as m_close,
+    ):
+        shim_mod._write_stderr_best_effort("epipe distinct fd\n")
+    m_open.assert_called_once_with(os.devnull, os.O_WRONLY)
+    m_dup2.assert_called_once_with(99, 2)
+    m_close.assert_called_once_with(99)
 
 
 def test_f07_workspace_install_is_portable_with_no_machine_local_paths(tmp_path: Path) -> None:
@@ -11404,6 +11677,59 @@ def test_r22_s1_resolve_antigravity_home_lazy_and_validates_home_and_expansion(
             _installed_plugin_base(bad_mount_link / "agy", portable_workspace=False)
         assert "\n" not in str(exc_ipb_bad.value) and "\u202e" not in str(exc_ipb_bad.value)
         assert "\x1b" not in str(exc_ipb_bad.value)
+
+    # R106-SEC-PARITY: resolved_plugin_root containing non-ASCII-space whitespace (\u00a0) is
+    # rejected by BOTH preflight_install_destination and install_antigravity (1:1 parity with
+    # _antigravity_config.load_bridge_config). A clean symlink to a \u00a0-containing plugin root
+    # passes _safe_expanduser and directly exercises the resolved_text guard in both functions;
+    # a direct \u00a0 path is also rejected cleanly before destination creation.
+    nbsp_plugin_dir = tmp_path / "plugin\u00a0parent_r106" / "pact-plugin"
+    (nbsp_plugin_dir / "agents").mkdir(parents=True)
+    (nbsp_plugin_dir / "commands").mkdir(parents=True)
+    (nbsp_plugin_dir / "hooks").mkdir(parents=True)
+    (nbsp_plugin_dir / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    (nbsp_plugin_dir / "agents" / "pact-orchestrator.md").write_text(
+        "---\nname: pact-orchestrator\ndescription: orch\n---\nBody.\n", encoding="utf-8"
+    )
+    nbsp_plugin_link = tmp_path / "clean_plugin_link_r106"
+    nbsp_plugin_link.symlink_to(nbsp_plugin_dir, target_is_directory=True)
+    nbsp_agy_link = tmp_path / "agy_nbsp_plugin_r106_link"
+    with pytest.raises(
+        AntigravityInstallError, match="non-ASCII-space whitespace"
+    ) as exc_plug_pref:
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=nbsp_agy_link,
+            plugin_root=nbsp_plugin_link,
+        )
+    assert "pluginRoot" in str(exc_plug_pref.value)
+    with pytest.raises(
+        AntigravityInstallError, match="non-ASCII-space whitespace"
+    ) as exc_plug_inst:
+        install_antigravity(
+            nbsp_plugin_link,
+            scope="global",
+            antigravity_home=nbsp_agy_link,
+            include_skills=False,
+        )
+    assert "pluginRoot" in str(exc_plug_inst.value)
+    assert not nbsp_agy_link.exists()
+
+    nbsp_agy_direct = tmp_path / "agy_nbsp_plugin_r106_direct"
+    with pytest.raises(AntigravityInstallError, match="pluginRoot"):
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=nbsp_agy_direct,
+            plugin_root=nbsp_plugin_dir,
+        )
+    with pytest.raises(AntigravityInstallError, match="pluginRoot"):
+        install_antigravity(
+            nbsp_plugin_dir,
+            scope="global",
+            antigravity_home=nbsp_agy_direct,
+            include_skills=False,
+        )
+    assert not nbsp_agy_direct.exists()
 
     # R105-SEC-M2: (c) relative target / Path(".") validates Path.cwd() before any mutation
     for cwd_case, cwd_result in (

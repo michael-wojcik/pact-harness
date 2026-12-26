@@ -192,7 +192,16 @@ def ensure_private_dir(path: Path, *, strict_existing: bool = False) -> Path:
             Path(_scrub_surrogates(raw)),
             "path must not contain NUL or lone UTF-16 surrogate characters",
         )
-    target = Path(os.path.abspath(raw))
+    try:
+        abs_raw = os.path.abspath(raw)
+    except (OSError, ValueError) as exc:
+        raise _private_dir_error(Path(_scrub_surrogates(raw)), str(exc), exc) from exc
+    if "\x00" in abs_raw or any(0xD800 <= ord(ch) <= 0xDFFF for ch in abs_raw):
+        raise _private_dir_error(
+            Path(_scrub_surrogates(abs_raw)),
+            "path must not contain NUL or lone UTF-16 surrogate characters",
+        )
+    target = Path(abs_raw)
     if target.anchor != os.sep:
         raise _private_dir_error(target, "expected an absolute POSIX path")
     euid = os.geteuid()

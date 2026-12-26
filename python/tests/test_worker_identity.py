@@ -856,18 +856,135 @@ def test_a_swapped_in_live_record_is_not_unlinked(
             )
     assert list(s637_dir.iterdir()) == []
 
-    # R105-SEC-L3: ensure_private_dir rejects NUL / lone UTF-16 surrogates and wraps
-    # ValueError as sanitized PrivateDirError; write_identity_record scrubs lone surrogates.
+    # R105-SEC-L3 / R106-TEST-B4 (B21): ensure_private_dir rejects NUL / lone UTF-16 surrogates
+    # before any directory creation and wraps ValueError as sanitized PrivateDirError;
+    # write_identity_record scrubs lone surrogates.
     for bad_priv_dir in (
         Path(f"{tmp_path}/r105-sur-\ud800"),
         Path(f"{tmp_path}/r105-sur-\udcff"),
         Path(f"{tmp_path}/r105-nul-\x00"),
     ):
-        with pytest.raises(worker_identity.PrivateDirError) as priv_sur_err:
+        with pytest.raises(
+            worker_identity.PrivateDirError,
+            match="NUL or lone UTF-16 surrogate characters",
+        ) as priv_sur_err:
             worker_identity.ensure_private_dir(bad_priv_dir)
         assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(priv_sur_err.value))
         if "\x00" not in str(bad_priv_dir):
             assert "\ufffd" in str(priv_sur_err.value)
+            assert not bad_priv_dir.exists()
+
+    # Pre-abspath raw surrogate guard (:190) catches raw surrogates that abspath("..") would fold away.
+    with pytest.raises(
+        worker_identity.PrivateDirError,
+        match="NUL or lone UTF-16 surrogate characters",
+    ) as raw_fold_err:
+        worker_identity.ensure_private_dir(Path(f"{s637_dir}/r106-fold-\udcff/.."))
+    assert "\ufffd" in str(raw_fold_err.value)
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(raw_fold_err.value))
+
+    # R106-COD-M2 + R106-TEST-B4 (B23):
+    # (a) Relative path inside a real surrogateescape CWD fails BEFORE mkdir (zero dir leak).
+    r106_cwd_sur_bytes = os.fsencode(tmp_path) + b"/cwd-\xff"
+    r106_cwd_sur: Path | None = None
+    try:
+        os.mkdir(r106_cwd_sur_bytes)
+        r106_cwd_sur = Path(os.fsdecode(r106_cwd_sur_bytes))
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+    if r106_cwd_sur is not None:
+        r106_prev_cwd = os.getcwd()
+        try:
+            os.chdir(r106_cwd_sur)
+            with pytest.raises(
+                worker_identity.PrivateDirError,
+                match="NUL or lone UTF-16 surrogate characters",
+            ) as rel_sur_err:
+                worker_identity.ensure_private_dir(Path("rel-priv"))
+            assert "\ufffd" in str(rel_sur_err.value)
+            assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(rel_sur_err.value))
+            assert not (r106_cwd_sur / "rel-priv").exists()
+        finally:
+            os.chdir(r106_prev_cwd)
+
+        # (b) B23: clean ASCII symlink ancestor -> real-\xff (simulated root-owned platform
+        # alias via st_uid=0 only on the alias link) passes :190/:195 and runs real
+        # os.path.realpath to trigger :296-300 resolved_final lone-surrogate rejection.
+        r106_real_sur_bytes = os.fsencode(tmp_path) + b"/real-\xff"
+        os.mkdir(r106_real_sur_bytes)
+        r106_priv_inside_bytes = r106_real_sur_bytes + b"/priv"
+        os.mkdir(r106_priv_inside_bytes, 0o700)
+        os.chmod(r106_priv_inside_bytes, 0o700)
+        r106_alias_link = tmp_path / "r106-platform-alias"
+        os.symlink(r106_real_sur_bytes, os.fsencode(r106_alias_link))
+        r106_real_lstat = worker_identity.os.lstat
+
+        def _root_alias_lstat(p: object, *args: object, **kwargs: object) -> object:
+            st = r106_real_lstat(p, *args, **kwargs)
+            if os.fspath(p) == str(r106_alias_link):
+                return os.stat_result(
+                    (
+                        st.st_mode,
+                        st.st_ino,
+                        st.st_dev,
+                        st.st_nlink,
+                        0,
+                        st.st_gid,
+                        st.st_size,
+                        st.st_atime,
+                        st.st_mtime,
+                        st.st_ctime,
+                    )
+                )
+            return st
+
+        with monkeypatch.context() as mp_alias:
+            mp_alias.setattr(worker_identity.os, "lstat", _root_alias_lstat)
+            with pytest.raises(
+                worker_identity.PrivateDirError,
+                match="resolved path must not contain lone UTF-16 surrogate characters",
+            ) as alias_sur_err:
+                worker_identity.ensure_private_dir(
+                    r106_alias_link / "priv", strict_existing=True
+                )
+            assert "\ufffd" in str(alias_sur_err.value)
+            assert not any(
+                0xD800 <= ord(ch) <= 0xDFFF for ch in str(alias_sur_err.value)
+            )
+
+    with monkeypatch.context() as mp_abspath:
+        mp_abspath.setattr(
+            worker_identity.os.path,
+            "abspath",
+            lambda _p: (_ for _ in ()).throw(OSError("getcwd failed")),
+        )
+        with pytest.raises(worker_identity.PrivateDirError, match="getcwd failed"):
+            worker_identity.ensure_private_dir(Path("rel-fail"))
+
+    # R106-TEST-S5 (B26): _validate_private_dir_fd wraps ValueError on lone-surrogate path.
+    with pytest.raises(worker_identity.PrivateDirError) as vfd_sur_err:
+        worker_identity._validate_private_dir_fd(Path("/tmp/bad\ud800"), os.getuid())
+    assert "\ufffd" in str(vfd_sur_err.value)
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(vfd_sur_err.value))
+
+    # R106-TEST-S5 (B25): write_identity_record wraps ValueError from os.open on temp file.
+    r106_real_open = worker_identity.os.open
+
+    def _fail_tmp_open(path_arg: object, *args: object, **kwargs: object) -> int:
+        if ".tmp" in os.fspath(path_arg):
+            raise ValueError("embedded null")
+        return r106_real_open(path_arg, *args, **kwargs)
+
+    with monkeypatch.context() as mp_tmp_open:
+        mp_tmp_open.setattr(worker_identity.os, "open", _fail_tmp_open)
+        with pytest.raises(
+            worker_identity.PrivateDirError,
+            match="cannot create identity temp: embedded null",
+        ):
+            worker_identity.write_identity_record(
+                s637_dir / "tmp-val-err.sock", root, strict_parent=True
+            )
 
     with monkeypatch.context() as mp_val:
         mp_val.setattr(

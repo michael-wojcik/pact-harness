@@ -3389,49 +3389,63 @@ def _resolve_cli_plugin_root(
     if plugin_root is None:
         _safe_print(missing_message, file=sys.stderr)
         return None, EXIT_PROBLEM
-    resolved_str = str(plugin_root)
-    if _has_unsafe_path_controls(resolved_str):
+
+    def _reject_invalid_path_text(path_text: str, *, resolved: bool) -> int | None:
+        source_prefix = (
+            f"pact: invalid --plugin-root: {'resolved' if resolved else 'expanded'} path"
+            if value is not None
+            else (
+                f"pact: invalid {env_label}: resolved path"
+                if resolved
+                else f"pact: invalid {env_label}:"
+            )
+        )
+        rc = EXIT_USAGE if value is not None else EXIT_PROBLEM
+        if _has_unsafe_path_controls(path_text):
+            _safe_print(
+                f"{source_prefix} must not contain NUL or control/bidi characters: "
+                f"{_sanitize_diagnostic_text(path_text, bound=240)}",
+                file=sys.stderr,
+            )
+            return rc
+        if _has_lone_surrogate(path_text):
+            _safe_print(
+                f"{source_prefix} must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_diagnostic_text(path_text, bound=240)}",
+                file=sys.stderr,
+            )
+            return rc
+        if any(ch != " " and ch.isspace() for ch in path_text):
+            _safe_print(
+                f"{source_prefix} must not contain non-ASCII-space whitespace: "
+                f"{_format_whitespace_display(path_text, bound=240)}",
+                file=sys.stderr,
+            )
+            return rc
+        return None
+
+    bad_rc = _reject_invalid_path_text(str(plugin_root), resolved=False)
+    if bad_rc is not None:
+        return None, bad_rc
+    try:
+        canonical = plugin_root.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
         if value is not None:
             _safe_print(
-                "pact: invalid --plugin-root: expanded path must not contain NUL or control/bidi characters: "
-                f"{_sanitize_diagnostic_text(resolved_str, bound=240)}",
+                "pact: invalid --plugin-root: cannot resolve path: "
+                f"{_sanitize_diagnostic_text(str(exc), bound=320)}",
                 file=sys.stderr,
             )
             return None, EXIT_USAGE
         _safe_print(
-            f"pact: invalid {env_label}: must not contain NUL or control/bidi characters: "
-            f"{_sanitize_diagnostic_text(resolved_str, bound=240)}",
+            f"pact: invalid {env_label}: cannot resolve path: "
+            f"{_sanitize_diagnostic_text(str(exc), bound=240)}",
             file=sys.stderr,
         )
         return None, EXIT_PROBLEM
-    if _has_lone_surrogate(resolved_str):
-        if value is not None:
-            _safe_print(
-                "pact: invalid --plugin-root: expanded path must not contain lone UTF-16 surrogate characters: "
-                f"{_sanitize_diagnostic_text(resolved_str, bound=240)}",
-                file=sys.stderr,
-            )
-            return None, EXIT_USAGE
-        _safe_print(
-            f"pact: invalid {env_label}: must not contain lone UTF-16 surrogate characters: "
-            f"{_sanitize_diagnostic_text(resolved_str, bound=240)}",
-            file=sys.stderr,
-        )
-        return None, EXIT_PROBLEM
-    if any(ch != " " and ch.isspace() for ch in resolved_str):
-        if value is not None:
-            _safe_print(
-                "pact: invalid --plugin-root: expanded path must not contain non-ASCII-space whitespace: "
-                f"{_format_whitespace_display(resolved_str, bound=240)}",
-                file=sys.stderr,
-            )
-            return None, EXIT_USAGE
-        _safe_print(
-            f"pact: invalid {env_label}: must not contain non-ASCII-space whitespace: "
-            f"{_format_whitespace_display(resolved_str, bound=240)}",
-            file=sys.stderr,
-        )
-        return None, EXIT_PROBLEM
+    canonical_rc = _reject_invalid_path_text(str(canonical), resolved=True)
+    if canonical_rc is not None:
+        return None, canonical_rc
     return plugin_root, None
 
 

@@ -682,34 +682,50 @@ def _redact_secrets(text: str) -> str:
 
 
 def _neutralize_broken_stderr(stream: TextIO) -> None:
-    """Redirect a broken real ``sys.stderr`` fd to ``os.devnull`` so CPython exits 0 instead of 120 (R105-COD-B1)."""
-    if stream is not sys.stderr:
+    """Redirect a broken real ``sys.stderr`` fd to ``os.devnull`` so CPython exits 0 instead of 120 (R105-COD-B1 / R106-SEC-M1)."""
+    if stream is not sys.stderr or stream is sys.stdout or stream is sys.stdin:
         return
     try:
         fd = stream.fileno()
     except (AttributeError, OSError, ValueError):
         return
-    if not isinstance(fd, int) or fd < 0:
+    if not isinstance(fd, int) or isinstance(fd, bool) or fd < 2:
         return
-    try:
-        stdout_fd = sys.stdout.fileno()
-    except (AttributeError, OSError, ValueError):
-        stdout_fd = None
-    if stdout_fd is not None and fd == stdout_fd:
+    stdout_fd: int | None = None
+    if sys.stdout is not None:
+        try:
+            raw_stdout_fd = sys.stdout.fileno()
+        except (AttributeError, OSError, ValueError):
+            raw_stdout_fd = None
+        if isinstance(raw_stdout_fd, int) and not isinstance(raw_stdout_fd, bool):
+            stdout_fd = raw_stdout_fd
+    stdin_fd: int | None = None
+    if sys.stdin is not None:
+        try:
+            raw_stdin_fd = sys.stdin.fileno()
+        except (AttributeError, OSError, ValueError):
+            raw_stdin_fd = None
+        if isinstance(raw_stdin_fd, int) and not isinstance(raw_stdin_fd, bool):
+            stdin_fd = raw_stdin_fd
+    if (stdout_fd is not None and fd == stdout_fd) or (
+        stdin_fd is not None and fd == stdin_fd
+    ):
         return
     try:
         devnull_fd = os.open(os.devnull, os.O_WRONLY)
     except OSError:
         return
     try:
-        os.dup2(devnull_fd, fd)
+        if devnull_fd != fd:
+            os.dup2(devnull_fd, fd)
     except OSError:
         pass
     finally:
-        try:
-            os.close(devnull_fd)
-        except OSError:
-            pass
+        if devnull_fd >= 0 and devnull_fd != fd:
+            try:
+                os.close(devnull_fd)
+            except OSError:
+                pass
 
 
 def _stderr_log(stream: TextIO | None, message: str) -> None:

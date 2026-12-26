@@ -1361,6 +1361,10 @@ class AntigravityAdapter:
             )
             normalized_args = normalize_tool_arguments(native_name, raw_args, canonical)
             if canonical == "Write" and simulate_claude_md:
+                if raw_args.get("Append") is True:
+                    _assert_safe_claude_md_frame_cwd(
+                        frame, normalized_args.get("file_path")
+                    )
                 _apply_claude_md_append_simulation(
                     raw_args,
                     normalized_args,
@@ -1368,6 +1372,9 @@ class AntigravityAdapter:
                     extra_base_dirs=(session.project_dir,),
                 )
             elif canonical == "Edit" and simulate_claude_md:
+                _assert_safe_claude_md_frame_cwd(
+                    frame, normalized_args.get("file_path")
+                )
                 cumulative_args, _sim_hunks = self._simulate_claude_md_edit_args(
                     native_name,
                     raw_args,
@@ -1540,6 +1547,7 @@ class AntigravityAdapter:
                             native_name, raw_args
                         )
                         if sim_hunks:
+                            _assert_safe_claude_md_frame_cwd(frame, target_file_str)
                             session = _session_from_frame(frame)
                             actor = _actor_from_frame(frame, default_role=default_role)
                             team = _team_from_frame(frame)
@@ -1855,6 +1863,32 @@ class AntigravityAdapter:
         cumulative_args["new_string"] = after_text
         cumulative_args["replace_all"] = False
         return cumulative_args, sim_hunks
+
+
+def _assert_safe_claude_md_frame_cwd(
+    frame: Mapping[str, Any], file_path: Any
+) -> None:
+    """Refuse relative CLAUDE.md simulation when workspacePaths are absent and frame cwd has controls/surrogates (R106-SEC-M2)."""
+    if not isinstance(file_path, str) or not _is_claude_md_target(file_path):
+        return
+    if (
+        file_path.startswith("~")
+        or os.path.isabs(file_path)
+        or Path(file_path).is_absolute()
+    ):
+        return
+    if _first_valid_workspace_path(frame.get("workspacePaths")) is not None:
+        return
+    raw_frame_cwd = frame.get("cwd")
+    if isinstance(raw_frame_cwd, str) and any(
+        ord(ch) < 32
+        or ord(ch) == 127
+        or 0xD800 <= ord(ch) <= 0xDFFF
+        for ch in raw_frame_cwd
+    ):
+        raise ClaudeMdSimulationError(
+            f"refusing simulation on CLAUDE.md with invalid frame cwd: {_safe_path_text(raw_frame_cwd)!r}"
+        )
 
 
 def _resolve_simulation_target(file_path: str, base_dir: str | None) -> Path:

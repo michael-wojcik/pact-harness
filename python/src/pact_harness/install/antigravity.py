@@ -1674,6 +1674,11 @@ def preflight_install_destination(
                 "pluginRoot must not contain lone UTF-16 surrogate characters: "
                 f"{_sanitize_note_text(resolved_text)}"
             )
+        if any(ch != " " and ch.isspace() for ch in resolved_text):
+            raise AntigravityInstallError(
+                "pluginRoot must not contain non-ASCII-space whitespace: "
+                f"{_sanitize_note_text(resolved_text)!r}"
+            )
         validated_skills = _validate_source_plugin_tree(
             resolved_plugin_root, display_source=source
         )
@@ -1989,6 +1994,11 @@ def install_antigravity(
         raise AntigravityInstallError(
             "pluginRoot must not contain lone UTF-16 surrogate characters: "
             f"{_sanitize_note_text(resolved_text)}"
+        )
+    if any(ch != " " and ch.isspace() for ch in resolved_text):
+        raise AntigravityInstallError(
+            "pluginRoot must not contain non-ASCII-space whitespace: "
+            f"{_sanitize_note_text(resolved_text)!r}"
         )
     validated_vendored_skills = _validate_source_plugin_tree(
         resolved_plugin_root, display_source=source

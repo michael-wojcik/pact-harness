@@ -725,9 +725,11 @@ def _write_stderr_best_effort(line: str) -> None:
     bytes via ``os.write`` so CPython's ``BufferedWriter`` never retains
     unflushed bytes that would cause ``Py_FinalizeEx`` to override exit code 0
     with 120 on a closed pipe. If the descriptor is broken (e.g. ``EPIPE`` /
-    ``EBADF``), redirect it to ``os.devnull`` so interpreter shutdown flushes
-    cleanly. In-process test doubles without a real fd (e.g. ``StringIO`` or
-    ``_BrokenStderr``) fall back to ``sys.stderr.write`` with ASCII replacement.
+    ``EBADF``), redirect it to ``os.devnull`` (only when it is a distinct
+    stderr descriptor ``>= 2`` not shared with ``sys.stdin`` or ``sys.stdout``)
+    so interpreter shutdown flushes cleanly. In-process test doubles without a
+    real fd (e.g. ``StringIO`` or ``_BrokenStderr``) fall back to
+    ``sys.stderr.write`` with ASCII replacement.
     """
     stderr = sys.stderr
     if stderr is None:
@@ -759,18 +761,33 @@ def _write_stderr_best_effort(line: str) -> None:
                     break
                 view = view[written:]
         except OSError:
-            devnull_fd = -1
-            try:
-                devnull_fd = os.open(os.devnull, os.O_WRONLY)
-                os.dup2(devnull_fd, fd)
-            except OSError:
-                pass
-            finally:
-                if devnull_fd >= 0:
+            if stderr is not sys.stdout and stderr is not sys.stdin and fd >= 2:
+                protected_fds: set[int] = set()
+                for stream in (sys.stdin, sys.stdout):
+                    if stream is None:
+                        continue
+                    stream_fileno = getattr(stream, "fileno", None)
+                    if callable(stream_fileno):
+                        try:
+                            stream_fd = stream_fileno()
+                        except (AttributeError, OSError, ValueError):
+                            stream_fd = None
+                        if isinstance(stream_fd, int) and not isinstance(stream_fd, bool):
+                            protected_fds.add(stream_fd)
+                if fd not in protected_fds:
+                    devnull_fd = -1
                     try:
-                        os.close(devnull_fd)
+                        devnull_fd = os.open(os.devnull, os.O_WRONLY)
+                        if devnull_fd != fd:
+                            os.dup2(devnull_fd, fd)
                     except OSError:
                         pass
+                    finally:
+                        if devnull_fd >= 0 and devnull_fd != fd:
+                            try:
+                                os.close(devnull_fd)
+                            except OSError:
+                                pass
         return
     try:
         stderr.write(line)

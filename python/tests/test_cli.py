@@ -473,6 +473,42 @@ def test_paths_json_reports_separate_memory(
         assert cap_bad_dev.err.startswith("pact: "), cap_bad_dev
         assert "Traceback" not in cap_bad_dev.err, cap_bad_dev
 
+        # R106-TEST-B5 (B51b, B51c, B54b): dev link/unlink and mode catch ValueError on bad PACT_HOME.
+        r106_dev_plugin = tmp_path / "r106-dev-plugin"
+        (r106_dev_plugin / "hooks").mkdir(parents=True)
+        (r106_dev_plugin / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+        rc_b51b = cli.main(["dev", "link", "--plugin", str(r106_dev_plugin)])
+        cap_b51b = capsys.readouterr()
+        assert rc_b51b == cli.EXIT_PROBLEM, cap_b51b
+        assert cap_b51b.err.startswith("pact: "), cap_b51b
+        assert "Traceback" not in cap_b51b.err, cap_b51b
+
+        rc_b51c = cli.main(["dev", "unlink"])
+        cap_b51c = capsys.readouterr()
+        assert rc_b51c == cli.EXIT_PROBLEM, cap_b51c
+        assert cap_b51c.err.startswith("pact: "), cap_b51c
+        assert "Traceback" not in cap_b51c.err, cap_b51c
+
+        from pact_harness.install.dsh import apply_managed_block, managed_block
+
+        r106_dsh_home = tmp_path / "r106-dsh-mode"
+        r106_dsh_profile = r106_dsh_home / "profiles" / "default"
+        r106_dsh_profile.mkdir(parents=True)
+        (r106_dsh_profile / "package.json").write_text("{}\n", encoding="utf-8")
+        (r106_dsh_profile / "cordis.patch.yml").write_text(
+            apply_managed_block(
+                "[]\n",
+                managed_block("shadow", ("git_commit_check",), gates={}),
+            ),
+            encoding="utf-8",
+        )
+        rc_b54b = cli.main(["mode", "--dsh-home", str(r106_dsh_home), "--profile", "default"])
+        cap_b54b = capsys.readouterr()
+        assert rc_b54b == cli.EXIT_PROBLEM, cap_b54b
+        assert cap_b54b.err.startswith("pact: "), cap_b54b
+        assert "PACT_HOME" in cap_b54b.err, cap_b54b
+        assert "Traceback" not in cap_b54b.err, cap_b54b
+
     with monkeypatch.context() as mp_r105_home:
         mp_r105_home.delenv("PACT_HOME", raising=False)
         mp_r105_home.delenv("CLAUDE_CONFIG_DIR", raising=False)
@@ -488,6 +524,55 @@ def test_paths_json_reports_separate_memory(
         assert rc_rel_dev == cli.EXIT_PROBLEM, cap_rel_dev
         assert cap_rel_dev.err.startswith("pact: "), cap_rel_dev
         assert "Traceback" not in cap_rel_dev.err, cap_rel_dev
+
+        # R106-TEST-B5 (B48b, B49, B50b): strict-tilde & resolve_memory_dir() ValueError guards.
+        rc_b48b_from = cli.main(["migrate-state", "--from", "~/src", "--to", "~/dst"])
+        cap_b48b_from = capsys.readouterr()
+        assert rc_b48b_from == cli.EXIT_PROBLEM, cap_b48b_from
+        assert cap_b48b_from.err.startswith("pact: "), cap_b48b_from
+        assert "not absolute" in cap_b48b_from.err, cap_b48b_from
+        assert "Traceback" not in cap_b48b_from.err, cap_b48b_from
+
+        rc_b48b_to = cli.main(
+            ["migrate-state", "--from", str(tmp_path / "r106-missing-src"), "--to", "~/dst"]
+        )
+        cap_b48b_to = capsys.readouterr()
+        assert rc_b48b_to == cli.EXIT_PROBLEM, cap_b48b_to
+        assert "not absolute" in cap_b48b_to.err, cap_b48b_to
+
+        r106_mig_src = tmp_path / "r106-mig-src"
+        r106_mig_src.mkdir()
+        rc_b49 = cli.main(
+            ["migrate-state", "--from", str(r106_mig_src), "--to", str(tmp_path / "r106-mig-dst")]
+        )
+        cap_b49 = capsys.readouterr()
+        assert rc_b49 == cli.EXIT_PROBLEM, cap_b49
+        assert cap_b49.err.startswith("pact: "), cap_b49
+        assert "cannot resolve memory directory" in cap_b49.err, cap_b49
+        assert "not absolute" in cap_b49.err, cap_b49
+        assert "Traceback" not in cap_b49.err, cap_b49
+
+        with monkeypatch.context() as mp_b50b:
+            mp_b50b.setenv("PACT_HOME", str(pact_home))
+            rc_b51b_tilde = cli.main(["dev", "link", "--plugin", "~/r106-plug"])
+            cap_b51b_tilde = capsys.readouterr()
+            assert rc_b51b_tilde == cli.EXIT_PROBLEM, cap_b51b_tilde
+            assert "not absolute" in cap_b51b_tilde.err, cap_b51b_tilde
+            assert "no hooks/hooks.json" not in cap_b51b_tilde.err, cap_b51b_tilde
+            for mm_flag, mm_val in (
+                ("--to", "~/dst"),
+                ("--from", "~/src.db"),
+                ("--rollback", "~/bk"),
+            ):
+                rc_b50b = cli.main(
+                    ["migrate-memory", "--plugin-root", str(r106_dev_plugin), mm_flag, mm_val]
+                )
+                cap_b50b = capsys.readouterr()
+                assert rc_b50b == cli.EXIT_PROBLEM, (mm_flag, cap_b50b)
+                assert cap_b50b.err.startswith("pact: "), (mm_flag, cap_b50b)
+                assert "not absolute" in cap_b50b.err, (mm_flag, cap_b50b)
+                assert "SOURCE_MISSING" not in cap_b50b.err, (mm_flag, cap_b50b)
+                assert "Traceback" not in cap_b50b.err, (mm_flag, cap_b50b)
 
         if paths.resolve_plugin_root(env={}) is not None:
             mp_r105_home.setattr("sys.stdin", io.StringIO(json.dumps(dsh_event(tmp_path).to_dict())))
@@ -884,6 +969,23 @@ def test_kimi_install_and_uninstall_cli_round_trip(
     assert removed["removed"] > 0
     assert not Path(installed["plugin_root"]).exists()
 
+    # R106-TEST-B5 (B55a, B55b): install/uninstall kimi-code catch ValueError on malformed PACT_HOME.
+    with monkeypatch.context() as mp_b55:
+        mp_b55.setenv("PACT_HOME", "/tmp/bad\npath")
+        rc_b55a = cli.main(["install", "kimi-code", "--adapter-root", str(source)])
+        cap_b55a = capsys.readouterr()
+        assert rc_b55a == cli.EXIT_PROBLEM, cap_b55a
+        assert cap_b55a.err.startswith("pact: "), cap_b55a
+        assert "PACT_HOME" in cap_b55a.err, cap_b55a
+        assert "Traceback" not in cap_b55a.err, cap_b55a
+
+        rc_b55b = cli.main(["uninstall", "kimi-code"])
+        cap_b55b = capsys.readouterr()
+        assert rc_b55b == cli.EXIT_PROBLEM, cap_b55b
+        assert cap_b55b.err.startswith("pact: "), cap_b55b
+        assert "PACT_HOME" in cap_b55b.err, cap_b55b
+        assert "Traceback" not in cap_b55b.err, cap_b55b
+
 
 def test_kimi_install_cli_rejects_an_invalid_mode(
     capsys: pytest.CaptureFixture[str],
@@ -940,6 +1042,18 @@ def test_kimi_doctor_cli_reports_healthy_activation_without_host_writes(
     assert payload["kimi_code"]["errors"] == []
     assert payload["errors"] == []
     assert payload["kimi_code"]["host_limitations"]
+
+    # R106-TEST-B5 (B53): doctor --adapter kimi-code --json catches ValueError from resolve_kimi_code_home().
+    with monkeypatch.context() as mp_b53:
+        mp_b53.setenv("KIMI_CODE_HOME", "/tmp/bad\npath")
+        rc_b53 = cli.main(["doctor", "--adapter", "kimi-code", "--json"])
+        cap_b53 = capsys.readouterr()
+    assert rc_b53 == cli.EXIT_PROBLEM, cap_b53
+    assert "Traceback" not in cap_b53.err, cap_b53.err
+    payload_b53 = json.loads(cap_b53.out)
+    assert any(
+        err.startswith("invalid_kimi_code_home:") for err in payload_b53["errors"]
+    ), payload_b53["errors"]
 
 
 def test_doctor_antigravity_rejects_corrupt_oversized_and_non_dict_activation(
@@ -3858,6 +3972,23 @@ def test_cli_install_antigravity_preflight_rejects_symlink_state_root_and_bad_fl
     with monkeypatch.context() as mp_r105_b5:
         mp_r105_b5.delenv("ANTIGRAVITY_CONFIG_DIR", raising=False)
         mp_r105_b5.setenv("HOME", str(sym_cfg_home))
+        # R106-TEST-B2 (C21-08d): direct preflight check kills mutant deleting cli_antigravity.py:4758-4764.
+        norm_b2, err_b2 = cli._preflight_antigravity_install_args(
+            cli.argparse.Namespace(
+                scope="global",
+                mode="shadow",
+                role=None,
+                enforce_gate=None,
+                antigravity_home=None,
+                target=None,
+                plugin_root=None,
+                python=None,
+                state_root=str(r105_b5_state),
+                venv=False,
+            )
+        )
+        assert norm_b2 is None and err_b2 is not None, (norm_b2, err_b2)
+        assert "symlink" in err_b2.lower(), err_b2
         rc_r105_b5 = cli.main(
             [
                 "install",
@@ -5306,87 +5437,94 @@ def test_cli_uninstall_antigravity_r11_b2_validates_paths_and_refuses_empty_syml
     surr_skill_parent.mkdir(parents=True, exist_ok=True)
     surr_skill_dir_name = os.fsdecode(b"user-\xff-skill")
     surr_skill_dir = surr_skill_parent / surr_skill_dir_name
-    surr_skill_dir.mkdir()
-    (surr_skill_dir / "SKILL.md").write_text("# user skill\n", encoding="utf-8")
+    # R106-TEST-N2: macOS APFS rejects raw non-UTF-8 filenames with OSError (EILSEQ);
+    # guard both in-process and subprocess user-\xff-skill blocks without pytest.skip.
+    try:
+        surr_skill_dir.mkdir()
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+    else:
+        (surr_skill_dir / "SKILL.md").write_text("# user skill\n", encoding="utf-8")
 
-    un_out_buf = io.BytesIO()
-    un_err_buf = io.BytesIO()
-    un_out_stream = io.TextIOWrapper(un_out_buf, encoding="ascii", errors="strict")
-    un_err_stream = io.TextIOWrapper(un_err_buf, encoding="ascii", errors="strict")
-    with monkeypatch.context() as mp_r105_ascii_un:
-        mp_r105_ascii_un.setattr(sys, "stdout", un_out_stream)
-        mp_r105_ascii_un.setattr(sys, "stderr", un_err_stream)
-        rc_ascii_un = cli.main(
+        un_out_buf = io.BytesIO()
+        un_err_buf = io.BytesIO()
+        un_out_stream = io.TextIOWrapper(un_out_buf, encoding="ascii", errors="strict")
+        un_err_stream = io.TextIOWrapper(un_err_buf, encoding="ascii", errors="strict")
+        with monkeypatch.context() as mp_r105_ascii_un:
+            mp_r105_ascii_un.setattr(sys, "stdout", un_out_stream)
+            mp_r105_ascii_un.setattr(sys, "stderr", un_err_stream)
+            rc_ascii_un = cli.main(
+                [
+                    "uninstall",
+                    "antigravity",
+                    "--scope",
+                    "global",
+                    "--antigravity-home",
+                    str(r105_ascii_agy),
+                ]
+            )
+        un_out_stream.flush()
+        un_err_stream.flush()
+        assert rc_ascii_un == cli.EXIT_OK, un_err_buf.getvalue().decode("ascii", errors="replace")
+        un_ascii_text = un_out_buf.getvalue().decode("ascii")
+        assert "uninstalled antigravity plugin" in un_ascii_text, un_ascii_text
+        assert "user-?-skill" in un_ascii_text, un_ascii_text
+        assert (surr_skill_dir / "SKILL.md").is_file()
+
+        # Subprocess verification under PYTHONIOENCODING=ascii with preserved surrogateescape user skill.
+        r105_sub_agy = tmp_path / "r105-sub-ascii-agy"
+        r105_sub_agy.mkdir()
+        assert (
+            cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--scope",
+                    "global",
+                    "--antigravity-home",
+                    str(r105_sub_agy),
+                    "--no-mcp",
+                    "--no-skills",
+                ]
+            )
+            == cli.EXIT_OK
+        )
+        capsys.readouterr()
+        sub_skill_dir = r105_sub_agy / "plugins" / "pact" / "skills" / surr_skill_dir_name
+        sub_skill_dir.mkdir(parents=True)
+        (sub_skill_dir / "SKILL.md").write_text("# user sub skill\n", encoding="utf-8")
+        sub_env = dict(os.environ)
+        src_r105 = str(Path(__file__).resolve().parents[1] / "src")
+        sub_env["PYTHONPATH"] = src_r105 + (
+            os.pathsep + sub_env["PYTHONPATH"] if sub_env.get("PYTHONPATH") else ""
+        )
+        sub_env["PYTHONIOENCODING"] = "ascii"
+        sub_env["PYTHONDONTWRITEBYTECODE"] = "1"
+        sub_env.pop("CLAUDE_CONFIG_DIR", None)
+        proc_ascii_un = subprocess.run(
             [
+                sys.executable,
+                "-m",
+                "pact_harness",
                 "uninstall",
                 "antigravity",
                 "--scope",
                 "global",
                 "--antigravity-home",
-                str(r105_ascii_agy),
-            ]
-        )
-    un_out_stream.flush()
-    un_err_stream.flush()
-    assert rc_ascii_un == cli.EXIT_OK, un_err_buf.getvalue().decode("ascii", errors="replace")
-    un_ascii_text = un_out_buf.getvalue().decode("ascii")
-    assert "uninstalled antigravity plugin" in un_ascii_text, un_ascii_text
-    assert "user-?-skill" in un_ascii_text, un_ascii_text
-    assert (surr_skill_dir / "SKILL.md").is_file()
-
-    # Subprocess verification under PYTHONIOENCODING=ascii with preserved surrogateescape user skill.
-    r105_sub_agy = tmp_path / "r105-sub-ascii-agy"
-    r105_sub_agy.mkdir()
-    assert (
-        cli.main(
-            [
-                "install",
-                "antigravity",
-                "--scope",
-                "global",
-                "--antigravity-home",
                 str(r105_sub_agy),
-                "--no-mcp",
-                "--no-skills",
-            ]
+            ],
+            capture_output=True,
+            env=sub_env,
+            timeout=60,
+            check=False,
         )
-        == cli.EXIT_OK
-    )
-    capsys.readouterr()
-    sub_skill_dir = r105_sub_agy / "plugins" / "pact" / "skills" / surr_skill_dir_name
-    sub_skill_dir.mkdir(parents=True)
-    (sub_skill_dir / "SKILL.md").write_text("# user sub skill\n", encoding="utf-8")
-    sub_env = dict(os.environ)
-    src_r105 = str(Path(__file__).resolve().parents[1] / "src")
-    sub_env["PYTHONPATH"] = src_r105 + (
-        os.pathsep + sub_env["PYTHONPATH"] if sub_env.get("PYTHONPATH") else ""
-    )
-    sub_env["PYTHONIOENCODING"] = "ascii"
-    sub_env["PYTHONDONTWRITEBYTECODE"] = "1"
-    sub_env.pop("CLAUDE_CONFIG_DIR", None)
-    proc_ascii_un = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pact_harness",
-            "uninstall",
-            "antigravity",
-            "--scope",
-            "global",
-            "--antigravity-home",
-            str(r105_sub_agy),
-        ],
-        capture_output=True,
-        env=sub_env,
-        timeout=60,
-        check=False,
-    )
-    assert proc_ascii_un.returncode == 0, proc_ascii_un.stderr.decode("ascii", errors="replace")
-    proc_ascii_out = proc_ascii_un.stdout.decode("ascii")
-    assert "uninstalled antigravity plugin" in proc_ascii_out, proc_ascii_out
-    assert "user-?-skill" in proc_ascii_out, proc_ascii_out
-    assert b"UnicodeEncodeError" not in proc_ascii_un.stderr
-    assert b"Traceback" not in proc_ascii_un.stderr
+        assert proc_ascii_un.returncode == 0, proc_ascii_un.stderr.decode("ascii", errors="replace")
+        proc_ascii_out = proc_ascii_un.stdout.decode("ascii")
+        assert "uninstalled antigravity plugin" in proc_ascii_out, proc_ascii_out
+        assert "user-?-skill" in proc_ascii_out, proc_ascii_out
+        assert b"UnicodeEncodeError" not in proc_ascii_un.stderr
+        assert b"Traceback" not in proc_ascii_un.stderr
 
     # (b) Non-ASCII café destination install + uninstall on strict-ASCII streams.
     cafe_agy = tmp_path / "café"
@@ -5472,6 +5610,35 @@ def test_cli_uninstall_antigravity_r11_b2_validates_paths_and_refuses_empty_syml
     surr_err_text = surr_err_buf.getvalue().decode("ascii")
     assert "lone UTF-16 surrogate" in surr_err_text, surr_err_text
     assert "cannot be combined with --scope global" in surr_err_text, surr_err_text
+
+    # R106-TEST-B6 (B37): direct _cmd_install_antigravity(args, normalized=None) preflight error
+    # prints via _safe_print (cli_antigravity.py:5075) and survives strict-ASCII stderr.
+    b37_args = cli.argparse.Namespace(
+        scope="global",
+        target=None,
+        antigravity_home="/tmp/bad\ud800-café",
+        plugin_root=None,
+        state_root=None,
+        mode=None,
+        enforce_gate=None,
+        role=None,
+        reset=False,
+        no_mcp=True,
+        no_skills=True,
+        python=None,
+        venv=False,
+        json=False,
+    )
+    b37_err_buf = io.BytesIO()
+    b37_err_stream = io.TextIOWrapper(b37_err_buf, encoding="ascii", errors="strict")
+    with monkeypatch.context() as mp_b37:
+        mp_b37.setattr(sys, "stderr", b37_err_stream)
+        rc_b37 = cli._cmd_install_antigravity(b37_args, normalized=None)
+    b37_err_stream.flush()
+    assert rc_b37 == cli.EXIT_PROBLEM
+    b37_err_text = b37_err_buf.getvalue().decode("ascii")
+    assert b37_err_text.startswith("pact: "), b37_err_text
+    assert "lone UTF-16 surrogate" in b37_err_text, b37_err_text
 
 
 def test_cli_install_antigravity_r11_s1_enforce_summary_text_non_contradictory(
@@ -5846,6 +6013,248 @@ def test_cli_serve_r16_s2_catches_permission_and_os_errors_cleanly(
             assert "lone UTF-16 surrogate" in err_surr_pr, (bad_surr_pr, surr_argv, err_surr_pr)
             assert "Traceback" not in err_surr_pr
 
+    # R106-TEST-B6 (B39): _resolve_cli_plugin_root raw_env lone-surrogate guard (cli.py:3360)
+    # fires BEFORE tilde expansion even when HOME="".
+    with monkeypatch.context() as mp_b39:
+        mp_b39.setenv("HOME", "")
+        mp_b39.setenv("PACT_PLUGIN_ROOT", "~/nonexistent-\udcff")
+        pr_b39, rc_b39 = cli._resolve_cli_plugin_root(None)
+        cap_b39 = capsys.readouterr()
+    assert pr_b39 is None and rc_b39 == cli.EXIT_PROBLEM, (pr_b39, rc_b39, cap_b39)
+    assert "invalid PACT_PLUGIN_ROOT:" in cap_b39.err, cap_b39.err
+    assert "lone UTF-16 surrogate" in cap_b39.err, cap_b39.err
+    assert "~/nonexistent-\ufffd" in cap_b39.err, cap_b39.err
+    assert "unexpandable home prefix" not in cap_b39.err, cap_b39.err
+    assert "HOME is empty" not in cap_b39.err, cap_b39.err
+
+    # COLD-R106-N2: _resolve_cli_plugin_root validates canonical .resolve() targets for
+    # lone surrogates, unsafe control/bidi chars, non-ASCII whitespace, and symlink loops
+    # while returning un-resolved plugin_root for clean ASCII symlinks.
+    def _seed_min_plugin(target_plugin: Path) -> None:
+        (target_plugin / "hooks").mkdir(parents=True, exist_ok=True)
+        (target_plugin / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+        (target_plugin / "agents").mkdir(parents=True, exist_ok=True)
+        (target_plugin / "agents" / "pact-orchestrator.md").write_text(
+            "---\nname: pact-orchestrator\ndescription: minimal\n---\nBody\n",
+            encoding="utf-8",
+        )
+
+    surr_target_parent = tmp_path / os.fsdecode(b"bad_\x80_dir")
+    surr_target_plugin = surr_target_parent / "pact-plugin"
+    try:
+        (surr_target_plugin / "hooks").mkdir(parents=True)
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+    else:
+        _seed_min_plugin(surr_target_plugin)
+        clean_surr_link = tmp_path / "r106-clean-surr-link"
+        clean_surr_link.symlink_to(surr_target_plugin, target_is_directory=True)
+        pb_flag_surr = tmp_path / "r106-pb-flag-surr.json"
+        pb_env_surr = tmp_path / "r106-pb-env-surr.json"
+
+        surr_flag_buf = io.BytesIO()
+        surr_flag_stream = io.TextIOWrapper(surr_flag_buf, encoding="ascii", errors="strict")
+        with monkeypatch.context() as mp_n2_flag:
+            mp_n2_flag.setattr(sys, "stderr", surr_flag_stream)
+            rc_n2_flag = cli.main(
+                [
+                    "playbook",
+                    "build",
+                    "--platform",
+                    "antigravity",
+                    "--plugin-root",
+                    str(clean_surr_link),
+                    "--out",
+                    str(pb_flag_surr),
+                ]
+            )
+        surr_flag_stream.flush()
+        err_n2_flag = surr_flag_buf.getvalue().decode("ascii")
+        assert rc_n2_flag == cli.EXIT_USAGE, err_n2_flag
+        assert "invalid --plugin-root:" in err_n2_flag, err_n2_flag
+        assert "resolved path" in err_n2_flag, err_n2_flag
+        assert "lone UTF-16 surrogate" in err_n2_flag, err_n2_flag
+        assert not pb_flag_surr.exists()
+
+        surr_env_buf = io.BytesIO()
+        surr_env_stream = io.TextIOWrapper(surr_env_buf, encoding="ascii", errors="strict")
+        with monkeypatch.context() as mp_n2_env:
+            mp_n2_env.setenv("PACT_PLUGIN_ROOT", str(clean_surr_link))
+            mp_n2_env.setattr(sys, "stderr", surr_env_stream)
+            rc_n2_env = cli.main(
+                [
+                    "playbook",
+                    "build",
+                    "--platform",
+                    "antigravity",
+                    "--out",
+                    str(pb_env_surr),
+                ]
+            )
+        surr_env_stream.flush()
+        err_n2_env = surr_env_buf.getvalue().decode("ascii")
+        assert rc_n2_env == cli.EXIT_PROBLEM, err_n2_env
+        assert "invalid PACT_PLUGIN_ROOT:" in err_n2_env, err_n2_env
+        assert "resolved path" in err_n2_env, err_n2_env
+        assert "lone UTF-16 surrogate" in err_n2_env, err_n2_env
+        assert not pb_env_surr.exists()
+
+    for n2_lbl, n2_dir_name, n2_expected in (
+        ("nbsp", "bad_café_\u00a0_dir", "non-ASCII-space whitespace"),
+        ("bidi", "bad_café_\u202e_dir", "control/bidi"),
+        ("newline", "bad_café_\n_dir", "control/bidi"),
+    ):
+        n2_target_plugin = tmp_path / n2_dir_name / "pact-plugin"
+        _seed_min_plugin(n2_target_plugin)
+        n2_link = tmp_path / f"r106-clean-{n2_lbl}-link"
+        n2_link.symlink_to(n2_target_plugin, target_is_directory=True)
+        pb_n2_flag = tmp_path / f"r106-pb-flag-{n2_lbl}.json"
+        pb_n2_env = tmp_path / f"r106-pb-env-{n2_lbl}.json"
+
+        n2_flag_buf = io.BytesIO()
+        n2_flag_stream = io.TextIOWrapper(n2_flag_buf, encoding="ascii", errors="strict")
+        with monkeypatch.context() as mp_n2_f:
+            mp_n2_f.setattr(sys, "stderr", n2_flag_stream)
+            rc_f = cli.main(
+                [
+                    "playbook",
+                    "build",
+                    "--platform",
+                    "antigravity",
+                    "--plugin-root",
+                    str(n2_link),
+                    "--out",
+                    str(pb_n2_flag),
+                ]
+            )
+        n2_flag_stream.flush()
+        err_f = n2_flag_buf.getvalue().decode("ascii")
+        assert rc_f == cli.EXIT_USAGE, (n2_lbl, err_f)
+        assert "invalid --plugin-root:" in err_f and "resolved path" in err_f, (n2_lbl, err_f)
+        assert n2_expected in err_f, (n2_lbl, err_f)
+        assert not pb_n2_flag.exists()
+
+        n2_env_buf = io.BytesIO()
+        n2_env_stream = io.TextIOWrapper(n2_env_buf, encoding="ascii", errors="strict")
+        with monkeypatch.context() as mp_n2_case:
+            mp_n2_case.setenv("PACT_PLUGIN_ROOT", str(n2_link))
+            mp_n2_case.setattr(sys, "stderr", n2_env_stream)
+            rc_e = cli.main(
+                [
+                    "playbook",
+                    "build",
+                    "--platform",
+                    "antigravity",
+                    "--out",
+                    str(pb_n2_env),
+                ]
+            )
+        n2_env_stream.flush()
+        err_e = n2_env_buf.getvalue().decode("ascii")
+        assert rc_e == cli.EXIT_PROBLEM, (n2_lbl, err_e)
+        assert "invalid PACT_PLUGIN_ROOT:" in err_e and "resolved path" in err_e, (n2_lbl, err_e)
+        assert n2_expected in err_e, (n2_lbl, err_e)
+        assert not pb_n2_env.exists()
+
+    # Symlink loop hits plugin_root.resolve() except-handler cleanly for both flag (EXIT_USAGE) and env (EXIT_PROBLEM).
+    loop_a = tmp_path / "r106-loop-a"
+    loop_b = tmp_path / "r106-loop-b"
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+    pb_loop_flag = tmp_path / "r106-pb-loop-flag.json"
+    pb_loop_env = tmp_path / "r106-pb-loop-env.json"
+    rc_loop_flag = cli.main(
+        [
+            "playbook",
+            "build",
+            "--platform",
+            "antigravity",
+            "--plugin-root",
+            str(loop_a),
+            "--out",
+            str(pb_loop_flag),
+        ]
+    )
+    cap_loop_flag = capsys.readouterr()
+    assert rc_loop_flag == cli.EXIT_USAGE, cap_loop_flag
+    assert "invalid --plugin-root: cannot resolve path:" in cap_loop_flag.err, cap_loop_flag.err
+    assert not pb_loop_flag.exists()
+
+    with monkeypatch.context() as mp_loop_env:
+        mp_loop_env.setenv("PACT_PLUGIN_ROOT", str(loop_a))
+        rc_loop_env = cli.main(
+            [
+                "playbook",
+                "build",
+                "--platform",
+                "antigravity",
+                "--out",
+                str(pb_loop_env),
+            ]
+        )
+        cap_loop_env = capsys.readouterr()
+    assert rc_loop_env == cli.EXIT_PROBLEM, cap_loop_env
+    assert "invalid PACT_PLUGIN_ROOT: cannot resolve path:" in cap_loop_env.err, cap_loop_env.err
+    assert not pb_loop_env.exists()
+
+    # OSError / ValueError from plugin_root.resolve() also map cleanly on strict-ASCII stderr.
+    resolve_exc_sentinel = tmp_path / "r106-resolve-exc-sentinel"
+    _seed_min_plugin(resolve_exc_sentinel)
+    orig_path_resolve = Path.resolve
+    for exc_cls in (OSError, ValueError):
+        def _boom_resolve(
+            self_p: Path,
+            strict: bool = False,
+            _cls: type[Exception] = exc_cls,
+        ) -> Path:
+            if self_p == resolve_exc_sentinel:
+                raise _cls("resolve café \ud800 failed")
+            return orig_path_resolve(self_p, strict=strict)
+
+        for use_flag in (True, False):
+            exc_buf = io.BytesIO()
+            exc_stream = io.TextIOWrapper(exc_buf, encoding="ascii", errors="strict")
+            with monkeypatch.context() as mp_res_exc:
+                mp_res_exc.setattr(Path, "resolve", _boom_resolve)
+                mp_res_exc.setattr(sys, "stderr", exc_stream)
+                if use_flag:
+                    pr_x, rc_x = cli._resolve_cli_plugin_root(str(resolve_exc_sentinel))
+                else:
+                    mp_res_exc.setenv("PACT_PLUGIN_ROOT", str(resolve_exc_sentinel))
+                    pr_x, rc_x = cli._resolve_cli_plugin_root(None)
+            exc_stream.flush()
+            err_x = exc_buf.getvalue().decode("ascii")
+            assert pr_x is None and rc_x == (cli.EXIT_USAGE if use_flag else cli.EXIT_PROBLEM), (
+                exc_cls,
+                use_flag,
+                err_x,
+            )
+            assert "cannot resolve path:" in err_x, (exc_cls, use_flag, err_x)
+
+    # Positive control: clean ASCII symlink preserves un-resolved path and builds playbook cleanly.
+    clean_real_plugin = tmp_path / "r106-clean-real" / "pact-plugin"
+    _seed_min_plugin(clean_real_plugin)
+    clean_ok_link = tmp_path / "r106-clean-ok-link"
+    clean_ok_link.symlink_to(clean_real_plugin, target_is_directory=True)
+    assert cli._resolve_cli_plugin_root(str(clean_ok_link)) == (clean_ok_link, None)
+    pb_clean_ok = tmp_path / "r106-pb-clean-ok.json"
+    rc_clean_ok = cli.main(
+        [
+            "playbook",
+            "build",
+            "--platform",
+            "antigravity",
+            "--plugin-root",
+            str(clean_ok_link),
+            "--out",
+            str(pb_clean_ok),
+        ]
+    )
+    cap_clean_ok = capsys.readouterr()
+    assert rc_clean_ok == cli.EXIT_OK, cap_clean_ok
+    assert pb_clean_ok.is_file()
+
     with monkeypatch.context() as mp_res_surr:
         mp_res_surr.delenv("PACT_PLUGIN_ROOT", raising=False)
         mp_res_surr.setattr(
@@ -5892,7 +6301,33 @@ def test_cli_serve_r16_s2_catches_permission_and_os_errors_cleanly(
         err_surr_sock = sock_err_buf.getvalue().decode("ascii")
         assert rc_surr_sock == cli.EXIT_PROBLEM, (bad_surr_sock, err_surr_sock)
         assert err_surr_sock.startswith("pact: "), (bad_surr_sock, err_surr_sock)
+        assert "invalid --socket" in err_surr_sock, (bad_surr_sock, err_surr_sock)
+        assert "lone UTF-16 surrogate" in err_surr_sock, (bad_surr_sock, err_surr_sock)
         assert "Traceback" not in err_surr_sock, err_surr_sock
+
+    # R106-TEST-B6 (B41): direct --socket lone-surrogate guard (cli.py:4317) rejects BEFORE
+    # --adapter-state-root validation (which would return EXIT_USAGE=2).
+    b41_err_buf = io.BytesIO()
+    b41_err_stream = io.TextIOWrapper(b41_err_buf, encoding="ascii", errors="strict")
+    with monkeypatch.context() as mp_b41:
+        mp_b41.setattr(sys, "stderr", b41_err_stream)
+        rc_b41 = cli.main(
+            [
+                "serve",
+                "--socket",
+                "/tmp/bad\ud800.sock",
+                "--adapter-state-root",
+                "/tmp/bad\x00sr",
+                "--plugin-root",
+                str(plugin_root),
+            ]
+        )
+    b41_err_stream.flush()
+    err_b41 = b41_err_buf.getvalue().decode("ascii")
+    assert rc_b41 == cli.EXIT_PROBLEM, err_b41
+    assert "invalid --socket" in err_b41, err_b41
+    assert "lone UTF-16 surrogate" in err_b41, err_b41
+    assert "--adapter-state-root" not in err_b41, err_b41
 
     def _raise_serve_value_error(
         _sock: Path,

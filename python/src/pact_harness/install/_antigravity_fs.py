@@ -2368,7 +2368,8 @@ def _validate_uninstall_manifest_entries(
                     f"manifest ownedAssets contains invalid asset path: {entry!r}"
                 )
             validated_assets.append(_validate_safe_entry_name(asset_parts[1], "asset"))
-    if not validated_assets:
+    else:
+        # Legacy manifests omitting ownedAssets default to assets/logo.svg; explicit [] preserves it.
         validated_assets = [_validate_safe_entry_name(Path(LOGO_REL_PATH).parts[1], "asset")]
 
     validated_agents: list[str] = []
