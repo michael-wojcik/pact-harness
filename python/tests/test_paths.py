@@ -632,6 +632,48 @@ def test_plugin_root_override_wins(
         mp_cwd.setenv("HOME", "rel-sub")
         assert paths.is_cwd_or_home(rel_sub) is False
 
+    # R109-COD-N1 / R109-TEST-N1: Path.home() NUL path exercises _validate_home_text(nul_label="home directory").
+    with monkeypatch.context() as mp_phome_nul:
+        mp_phome_nul.delenv("HOME", raising=False)
+        mp_phome_nul.setattr(Path, "home", classmethod(lambda cls: cls("/tmp/bad\x00home")))
+        with pytest.raises(ValueError, match=r"^home directory must not contain NUL byte$"):
+            paths.resolve_safe_home(env={})
+
+    # R109-COD-B1 / R109-TEST-B1: Python 3.12 + 3.14 ELOOP parity across paths.is_cwd_or_home,
+    # paths.is_temp_root, and state_contract (_inside / contract_problems) for both direct
+    # symlink loops and missing/../loop spellings.
+    from pact_harness import state_contract as sc_mod
+
+    eloop_dir = tmp_path / "r109-eloop"
+    eloop_dir.mkdir()
+    eloop_a = eloop_dir / "loop_a"
+    eloop_b = eloop_dir / "loop_b"
+    eloop_a.symlink_to(eloop_b)
+    eloop_b.symlink_to(eloop_a)
+    missing_dotdot_loop = eloop_dir / "missing" / ".." / "loop_a"
+    assert paths.is_temp_root(eloop_dir) is True
+    for bad_loop in (eloop_a, eloop_a / "child", missing_dotdot_loop):
+        assert paths.is_cwd_or_home(bad_loop) is True, bad_loop
+        assert paths.is_temp_root(bad_loop) is False, bad_loop
+        assert sc_mod._inside(bad_loop, eloop_dir) is False, bad_loop
+        assert sc_mod._inside(eloop_dir / "sub", bad_loop) is False, bad_loop
+
+    sc_home = tmp_path / "r109-sc-home"
+    sc_state = tmp_path / "r109-sc-state"
+    (sc_home / ".claude" / "pact-memory").mkdir(parents=True)
+    sc_state.mkdir()
+    sc_loop_a = sc_state / "loop_a"
+    sc_loop_b = sc_state / "loop_b"
+    sc_loop_a.symlink_to(sc_loop_b)
+    sc_loop_b.symlink_to(sc_loop_a)
+    sc_pinned = sc_home / ".claude" / "pact-memory" / "memory.db"
+    sc_pinned.symlink_to(sc_loop_a)
+    sc_problems = sc_mod.contract_problems(state_root=sc_state, env={}, home=sc_home)
+    assert any(
+        p.startswith("memory_compat_target_missing:") and "-> None" in p
+        for p in sc_problems
+    ), sc_problems
+
 
 def test_plugin_dir_accepts_either_shape(tmp_path: Path) -> None:
     repo_root = tmp_path / "repo"

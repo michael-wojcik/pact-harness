@@ -1816,6 +1816,7 @@ def test_r56_r57_roundtrip_recovery_and_deep_json_recursion_guards(
     import errno
     import json
     import socket
+    import threading
 
     from pact_harness.runtime.warm import WarmTransport
 
@@ -1878,9 +1879,9 @@ def test_r56_r57_roundtrip_recovery_and_deep_json_recursion_guards(
 
         # Non-ABI status (e.g. legacy "worker-exiting") or deeply nested JSON (R57-S1)
         # MUST NOT be recovered as pre_dispatch on BrokenPipeError.
-        # CPython 3.12's C _json scanner has a higher C recursion limit than sys.getrecursionlimit(),
-        # so use depth 12000 (24 KB << MAX_FRAME_BYTES) and assert non-vacuously that json.loads raises RecursionError.
-        deep_nested_bytes = (("[" * 12000) + ("]" * 12000) + "\n").encode("utf-8")
+        # CPython 3.12+/3.14's C _json scanner uses the C stack rather than sys.getrecursionlimit(),
+        # so use depth 120000 (240 KB << MAX_FRAME_BYTES) and assert non-vacuously that json.loads raises RecursionError.
+        deep_nested_bytes = (("[" * 120000) + ("]" * 120000) + "\n").encode("utf-8")
         with pytest.raises(RecursionError):
             json.loads(deep_nested_bytes)
         for non_abi_frame in (
@@ -1971,7 +1972,17 @@ def test_r56_r57_roundtrip_recovery_and_deep_json_recursion_guards(
             r57_c1 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             r57_c1.settimeout(5.0)
             r57_c1.connect(str(r57_sock))
-            r57_c1.sendall(deep_nested_bytes)
+            r57_send_err: list[BaseException] = []
+
+            def _send_deep_c1() -> None:
+                try:
+                    assert r57_c1 is not None
+                    r57_c1.sendall(deep_nested_bytes)
+                except BaseException as exc:
+                    r57_send_err.append(exc)
+
+            r57_sender = threading.Thread(target=_send_deep_c1, daemon=True)
+            r57_sender.start()
 
             r57_c2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             r57_c2.settimeout(5.0)
@@ -1980,6 +1991,8 @@ def test_r56_r57_roundtrip_recovery_and_deep_json_recursion_guards(
 
             r57_sock.unlink()
             drained_n = warm._drain_backlog(r57_srv, exit_reason="sigterm")
+            r57_sender.join(timeout=5.0)
+            assert not r57_sender.is_alive() and not r57_send_err, r57_send_err
             assert drained_n == 2, drained_n
             r57_rep1 = _read_jsonl_frame(r57_c1)
             r57_rep2 = _read_jsonl_frame(r57_c2)
@@ -2323,8 +2336,8 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
         r67_la.symlink_to(r67_lb)
         r67_lb.symlink_to(r67_la)
         cyclic_root = r67_la / "plugin"
-        with pytest.raises(RuntimeError):
-            cyclic_root.resolve()
+        with pytest.raises((OSError, RuntimeError)):
+            cyclic_root.resolve(strict=True)
         stale_cyc = warm._handle(
             {"type": "ping"},
             cyclic_root,

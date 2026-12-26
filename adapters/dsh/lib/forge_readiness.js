@@ -28,8 +28,29 @@ export const NOT_APPLICABLE_DELAY_MS = 500;
 const PROVIDER_STATES = new Set(['ready', 'unauthenticated', 'unavailable']);
 // Matches Python's exact 28-codepoint `ch != " " and ch.isspace()` set (excludes U+FEFF BOM).
 const NON_ASCII_SPACE_WS = /[\t\n\v\f\r\x1c-\x1f\x85\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
-// Matches pact_harness.paths._has_unsafe_control_char (C0, DEL/C1, line-separator, and bidi controls).
+// Matches pact_harness.paths._has_unsafe_control_char (C0, DEL/C1, line-separator, bidi controls,
+// and unpaired/lone UTF-16 surrogates — preserving valid astral surrogate pairs).
 const UNSAFE_PATH_CONTROLS = /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+
+function hasLoneSurrogate(value) {
+  if (typeof value.isWellFormed === 'function') {
+    return !value.isWellFormed();
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.codePointAt(index);
+    if (code >= 0xd800 && code <= 0xdfff) {
+      return true;
+    }
+    if (code > 0xffff) {
+      index += 1;
+    }
+  }
+  return false;
+}
+
+function hasUnsafeControlChar(value) {
+  return UNSAFE_PATH_CONTROLS.test(value) || hasLoneSurrogate(value);
+}
 
 /**
  * The bridge-side twin of pact_harness.paths.resolve_state_root (adapter dsh).
@@ -63,7 +84,10 @@ export function resolveStateRoot({ configStateRoot, env = process.env, home } = 
     if (typeof candidate !== 'string') {
       throw new TypeError('pact-dsh: home must be a string');
     }
-    if (UNSAFE_PATH_CONTROLS.test(candidate)) {
+    if (hasLoneSurrogate(candidate)) {
+      throw new TypeError('pact-dsh: home must not contain lone UTF-16 surrogates');
+    }
+    if (hasUnsafeControlChar(candidate)) {
       throw new TypeError('pact-dsh: home must not contain control characters');
     }
     if (NON_ASCII_SPACE_WS.test(candidate)) {
@@ -105,7 +129,10 @@ export function resolveStateRoot({ configStateRoot, env = process.env, home } = 
     if (typeof configStateRoot !== 'string') {
       throw new TypeError('pact-dsh: stateRoot must be a non-empty path');
     }
-    if (UNSAFE_PATH_CONTROLS.test(configStateRoot)) {
+    if (hasLoneSurrogate(configStateRoot)) {
+      throw new TypeError('pact-dsh: stateRoot must not contain lone UTF-16 surrogates');
+    }
+    if (hasUnsafeControlChar(configStateRoot)) {
       throw new TypeError('pact-dsh: stateRoot must not contain control characters');
     }
     if (NON_ASCII_SPACE_WS.test(configStateRoot)) {
@@ -131,7 +158,10 @@ export function resolveStateRoot({ configStateRoot, env = process.env, home } = 
     }
     rawEnv = envObj.PACT_HOME;
   }
-  if (UNSAFE_PATH_CONTROLS.test(rawEnv)) {
+  if (hasLoneSurrogate(rawEnv)) {
+    throw new TypeError('pact-dsh: PACT_HOME must not contain lone UTF-16 surrogates');
+  }
+  if (hasUnsafeControlChar(rawEnv)) {
     throw new TypeError('pact-dsh: PACT_HOME must not contain control characters');
   }
   if (NON_ASCII_SPACE_WS.test(rawEnv)) {

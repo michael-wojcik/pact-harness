@@ -1462,12 +1462,26 @@ def test_corrupt_existing_config_refuses_reinstall_until_reset(tmp_path: Path) -
     assert json.loads(ws_reinstalled.config_path.read_text(encoding="utf-8"))["mode"] == "shadow"
 
     # 2) Global reinstall raises AntigravityInstallError (not RecursionError) on deeply nested config.
+    #    (Python 3.12 _json hits RecursionError -> "is unreadable"; Python 3.14 iterative _json
+    #    parses the list -> "is not a JSON object". Both fail closed with --reset; also exercise
+    #    explicit RecursionError directly so the RecursionError guard stays covered on Python 3.14.)
+    from unittest import mock as _mock
+
+    real_json_loads = json.loads
+
+    def _loads_recursion_on_nested(text: str, *args: object, **kwargs: object) -> object:
+        if text == deeply_nested:
+            raise RecursionError("simulated recursion depth")
+        return real_json_loads(text, *args, **kwargs)  # type: ignore[arg-type]
+
     global_home = tmp_path / "r35-s1-global"
     global_first = install_antigravity(
         source, scope="global", antigravity_home=global_home, include_skills=False, include_mcp=False
     )
     global_first.config_path.write_text(deeply_nested, encoding="utf-8")
-    with pytest.raises(AntigravityInstallError, match="is unreadable.*--reset"):
+    with pytest.raises(
+        AntigravityInstallError, match=r"(?:is unreadable|is not a JSON object).*--reset"
+    ):
         install_antigravity(
             source,
             scope="global",
@@ -1475,13 +1489,35 @@ def test_corrupt_existing_config_refuses_reinstall_until_reset(tmp_path: Path) -
             include_skills=False,
             include_mcp=False,
         )
+    with _mock.patch(
+        "pact_harness.install._antigravity_fs.json.loads",
+        side_effect=_loads_recursion_on_nested,
+    ):
+        with pytest.raises(AntigravityInstallError, match=r"is unreadable.*--reset"):
+            install_antigravity(
+                source,
+                scope="global",
+                antigravity_home=global_home,
+                include_skills=False,
+                include_mcp=False,
+            )
 
     # 3) Uninstall raises AntigravityInstallError (not RecursionError) on deeply nested manifest.
     (global_first.plugin_dir / MANIFEST_NAME).write_text(deeply_nested, encoding="utf-8")
     with pytest.raises(
-        AntigravityInstallError, match="is unreadable.*refusing to modify unverified directory"
+        AntigravityInstallError,
+        match=r"(?:is unreadable|is not a JSON object).*refusing to modify unverified directory",
     ):
         uninstall_antigravity(scope="global", antigravity_home=global_home)
+    with _mock.patch(
+        "pact_harness.install._antigravity_fs.json.loads",
+        side_effect=_loads_recursion_on_nested,
+    ):
+        with pytest.raises(
+            AntigravityInstallError,
+            match=r"is unreadable.*refusing to modify unverified directory",
+        ):
+            uninstall_antigravity(scope="global", antigravity_home=global_home)
 
 
 # ---------------------------------------------------------------------------
@@ -2889,6 +2925,126 @@ def test_r03_blk03_mode_transition_gate_reconciliation_all_four_paths(tmp_path: 
     cfg_shadow_e = load_bridge_config(shadow_after_e.config_path)
     assert mode_of("bootstrap_gate", cfg_shadow_e) == "shadow"
     assert mode_of("git_commit_check", cfg_shadow_e) == "enforce"
+
+    # (f) COLD-R109-S1: direct hand-edited mode="off" + dead gates/enforceGates ->
+    #     --mode shadow or --mode enforce MUST clear stale inert entries immediately
+    #     so 1-step transition matches 2-step (plain reinstall -> --mode ...) and NEVER
+    #     silently activates dead "enforce" overrides or suppresses default git_commit_check
+    #     restoration or Tier T2 auto-pinning.
+    agy_f_sh = tmp_path / "agy-f-cold-r109-s1-shadow"
+    init_f_sh = install_antigravity(
+        source, antigravity_home=agy_f_sh, mode="off", include_skills=False, include_mcp=False
+    )
+    raw_f_sh = json.loads(init_f_sh.config_path.read_text(encoding="utf-8"))
+    raw_f_sh["mode"] = "off"
+    raw_f_sh["enforceGates"] = ["bootstrap_gate"]
+    raw_f_sh["gates"] = {
+        "bootstrap_gate": "enforce",
+        "git_commit_check": "shadow",
+        "worktree_guard": "off",
+    }
+    init_f_sh.config_path.write_text(json.dumps(raw_f_sh, indent=2) + "\n", encoding="utf-8")
+
+    preflight_install_destination(
+        scope="global",
+        antigravity_home=agy_f_sh,
+        plugin_root=source,
+        mode="shadow",
+        include_skills=False,
+        include_mcp=False,
+    )
+    direct_sh = install_antigravity(
+        source, antigravity_home=agy_f_sh, mode="shadow", include_skills=False, include_mcp=False
+    )
+    assert direct_sh.mode == "shadow"
+    assert direct_sh.gates == {}
+    assert direct_sh.enforce_gates == ("git_commit_check",)
+    assert any(
+        "prior mode='off' cleared stale inert" in note
+        and "bootstrap_gate" in note
+        and "git_commit_check" in note
+        and "worktree_guard" in note
+        for note in direct_sh.notes
+    ), direct_sh.notes
+    cfg_direct_sh = load_bridge_config(direct_sh.config_path)
+    assert mode_of("bootstrap_gate", cfg_direct_sh) == "shadow"
+    assert mode_of("git_commit_check", cfg_direct_sh) == "enforce"
+    assert mode_of("worktree_guard", cfg_direct_sh) == "shadow"
+
+    agy_f_enf = tmp_path / "agy-f-cold-r109-s1-enforce"
+    init_f_enf = install_antigravity(
+        source, antigravity_home=agy_f_enf, mode="off", include_skills=False, include_mcp=False
+    )
+    raw_f_enf = json.loads(init_f_enf.config_path.read_text(encoding="utf-8"))
+    raw_f_enf["mode"] = "off"
+    raw_f_enf["enforceGates"] = ["bootstrap_gate"]
+    raw_f_enf["gates"] = {
+        "dispatch_gate": "enforce",
+        "bootstrap_gate": "off",
+    }
+    init_f_enf.config_path.write_text(json.dumps(raw_f_enf, indent=2) + "\n", encoding="utf-8")
+
+    preflight_install_destination(
+        scope="global",
+        antigravity_home=agy_f_enf,
+        plugin_root=source,
+        mode="enforce",
+        include_skills=False,
+        include_mcp=False,
+    )
+    direct_enf = install_antigravity(
+        source, antigravity_home=agy_f_enf, mode="enforce", include_skills=False, include_mcp=False
+    )
+    assert direct_enf.mode == "enforce"
+    assert direct_enf.enforce_gates == ()
+    assert direct_enf.gates == {
+        "acceptance_stall_launcher": "shadow",
+        "dispatch_gate": "shadow",
+        "merge_guard_pre": "shadow",
+    }
+    assert any(
+        "prior mode='off' cleared stale inert" in note
+        and "dispatch_gate" in note
+        and "bootstrap_gate" in note
+        for note in direct_enf.notes
+    ), direct_enf.notes
+    cfg_direct_enf = load_bridge_config(direct_enf.config_path)
+    assert mode_of("dispatch_gate", cfg_direct_enf) == "shadow"
+    assert mode_of("bootstrap_gate", cfg_direct_enf) == "enforce"
+
+    # Explicit CLI --enforce-gate dispatch_gate over hand-edited mode="off" still honors opt-in
+    init_f_enf.config_path.write_text(json.dumps(raw_f_enf, indent=2) + "\n", encoding="utf-8")
+    opt_in_enf = install_antigravity(
+        source,
+        antigravity_home=agy_f_enf,
+        mode="enforce",
+        enforce_gates=("dispatch_gate",),
+        include_skills=False,
+        include_mcp=False,
+    )
+    assert opt_in_enf.gates["dispatch_gate"] == "enforce"
+    assert "bootstrap_gate" not in opt_in_enf.gates
+
+    # Unknown typo in hand-edited mode="off" gates still fails closed before clearing
+    bad_off_cfg = dict(raw_f_enf)
+    bad_off_cfg["gates"] = {"totally_bogus_gate": "enforce"}
+    init_f_enf.config_path.write_text(json.dumps(bad_off_cfg, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(AntigravityInstallError, match='unknown gate "totally_bogus_gate"'):
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=agy_f_enf,
+            mode="shadow",
+            include_skills=False,
+            include_mcp=False,
+        )
+    with pytest.raises(AntigravityInstallError, match='unknown gate "totally_bogus_gate"'):
+        install_antigravity(
+            source,
+            antigravity_home=agy_f_enf,
+            mode="shadow",
+            include_skills=False,
+            include_mcp=False,
+        )
 
 
 def test_cold_r03_n9_install_venv_with_conflicting_scope_flags_exits_usage_without_creating_venv(
@@ -6959,8 +7115,9 @@ def test_r13_n1_and_n3_shadow_snapshot_prevents_promotion_and_no_skills_step2_tr
 
     source = pin_plugin_root()
 
-    # R13-N1(a): {"mode": "off", "gates": {"git_commit_check": "shadow"}} + --mode shadow
-    #            must NOT promote git_commit_check into enforceGates
+    # R13-N1(a) / COLD-R109-S1: hand-edited {"mode": "off", "gates": {"git_commit_check": "shadow"}}
+    #            + --mode shadow clears the stale inert mode="off" override and restores default
+    #            ("git_commit_check",), matching 2-step (plain reinstall -> --mode shadow).
     agy_a = tmp_path / "agy-r13-a"
     first_a = install_antigravity(source, antigravity_home=agy_a, mode="off")
     cfg_a = json.loads(first_a.config_path.read_text(encoding="utf-8"))
@@ -6971,9 +7128,13 @@ def test_r13_n1_and_n3_shadow_snapshot_prevents_promotion_and_no_skills_step2_tr
 
     sh_a = install_antigravity(source, antigravity_home=agy_a, mode="shadow")
     assert sh_a.mode == "shadow"
-    assert sh_a.enforce_gates == ()
+    assert sh_a.enforce_gates == ("git_commit_check",)
     assert sh_a.gates == {}
-    assert mode_of("git_commit_check", load_bridge_config(sh_a.config_path)) == "shadow"
+    assert any(
+        "prior mode='off' cleared stale inert" in note and "git_commit_check" in note
+        for note in sh_a.notes
+    ), sh_a.notes
+    assert mode_of("git_commit_check", load_bridge_config(sh_a.config_path)) == "enforce"
 
     # R13-N1(b): {"mode": "shadow", "enforceGates": ["dispatch_gate"], "gates": {"git_commit_check": "shadow"}}
     #            + --mode shadow removes dispatch_gate without silently promoting git_commit_check
@@ -9799,14 +9960,20 @@ def test_r17_s2_and_s3_installed_plugin_zero_broken_markdown_links_across_all_mo
 
     from pact_harness.install.antigravity import _shift_wrapped_skill_links
 
-    # Unit check on fenced code block, inline code span, backticked label, URL, and anchor preservation
+    # Unit check on fenced code block, inline code span, backticked label, URL, anchor,
+    # and repo-root-relative workspace plugin path preservation (COLD-R109-S2)
     sample_md = (
         "See [`pact-teachback`](../pact-teachback/SKILL.md#action) and "
         "[algedonic](../../protocols/algedonic.md) and "
         "[pyramid](references/test-pyramid.md) and "
         "[orch](../../commands/orchestrate.md#top) and "
+        "[ws-root](.agents/plugins/pact) and "
+        "[ws-hook](.agents/plugins/pact/hooks/shared/foo.py#top) and "
+        "[ws-dot](./.agents/plugins/pact/skills/pact-memory/SKILL.md) and "
+        "[ws-other](.agents/plugins/pact-other/foo.md) and "
         "[ext](https://example.com/a) and [anc](#local) and "
-        "`[inline-code](../not-a-link.md)`.\n"
+        "`[inline-code](../not-a-link.md)` and "
+        "`[inline-ws](.agents/plugins/pact/hooks/bar.py)`.\n"
         "```markdown\n"
         "[inside-fence](../../protocols/algedonic.md)\n"
         "```\n"
@@ -9822,11 +9989,27 @@ def test_r17_s2_and_s3_installed_plugin_zero_broken_markdown_links_across_all_mo
     assert "[algedonic](../../../protocols/algedonic.md)" in shifted
     assert "[pyramid](test-pyramid.md)" in shifted
     assert "[orch](../../pact-orchestrate/SKILL.md#top)" in shifted
+    assert "[ws-root](.agents/plugins/pact)" in shifted
+    assert "[ws-hook](.agents/plugins/pact/hooks/shared/foo.py#top)" in shifted
+    assert "[ws-dot](.agents/plugins/pact/skills/pact-memory/SKILL.md)" in shifted
+    assert "[ws-other](../.agents/plugins/pact-other/foo.md)" in shifted
+    assert "../.agents/plugins/pact)" not in shifted
+    assert "../.agents/plugins/pact/" not in shifted
     assert "[ext](https://example.com/a)" in shifted
     assert "[anc](#local)" in shifted
     assert "`[inline-code](../not-a-link.md)`" in shifted
+    assert "`[inline-ws](.agents/plugins/pact/hooks/bar.py)`" in shifted
     assert "[inside-fence](../../protocols/algedonic.md)" in shifted
     assert "[inside-tilde](../pact-teachback/SKILL.md)" in shifted
+
+    shifted_inline = _shift_wrapped_skill_links(
+        sample_md,
+        command_stem_map={"orchestrate": "pact-orchestrate"},
+        include_inline_code=True,
+    )
+    assert "`[inline-code](../../not-a-link.md)`" in shifted_inline
+    assert "`[inline-ws](.agents/plugins/pact/hooks/bar.py)`" in shifted_inline
+    assert "../.agents/plugins/pact/" not in shifted_inline
 
     def _strip_fenced_blocks(text: str) -> str:
         kept: list[str] = []
@@ -13577,7 +13760,10 @@ def test_r43_c_b2_source_symlink_containment_blocks_agents_commands_and_hooks(
         shutil.copytree(source, loop_src, symlinks=True)
         (loop_src / rel_loop).symlink_to("loop.md")
         loop_home = tmp_path / f"r64-s1-{loop_label}-global"
-        with pytest.raises(AntigravityInstallError, match="Symlink loop"):
+        with pytest.raises(
+            AntigravityInstallError,
+            match=r"Symlink loop|Too many levels of symbolic links",
+        ):
             preflight_install_destination(
                 scope="global",
                 plugin_root=loop_src,
@@ -13585,7 +13771,10 @@ def test_r43_c_b2_source_symlink_containment_blocks_agents_commands_and_hooks(
                 include_mcp=False,
                 include_skills=True,
             )
-        with pytest.raises(AntigravityInstallError, match="Symlink loop"):
+        with pytest.raises(
+            AntigravityInstallError,
+            match=r"Symlink loop|Too many levels of symbolic links",
+        ):
             install_antigravity(
                 loop_src,
                 scope="global",
@@ -13694,6 +13883,15 @@ def test_r43_c_b2_source_symlink_containment_blocks_agents_commands_and_hooks(
         _copy_skill_tree(
             source / "hooks", tmp_path / "r65-s1-dst-c", containment_root=loop_anc
         )
+
+    # (e) R109-TEST-B1 / R109-SEC-L3: cyclic installed_plugin_dir in _installed_plugin_base
+    #     rejects ELOOP across BOTH Python 3.12 and Python 3.14+
+    from pact_harness.install._antigravity_render import _installed_plugin_base
+
+    with pytest.raises(AntigravityInstallError, match="cannot resolve plugin directory"):
+        _installed_plugin_base(loop_anc, portable_workspace=False)
+    with pytest.raises(AntigravityInstallError, match="cannot resolve plugin directory"):
+        _installed_plugin_base(loop_anc / "sub", portable_workspace=False)
 
 
 def test_r43_c_n1_installed_markdown_fragment_anchors_resolve_to_split_references(
@@ -14864,6 +15062,99 @@ def test_r45_c_s3_n2_rerender_wrapped_stub_no_depth3_links_and_outline_commonmar
     assert "(guide.md)" in installed_full
     assert "(../../pact-orchestrate/references/full.md#agent-stall-detection)" in installed_full
 
+    # 1b) COLD-R109-S2: workspace (--scope workspace) wrapped skills MUST preserve repo-root-relative
+    #     .agents/plugins/pact/... links verbatim in references/full.md across BOTH:
+    #     - Path A: wrapped vendored skill (>24 KB)
+    #     - Path B: Step 8c late-wrapped command skill (initially <=24 KB, crosses 24 KB after anchor retarget)
+    ws_s2_synth = tmp_path / "cold-r109-s2-synth-plugin"
+    shutil.copytree(source, ws_s2_synth, symlinks=True)
+
+    # Path A: >24 KB vendored skill with {plugin_root}/hooks and ${CLAUDE_SKILL_DIR} Markdown links
+    ws_vend_dir = ws_s2_synth / "skills" / "ws-wrapped-vend"
+    (ws_vend_dir / "scripts").mkdir(parents=True)
+    (ws_vend_dir / "scripts" / "run.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+    ws_vend_body = (
+        "# WS Wrapped Vendored\n\n"
+        "See [hook helper]({plugin_root}/hooks/pin_caps.py) and "
+        "[skill runner](${CLAUDE_SKILL_DIR}/scripts/run.py).\n\n"
+        + ("vendored-payload " * 2000)
+        + "\n"
+    )
+    assert len(ws_vend_body.encode("utf-8")) > MAX_SKILL_BODY_BYTES
+    (ws_vend_dir / "SKILL.md").write_text(
+        "---\nname: ws-wrapped-vend\ndescription: Workspace wrapped vendored test\n---\n\n"
+        + ws_vend_body,
+        encoding="utf-8",
+    )
+
+    # Path B: command skill initially <= 24,000 bytes that crosses MAX_SKILL_BODY_BYTES during
+    # Step 8c anchor retargeting (../pact-orchestrate/SKILL.md#agent-stall-detection ->
+    # ../pact-orchestrate/references/full.md#agent-stall-detection adds +10 bytes), triggering
+    # _wrap_newly_oversized_skill -> _shift_wrapped_skill_links(..., include_inline_code=True).
+    ws_cmd_prefix = (
+        "See [hook helper]({plugin_root}/hooks/pin_caps.py), "
+        "`[inline hook]({plugin_root}/hooks/pin_caps.py)`, and "
+        "[stall](orchestrate.md#agent-stall-detection).\n\n"
+    )
+    ws_cmd_probe = Command(
+        name="pact-ws-late",
+        description="Workspace late-wrapped command test",
+        argument_hint="",
+        body=(
+            "See [hook helper](.agents/plugins/pact/hooks/pin_caps.py), "
+            "`[inline hook](.agents/plugins/pact/hooks/pin_caps.py)`, and "
+            "[stall](../pact-orchestrate/SKILL.md#agent-stall-detection).\n\n"
+        ),
+        source=ws_s2_synth / "commands" / "ws-late.md",
+    )
+    from pact_harness.install.antigravity import _render_command_skill_md
+
+    ws_cmd_base_rendered, ws_cmd_base_full = _render_command_skill_md(ws_cmd_probe)
+    assert ws_cmd_base_full is None
+    ws_cmd_pad = (MAX_SKILL_BODY_BYTES - 4) - len(ws_cmd_base_rendered.encode("utf-8"))
+    assert ws_cmd_pad > 0
+    (ws_s2_synth / "commands" / "ws-late.md").write_text(
+        "---\ndescription: Workspace late-wrapped command test\n---\n\n"
+        + ws_cmd_prefix
+        + ("z" * ws_cmd_pad)
+        + "\n",
+        encoding="utf-8",
+    )
+
+    ws_s2_target = tmp_path / "cold-r109-s2-ws"
+    ws_s2_target.mkdir()
+    ws_s2_res = install_antigravity(
+        ws_s2_synth,
+        scope="workspace",
+        target=ws_s2_target,
+        include_skills=True,
+        include_mcp=False,
+    )
+    # Path A verification
+    ws_vend_full = (
+        ws_s2_res.plugin_dir / "skills" / "ws-wrapped-vend" / "references" / "full.md"
+    ).read_text(encoding="utf-8")
+    assert "[hook helper](.agents/plugins/pact/hooks/pin_caps.py)" in ws_vend_full
+    assert (
+        "[skill runner](.agents/plugins/pact/skills/ws-wrapped-vend/scripts/run.py)"
+        in ws_vend_full
+    )
+    assert "../.agents/plugins/pact" not in ws_vend_full
+
+    # Path B verification (confirmed late-wrapped during Step 8c)
+    ws_cmd_full_path = (
+        ws_s2_res.plugin_dir / "skills" / "pact-ws-late" / "references" / "full.md"
+    )
+    assert ws_cmd_full_path.is_file(), "expected Step 8c late-wrapping of pact-ws-late"
+    ws_cmd_full = ws_cmd_full_path.read_text(encoding="utf-8")
+    assert "[hook helper](.agents/plugins/pact/hooks/pin_caps.py)" in ws_cmd_full
+    assert "`[inline hook](.agents/plugins/pact/hooks/pin_caps.py)`" in ws_cmd_full
+    assert (
+        "[stall](../../pact-orchestrate/references/full.md#agent-stall-detection)"
+        in ws_cmd_full
+    )
+    assert "../.agents/plugins/pact" not in ws_cmd_full
+
     # 2) R45-C-S3 / R45-S2 (b): digit-boundary 99,995 -> 100,005 refresh with depth-3 links in
     #    BOTH title AND overview of references/full.md must NOT leak any depth-3 link into SKILL.md!
     broot = tmp_path / "r45-s3-digit-boundary"
@@ -15057,7 +15348,11 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
             s1_cfg.pop("warmWorker", None)
         s1_installed.config_path.write_text(json.dumps(s1_cfg, indent=2) + "\n", encoding="utf-8")
 
-    s1_tmp_dir_base = "/tmp" if Path("/tmp").is_dir() else None
+    s1_tmp_dir_base = (
+        "/tmp"
+        if len(_tempfile.gettempdir()) > 40 and Path("/tmp").is_dir() and os.access("/tmp", os.W_OK)
+        else None
+    )
     with (
         _tempfile.TemporaryDirectory(prefix="ag-s1-", dir=s1_tmp_dir_base) as s1_tmp_str,
         _contextlib.ExitStack() as s1_stack,
@@ -15397,6 +15692,240 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
                         include_skills=False,
                         include_mcp=False,
                     )
+
+        # (8b) WRM-LEG-01 kill via installer: existing socket with special mode bits
+        #      (0o4600 setuid, 0o2600 setgid, 0o1600 sticky) inside legacy 0o755 pact-harness
+        #      dir with warmWorker=True MUST fail closed in both preflight and install.
+        real_ph_sock_st = os.lstat(s1_ph_sock)
+        _write_s1_ws(s1_ph_sock, warm_worker=True)
+
+        def _stat_matching_ph_leaf(*, mode: int):
+            def _wrapped(path: os.PathLike[str] | str, *args: object, **kwargs: object) -> os.stat_result:
+                if kwargs.get("dir_fd") is not None and str(path) == s1_ph_sock.name:
+                    return _fake_stat(real_ph_sock_st, mode=mode)
+                return real_stat(path, *args, **kwargs)  # type: ignore[arg-type]
+
+            return _wrapped
+
+        for spec_mode in (0o4600, 0o2600, 0o1600):
+            with _mock.patch(
+                "os.stat", side_effect=_stat_matching_ph_leaf(mode=stat.S_IFSOCK | spec_mode)
+            ):
+                with pytest.raises(
+                    AntigravityInstallError, match=r"preserved warmSocket .*overly permissive.*--reset"
+                ):
+                    preflight_install_destination(
+                        scope="global",
+                        antigravity_home=s1_agy_home,
+                        include_skills=False,
+                        include_mcp=False,
+                    )
+                with pytest.raises(
+                    AntigravityInstallError, match=r"preserved warmSocket .*overly permissive.*--reset"
+                ):
+                    install_antigravity(
+                        source,
+                        antigravity_home=s1_agy_home,
+                        include_skills=False,
+                        include_mcp=False,
+                    )
+
+        # (8c) R109-COD-B2 / R109-ARCH-S3 / R109-SEC-L1 / COLD-R108-S1: unpinned stateRoot
+        #      (pact-config.json omits "stateRoot" and no explicit state_root= passed) MUST still
+        #      resolve default stateRoot via resolve_state_root(adapter="antigravity", env=..., home=...)
+        #      for BOTH PACT_HOME and default HOME/.pact, rejecting unsafe intermediate dirs/parents
+        #      while continuing to omit "stateRoot" from rewritten pact-config.json on valid reinstalls.
+        for sr_variant, sr_root, sr_env, sr_home in (
+            (
+                "pact_home",
+                s1_tmp / "unp-ph",
+                {"PACT_HOME": str(s1_tmp / "unp-ph")},
+                None,
+            ),
+            (
+                "default_home",
+                s1_tmp / "unp-home" / ".pact",
+                {"HOME": str(s1_tmp / "unp-home"), "PACT_HOME": ""},
+                s1_tmp / "unp-home",
+            ),
+        ):
+            sr_root.mkdir(parents=True, exist_ok=True)
+            sr_root.chmod(0o700)
+
+            # (i) intermediate symlink under default state root
+            unp_real_sub = s1_tmp / f"unp-real-{sr_variant}"
+            (unp_real_sub / "leaf").mkdir(parents=True)
+            unp_real_sub.chmod(0o700)
+            (unp_real_sub / "leaf").chmod(0o700)
+            (sr_root / "sublink").symlink_to(unp_real_sub, target_is_directory=True)
+            unp_sym_ws = sr_root / "sublink" / "leaf" / "worker.sock"
+
+            # (ii) 0o777 intermediate dir under default state root (leaf is 0o700)
+            unp_777_inter = sr_root / "open777"
+            (unp_777_inter / "leaf").mkdir(parents=True)
+            unp_777_inter.chmod(0o777)
+            (unp_777_inter / "leaf").chmod(0o700)
+            unp_777_ws = unp_777_inter / "leaf" / "worker.sock"
+
+            # (iii) foreign-owned intermediate dir under default state root (mocked os.fstat)
+            unp_for_inter = sr_root / "foreign_inter"
+            (unp_for_inter / "leaf").mkdir(parents=True)
+            unp_for_inter.chmod(0o700)
+            (unp_for_inter / "leaf").chmod(0o700)
+            unp_for_ws = unp_for_inter / "leaf" / "worker.sock"
+            unp_for_st = os.lstat(unp_for_inter)
+            unp_for_key = (unp_for_st.st_dev, unp_for_st.st_ino)
+
+            # (iv) warmWorker: false + 0o755 pact-harness under default state root
+            unp_ph755 = sr_root / "pact-harness"
+            unp_ph755.mkdir(mode=0o755)
+            unp_ph755.chmod(0o755)
+            unp_ph755_ws = unp_ph755 / "worker.sock"
+
+            for bad_unp_ws, bad_unp_ww, bad_unp_pat in (
+                (unp_sym_ws, True, r"preserved warmSocket .*refusing unsafe state directory component.*--reset"),
+                (unp_777_ws, True, r"preserved warmSocket .*overly permissive.*--reset"),
+                (unp_ph755_ws, False, r"preserved warmSocket .*overly permissive.*--reset"),
+            ):
+                _write_s1_ws(bad_unp_ws, state_root=None, warm_worker=bad_unp_ww)
+                with pytest.raises(AntigravityInstallError, match=bad_unp_pat):
+                    preflight_install_destination(
+                        scope="global",
+                        antigravity_home=s1_agy_home,
+                        include_skills=False,
+                        include_mcp=False,
+                        env=sr_env,
+                        home=sr_home,
+                    )
+                with pytest.raises(AntigravityInstallError, match=bad_unp_pat):
+                    install_antigravity(
+                        source,
+                        antigravity_home=s1_agy_home,
+                        include_skills=False,
+                        include_mcp=False,
+                        env=sr_env,
+                        home=sr_home,
+                    )
+
+            _write_s1_ws(unp_for_ws, state_root=None, warm_worker=True)
+
+            def _fstat_foreign_inter(fd: int, _key: tuple[int, int] = unp_for_key) -> os.stat_result:
+                st = real_fstat(fd)
+                if (st.st_dev, st.st_ino) == _key:
+                    return _fake_stat(st, uid=foreign_uid)
+                return st
+
+            with _mock.patch("os.fstat", side_effect=_fstat_foreign_inter):
+                with pytest.raises(
+                    AntigravityInstallError, match=r"preserved warmSocket .*owned by uid.*--reset"
+                ):
+                    preflight_install_destination(
+                        scope="global",
+                        antigravity_home=s1_agy_home,
+                        include_skills=False,
+                        include_mcp=False,
+                        env=sr_env,
+                        home=sr_home,
+                    )
+                with pytest.raises(
+                    AntigravityInstallError, match=r"preserved warmSocket .*owned by uid.*--reset"
+                ):
+                    install_antigravity(
+                        source,
+                        antigravity_home=s1_agy_home,
+                        include_skills=False,
+                        include_mcp=False,
+                        env=sr_env,
+                        home=sr_home,
+                    )
+
+            # Positive contrast: valid unpinned global reinstall succeeds AND still omits "stateRoot"
+            unp_good_dir = sr_root / "goodsub"
+            unp_good_dir.mkdir(mode=0o700)
+            unp_good_dir.chmod(0o700)
+            for ok_unp_ws in (unp_good_dir / "worker.sock", unp_ph755_ws):
+                _write_s1_ws(ok_unp_ws, state_root=None, warm_worker=True)
+                pre_sr = preflight_install_destination(
+                    scope="global",
+                    antigravity_home=s1_agy_home,
+                    include_skills=False,
+                    include_mcp=False,
+                    env=sr_env,
+                    home=sr_home,
+                )
+                assert pre_sr is None, sr_variant
+                ok_unp_res = install_antigravity(
+                    source,
+                    antigravity_home=s1_agy_home,
+                    include_skills=False,
+                    include_mcp=False,
+                    env=sr_env,
+                    home=sr_home,
+                )
+                assert ok_unp_res.state_root is None, sr_variant
+                assert ok_unp_res.warm_socket == ok_unp_ws, sr_variant
+                ok_unp_cfg = json.loads(ok_unp_res.config_path.read_text(encoding="utf-8"))
+                assert "stateRoot" not in ok_unp_cfg, (sr_variant, ok_unp_cfg)
+                assert ok_unp_cfg["warmSocket"] == str(ok_unp_ws)
+
+        # Invalid PACT_HOME fails closed when validating unpinned preserved warmSocket
+        _write_s1_ws(s1_priv_dir / "absent.sock", state_root=None, warm_worker=True)
+        for bad_sr_env in ({"PACT_HOME": "/tmp/bad\x00home"}, {"PACT_HOME": "/tmp/bad\x1bhome"}):
+            with pytest.raises(
+                AntigravityInstallError, match=r"preserved warmSocket .*cannot resolve default stateRoot.*--reset"
+            ):
+                preflight_install_destination(
+                    scope="global",
+                    antigravity_home=s1_agy_home,
+                    include_skills=False,
+                    include_mcp=False,
+                    env=bad_sr_env,
+                )
+            with pytest.raises(
+                AntigravityInstallError, match=r"preserved warmSocket .*cannot resolve default stateRoot.*--reset"
+            ):
+                install_antigravity(
+                    source,
+                    antigravity_home=s1_agy_home,
+                    include_skills=False,
+                    include_mcp=False,
+                    env=bad_sr_env,
+                )
+
+        # Workspace discard contrast (R02-BLK-02): workspace reinstall discards untrusted
+        # warmSocket and keeps pact-config.json free of both warmSocket and stateRoot.
+        s1_ws_repo = s1_tmp / "s1-ws-discard"
+        s1_ws_repo.mkdir()
+        s1_ws_first = install_antigravity(
+            source, scope="workspace", target=s1_ws_repo, include_skills=False, include_mcp=False
+        )
+        s1_ws_cfg = json.loads(s1_ws_first.config_path.read_text(encoding="utf-8"))
+        s1_ws_cfg["warmSocket"] = str(s1_tmp / "unp-ph" / "sublink" / "leaf" / "worker.sock")
+        s1_ws_first.config_path.write_text(json.dumps(s1_ws_cfg, indent=2) + "\n", encoding="utf-8")
+        ws_env = {"PACT_HOME": str(s1_tmp / "unp-ph")}
+        assert (
+            preflight_install_destination(
+                scope="workspace",
+                target=s1_ws_repo,
+                include_skills=False,
+                include_mcp=False,
+                env=ws_env,
+            )
+            is None
+        )
+        s1_ws_re = install_antigravity(
+            source,
+            scope="workspace",
+            target=s1_ws_repo,
+            include_skills=False,
+            include_mcp=False,
+            env=ws_env,
+        )
+        assert s1_ws_re.warm_socket is None
+        assert s1_ws_re.state_root is None
+        s1_ws_re_cfg = json.loads(s1_ws_re.config_path.read_text(encoding="utf-8"))
+        assert "warmSocket" not in s1_ws_re_cfg
+        assert "stateRoot" not in s1_ws_re_cfg
 
         # Positive contrasts: 0o700 custom parent (non-existent leaf & real 0o600 socket),
         # missing parent dir, legacy 0o755 pact-harness parent with warmWorker=True
@@ -16062,6 +16591,28 @@ def test_cycle51_r51_c_b2_safe_home_and_r51_b_s1_empty_home(
     assert _safe_expanduser("~/tmp/foo", "antigravity_home", env={"HOME": str(valid_home)}) == (
         valid_home / "tmp" / "foo"
     )
+    # R109-COD-N2: preserve explicit ValueError detail (surrogates, control chars, NUL,
+    # non-ASCII whitespace) without masking behind generic "unexpandable home prefix"
+    for bad_detail_val, bad_detail_env, expected_detail_pat in (
+        ("~/tmp/foo", {"HOME": "/tmp/bad\x1bhome"}, r"control characters"),
+        ("~/tmp/foo", {"HOME": "/tmp/bad\u00a0home"}, r"non-ASCII-space whitespace"),
+        ("~/tmp/foo", {"HOME": "/tmp/bad\udc80home"}, r"surrogate"),
+        ("/tmp/bad\x00path", {"HOME": str(valid_home)}, r"NUL byte"),
+        ("/tmp/bad\x1bpath", {"HOME": str(valid_home)}, r"control characters"),
+        ("/tmp/bad\u00a0path", {"HOME": str(valid_home)}, r"non-ASCII-space whitespace"),
+    ):
+        with pytest.raises(AntigravityInstallError, match=expected_detail_pat) as detail_exc:
+            _safe_expanduser(bad_detail_val, "antigravity_home", env=bad_detail_env)
+        assert "unexpandable home prefix" not in str(detail_exc.value)
+    # Relative/empty HOME retains both "unexpandable home prefix" and the underlying reason
+    with pytest.raises(
+        AntigravityInstallError, match=r"unexpandable home prefix.*is not absolute"
+    ):
+        _safe_expanduser("~/tmp/foo", "antigravity_home", env={"HOME": "relative-home"})
+    with pytest.raises(
+        AntigravityInstallError, match=r"unexpandable home prefix.*empty or whitespace"
+    ):
+        _safe_expanduser("~/tmp/foo", "antigravity_home", env={"HOME": ""})
     with monkeypatch.context() as mp:
         mp.setenv("HOME", str(valid_home))
         assert _safe_expanduser("~/tmp/foo", "antigravity_home") == valid_home / "tmp" / "foo"

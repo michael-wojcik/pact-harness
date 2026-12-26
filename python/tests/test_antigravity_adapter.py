@@ -20244,7 +20244,14 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
             _validate_warm_socket,
         )
 
-        with tempfile.TemporaryDirectory(prefix="ag-euid-") as euid_tmp:
+        euid_tmp_dir = (
+            "/tmp"
+            if len(tempfile.gettempdir()) > 40 and os.access("/tmp", os.W_OK)
+            else None
+        )
+        with tempfile.TemporaryDirectory(
+            prefix="ag-euid-", dir=euid_tmp_dir
+        ) as euid_tmp:
             euid_sock_dir = Path(euid_tmp) / "p"
             euid_sock_dir.mkdir(mode=0o700)
             os.chmod(euid_sock_dir, 0o700)
@@ -20326,6 +20333,81 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
                         )
             finally:
                 os.close(euid_sock_dir_fd)
+
+            # WRM-LEG-01: _is_missing_or_legacy_private_socket (:446) rejects special mode bits
+            # (0o4600/0o2600/0o1600) on an existing socket inside a legacy 0o755 pact-harness dir
+            # so _validate_warm_socket(..., allow_missing_permissive_owned_parent=True) fails closed.
+            leg_st = Path(euid_tmp) / "leg-st"
+            leg_st.mkdir(mode=0o700)
+            os.chmod(leg_st, 0o700)
+            leg_ph = leg_st / "pact-harness"
+            leg_ph.mkdir(mode=0o755)
+            os.chmod(leg_ph, 0o755)
+            leg_sock = leg_ph / "ag.sock"
+            leg_s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                leg_s.bind(str(leg_sock))
+                os.chmod(leg_sock, 0o600)
+            finally:
+                leg_s.close()
+            leg_fd = os.open(str(leg_ph), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            try:
+                assert _is_missing_or_legacy_private_socket(leg_fd, leg_sock.name) is True
+                assert (
+                    _validate_warm_socket(
+                        leg_sock,
+                        state_root=leg_st,
+                        allow_missing_permissive_owned_parent=True,
+                    )
+                    is False
+                )
+                real_warm_stat = warm_euid_mod.os.stat
+                for special_sock_mode in (0o4600, 0o2600, 0o1600):
+
+                    def _stat_with_special(
+                        p: Any,
+                        *args: Any,
+                        _m: int = special_sock_mode,
+                        **kwargs: Any,
+                    ) -> os.stat_result:
+                        st_res = real_warm_stat(p, *args, **kwargs)
+                        if (
+                            os.fspath(p) == leg_sock.name
+                            and kwargs.get("dir_fd") is not None
+                        ):
+                            return os.stat_result(
+                                (
+                                    stat.S_IFSOCK | _m,
+                                    st_res.st_ino,
+                                    st_res.st_dev,
+                                    st_res.st_nlink,
+                                    st_res.st_uid,
+                                    st_res.st_gid,
+                                    st_res.st_size,
+                                    st_res.st_atime,
+                                    st_res.st_mtime,
+                                    st_res.st_ctime,
+                                )
+                            )
+                        return st_res
+
+                    with monkeypatch.context() as mp_leg_sp:
+                        mp_leg_sp.setattr(warm_euid_mod.os, "stat", _stat_with_special)
+                        assert (
+                            _is_missing_or_legacy_private_socket(leg_fd, leg_sock.name)
+                            is False
+                        ), oct(special_sock_mode)
+                        with pytest.raises(
+                            UnsafeStatePathError,
+                            match="overly permissive warm socket parent mode",
+                        ):
+                            _validate_warm_socket(
+                                leg_sock,
+                                state_root=leg_st,
+                                allow_missing_permissive_owned_parent=True,
+                            )
+            finally:
+                os.close(leg_fd)
     finally:
         os.chmod(ph_leg_files, 0o700)
 
@@ -20419,8 +20501,8 @@ def test_r66_r67_r68_symlink_loop_resolve_nul_identity_and_trailing_space_warm(
     r66_loop_b = r66_loop_root / "b"
     r66_loop_a.symlink_to(r66_loop_b)
     r66_loop_b.symlink_to(r66_loop_a)
-    with pytest.raises(RuntimeError):
-        (r66_loop_a / "proj").resolve()
+    with pytest.raises((OSError, RuntimeError)):
+        (r66_loop_a / "proj").resolve(strict=True)
 
     # (1) _is_same_session_antigravity_board_team returns None cleanly on symlink-loop cwd
     #     AND on symlink-loop canonical_path in legacy-project.json.
@@ -28012,6 +28094,29 @@ def test_cycle51_r51_c_b1_r51_c_s1_and_r51_b_s1_bridge(
             assert "unexpandable home prefix" in cli_err_io.getvalue(), (empty_home, cli_err_io.getvalue())
             roots = bridge_mod._bootstrap_allowed_plugin_roots({}, plugin_root=None)
             assert Path("/.gemini/config/plugins/pact") not in roots, (empty_home, roots)
+
+    # R109-SEC-N1: _expand_path_strict preserves lone-surrogate (and NUL) HOME diagnostics
+    # instead of collapsing them to generic "unexpandable home prefix".
+    for sur_ch in ("\ud800", "\udcff", "\udfff"):
+        with pytest.raises(ValueError) as sur_home_exc:
+            bridge_mod._expand_path_strict(
+                "~/state",
+                label="state_root",
+                env={"HOME": f"/tmp/bad_{sur_ch}_home"},
+            )
+        sur_msg = str(sur_home_exc.value)
+        assert "surrogate" in sur_msg.lower(), sur_msg
+        assert "\ufffd" in sur_msg, sur_msg
+        assert "unexpandable home prefix" not in sur_msg, sur_msg
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in sur_msg)
+    with pytest.raises(ValueError) as nul_home_exc:
+        bridge_mod._expand_path_strict(
+            "~/state",
+            label="state_root",
+            env={"HOME": "/tmp/bad_\x00_home"},
+        )
+    assert "NUL byte" in str(nul_home_exc.value)
+    assert "unexpandable home prefix" not in str(nul_home_exc.value)
 
 
 # ─── Cycle 52 Regressions (Cluster A & Cluster B1 SSOT Isolation) ─────────────

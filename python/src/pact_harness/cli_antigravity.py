@@ -76,11 +76,14 @@ def _safe_print(line: str, *, file: Any = None) -> None:
 
 
 def _resolve_reject_eloop(candidate: Path) -> Path:
-    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14 (R108-COD-B2)."""
+    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14 (R108-COD-B2/R109-COD-B1)."""
     try:
         return candidate.resolve(strict=True)
     except FileNotFoundError:
-        return candidate.resolve(strict=False)
+        resolved = candidate.resolve(strict=False)
+        if hasattr(os.path, "ALLOW_MISSING"):
+            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
+        return resolved
 
 
 def _validate_explicit_cli_path(value: str) -> tuple[Path | None, str | None]:
@@ -446,8 +449,10 @@ def _read_antigravity_activation(
                 )
                 errors.append(msg)
                 return None, msg, errors
-            from .adapters._antigravity_config import UnsafeStatePathError
-            from .adapters._antigravity_state import _assert_safe_regular_state_file
+            from .adapters.antigravity_bridge import (
+                UnsafeStatePathError,
+                _assert_safe_regular_state_file,
+            )
 
             try:
                 _assert_safe_regular_state_file(
@@ -2574,8 +2579,10 @@ def _doctor_antigravity_plugin_with_paths(
                         )
                     config_valid = False
                 elif raw_cfg_warm_socket:
-                    from .adapters._antigravity_config import UnsafeStatePathError
-                    from .adapters._antigravity_warm import _validate_warm_socket
+                    from .adapters.antigravity_bridge import (
+                        UnsafeStatePathError,
+                        _validate_warm_socket,
+                    )
 
                     try:
                         opt_ws = optional_path(
@@ -4710,6 +4717,7 @@ def _validate_antigravity_cli_path(
                 None,
                 f"{field_name} must not be a symlink: {_sanitize_path_display(str(norm_path), bound=240)}",
             )
+        _resolve_reject_eloop(norm_path)
         current = norm_path
         for part in leaf_parts:
             current = current / part
@@ -4719,12 +4727,82 @@ def _validate_antigravity_cli_path(
                     f"{field_name} install path must not be a symlink: "
                     f"{_sanitize_path_display(str(current), bound=240)}",
                 )
-    except (OSError, ValueError) as exc:
+            # Python 3.14 Path.is_symlink() swallows EACCES/ELOOP and returns False;
+            # probe with os.lstat() so unreadable/looped leaf paths still fail closed.
+            try:
+                os.lstat(current)
+            except (FileNotFoundError, NotADirectoryError):
+                pass
+    except (OSError, RuntimeError, ValueError) as exc:
         return (
             None,
             f"{field_name} cannot be inspected: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
         )
     return norm_path, None
+
+
+def _validate_default_antigravity_home(*, plugin_name: str) -> str | None:
+    """Validate default global ``$HOME`` and ``$HOME/.gemini/config`` for install/uninstall (R109-SEC-L3)."""
+    raw_home_env = os.environ.get("HOME")
+    if raw_home_env is not None:
+        if _has_unsafe_path_controls(raw_home_env):
+            return (
+                "HOME must not contain NUL or control/bidi characters: "
+                f"{_sanitize_diagnostic_text(raw_home_env, bound=240)}"
+            )
+        if _has_lone_surrogate(raw_home_env):
+            return (
+                "HOME must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_diagnostic_text(raw_home_env, bound=240)}"
+            )
+        if any(ch != " " and ch.isspace() for ch in raw_home_env):
+            return (
+                "HOME must not contain non-ASCII-space whitespace: "
+                f"{_format_whitespace_display(raw_home_env)}"
+            )
+        if not raw_home_env.strip():
+            return "HOME must be a non-empty absolute path"
+        if ".." in re.split(r"[/\\]", raw_home_env):
+            return (
+                f"HOME must not contain '..' segments: {_sanitize_path_display(raw_home_env, bound=240)}"
+            )
+        if not Path(raw_home_env).is_absolute():
+            return (
+                "HOME must be an absolute path: "
+                f"{_format_whitespace_display(raw_home_env) if raw_home_env != raw_home_env.lstrip() else _sanitize_path_display(raw_home_env, bound=240)}"
+            )
+    try:
+        resolved_home = resolve_safe_home(env=os.environ)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return (
+            f"cannot resolve home directory: {_sanitize_diagnostic_text(str(exc), bound=1024)}"
+        )
+    resolved_home_text = str(resolved_home)
+    if _has_unsafe_path_controls(resolved_home_text):
+        return (
+            "HOME must not contain NUL or control/bidi characters: "
+            f"{_sanitize_diagnostic_text(resolved_home_text, bound=240)}"
+        )
+    if _has_lone_surrogate(resolved_home_text):
+        return (
+            "HOME must not contain lone UTF-16 surrogate characters: "
+            f"{_sanitize_diagnostic_text(resolved_home_text, bound=240)}"
+        )
+    if any(ch != " " and ch.isspace() for ch in resolved_home_text):
+        return (
+            "HOME must not contain non-ASCII-space whitespace: "
+            f"{_format_whitespace_display(resolved_home_text)}"
+        )
+    if ".." in re.split(r"[/\\]", resolved_home_text):
+        return (
+            f"HOME must not contain '..' segments: {_sanitize_path_display(resolved_home_text, bound=240)}"
+        )
+    _, default_home_err = _validate_antigravity_cli_path(
+        resolved_home / ".gemini" / "config",
+        "HOME",
+        leaf_parts=("plugins", plugin_name),
+    )
+    return default_home_err
 
 
 @dataclass(frozen=True)
@@ -4818,74 +4896,8 @@ def _preflight_antigravity_install_args(
                 if env_err is not None:
                     return None, env_err
         if normalized_agy_home is None:
-            raw_home_env = os.environ.get("HOME")
-            if raw_home_env is not None:
-                if _has_unsafe_path_controls(raw_home_env):
-                    return (
-                        None,
-                        "HOME must not contain NUL or control/bidi characters: "
-                        f"{_sanitize_diagnostic_text(raw_home_env, bound=240)}",
-                    )
-                if _has_lone_surrogate(raw_home_env):
-                    return (
-                        None,
-                        "HOME must not contain lone UTF-16 surrogate characters: "
-                        f"{_sanitize_diagnostic_text(raw_home_env, bound=240)}",
-                    )
-                if any(ch != " " and ch.isspace() for ch in raw_home_env):
-                    return (
-                        None,
-                        "HOME must not contain non-ASCII-space whitespace: "
-                        f"{_format_whitespace_display(raw_home_env)}",
-                    )
-                if not raw_home_env.strip():
-                    return None, "HOME must be a non-empty absolute path"
-                if ".." in re.split(r"[/\\]", raw_home_env):
-                    return (
-                        None,
-                        f"HOME must not contain '..' segments: {_sanitize_path_display(raw_home_env, bound=240)}",
-                    )
-                if not Path(raw_home_env).is_absolute():
-                    return (
-                        None,
-                        "HOME must be an absolute path: "
-                        f"{_format_whitespace_display(raw_home_env) if raw_home_env != raw_home_env.lstrip() else _sanitize_path_display(raw_home_env, bound=240)}",
-                    )
-            try:
-                resolved_home = resolve_safe_home(env=os.environ)
-            except (OSError, RuntimeError, ValueError) as exc:
-                return (
-                    None,
-                    f"cannot resolve home directory: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
-                )
-            resolved_home_text = str(resolved_home)
-            if _has_unsafe_path_controls(resolved_home_text):
-                return (
-                    None,
-                    "HOME must not contain NUL or control/bidi characters: "
-                    f"{_sanitize_diagnostic_text(resolved_home_text, bound=240)}",
-                )
-            if _has_lone_surrogate(resolved_home_text):
-                return (
-                    None,
-                    "HOME must not contain lone UTF-16 surrogate characters: "
-                    f"{_sanitize_diagnostic_text(resolved_home_text, bound=240)}",
-                )
-            if any(ch != " " and ch.isspace() for ch in resolved_home_text):
-                return (
-                    None,
-                    "HOME must not contain non-ASCII-space whitespace: "
-                    f"{_format_whitespace_display(resolved_home_text)}",
-                )
-            if ".." in re.split(r"[/\\]", resolved_home_text):
-                return (
-                    None,
-                    f"HOME must not contain '..' segments: {_sanitize_path_display(resolved_home_text, bound=240)}",
-                )
-            _, default_home_err = _validate_antigravity_cli_path(
-                resolved_home / ".gemini" / "config",
-                "HOME",
-                leaf_parts=("plugins", PLUGIN_NAME),
+            default_home_err = _validate_default_antigravity_home(
+                plugin_name=PLUGIN_NAME
             )
             if default_home_err is not None:
                 return None, default_home_err
@@ -5357,6 +5369,13 @@ def _cmd_uninstall_antigravity(args: argparse.Namespace) -> int:
                 if env_err is not None:
                     _safe_print(f"pact: {env_err}", file=sys.stderr)
                     return EXIT_PROBLEM
+        if antigravity_home is None:
+            default_home_err = _validate_default_antigravity_home(
+                plugin_name=PLUGIN_NAME
+            )
+            if default_home_err is not None:
+                _safe_print(f"pact: {default_home_err}", file=sys.stderr)
+                return EXIT_PROBLEM
     elif scope == "workspace":
         raw_target = getattr(args, "target", None)
         target_arg = "." if raw_target is None else raw_target

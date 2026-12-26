@@ -2943,7 +2943,25 @@ def test_r48_s1_corrupt_hooks_json_variants_raise_registry_error_and_keep_doctor
         with pytest.raises(RegistryError) as exc_info:
             HookRegistry.from_plugin_root(case_plugin)
         if label == "deep_recursion":
-            assert "hook registry unreadable:" in str(exc_info.value), str(exc_info.value)
+            # R109-TEST-S2: Python 3.12 hits json.loads RecursionError ("hook registry unreadable:");
+            # Python 3.14's C-stack JSON decoder may parse 12k arrays and fail root-object validation
+            # ("hook registry has no hooks object:"). Also assert RecursionError handling deterministically.
+            assert (
+                "hook registry unreadable:" in str(exc_info.value)
+                or "hook registry has no hooks object:" in str(exc_info.value)
+            ), str(exc_info.value)
+            from pact_harness.runtime import registry as registry_mod
+
+            with monkeypatch.context() as mp_rec_json:
+                mp_rec_json.setattr(
+                    registry_mod.json,
+                    "loads",
+                    lambda _raw: (_ for _ in ()).throw(
+                        RecursionError("maximum recursion depth exceeded")
+                    ),
+                )
+                with pytest.raises(RegistryError, match="hook registry unreadable:"):
+                    HookRegistry.from_plugin_root(case_plugin)
 
         with monkeypatch.context() as mp_doc:
             for var in list(os.environ):

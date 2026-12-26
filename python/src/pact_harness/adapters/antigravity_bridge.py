@@ -2170,6 +2170,17 @@ def _validate_cli_override_value(flag: str, raw_val: str) -> str | None:
     return None
 
 
+def _resolve_reject_eloop(candidate: Path) -> Path:
+    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14."""
+    try:
+        return candidate.resolve(strict=True)
+    except FileNotFoundError:
+        resolved = candidate.resolve(strict=False)
+        if hasattr(os.path, "ALLOW_MISSING"):
+            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
+        return resolved
+
+
 def _validate_cli_config_value(raw_val: str) -> str | None:
     """Validate one CLI ``--config`` path identically to ``load_bridge_config`` (R22-B1 / R50-C-S2 / COLD-R95-B2)."""
     if any(ch != " " and ch.isspace() for ch in raw_val):
@@ -2206,7 +2217,7 @@ def _validate_cli_config_value(raw_val: str) -> str | None:
                 f"invalid --config path: config parent must not contain non-ASCII-space whitespace: {_scrub_json_surrogates(parent_str)!r}"
             )
         if not expanded.parent.is_symlink():
-            resolved_parent_str = str(expanded.resolve().parent)
+            resolved_parent_str = str(_resolve_reject_eloop(expanded).parent)
             _assert_no_control_chars_in_path(resolved_parent_str, "config")
             if any(0xD800 <= ord(ch) <= 0xDFFF for ch in resolved_parent_str):
                 return (

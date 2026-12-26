@@ -749,6 +749,9 @@ test('the bridge and Python resolve one state root from the same environment', (
     { value: custom + '\u2066', pattern: /PACT_HOME must not contain control characters/ },
     { value: custom + '\t', pattern: /PACT_HOME must not contain control characters/ },
     { value: custom + '\u001f', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\ud800', pattern: /PACT_HOME must not contain lone UTF-16 surrogates/ },
+    { value: custom + '\udcff', pattern: /PACT_HOME must not contain lone UTF-16 surrogates/ },
+    { value: custom + '\udfff', pattern: /PACT_HOME must not contain lone UTF-16 surrogates/ },
     { value: '~ ', pattern: /PACT_HOME does not support ~<user> prefixes.*fs-only/ },
     { value: '~nosuchuser_r96_xyz/state', pattern: /PACT_HOME does not support ~<user> prefixes.*fs-only/ },
   ];
@@ -807,6 +810,9 @@ test('the bridge and Python resolve one state root from the same environment', (
     { value: home + '\u202e', pattern: /home must not contain control characters/ },
     { value: home + '\u2066', pattern: /home must not contain control characters/ },
     { value: home + '\u001f', pattern: /home must not contain control characters/ },
+    { value: home + '\ud800', pattern: /home must not contain lone UTF-16 surrogates/ },
+    { value: home + '\udcff', pattern: /home must not contain lone UTF-16 surrogates/ },
+    { value: home + '\udfff', pattern: /home must not contain lone UTF-16 surrogates/ },
     { value: home + '\u00a0', pattern: /home must not contain non-ASCII-space whitespace/ },
     { value: home + '\u2000', pattern: /home must not contain non-ASCII-space whitespace/ },
     { value: '', pattern: /home must not be empty/ },
@@ -889,6 +895,23 @@ test('the bridge and Python resolve one state root from the same environment', (
         'resolveStateRoot must reject C1/bidi control in env.HOME: ' + JSON.stringify(ctrlCh),
       );
     }
+    for (const surCh of ['\ud800', '\udcff', '\udfff']) {
+      assert.throws(
+        () => resolveStateRoot({ env: { HOME: `/tmp/home${surCh}` } }),
+        (err) => {
+          assert.ok(err instanceof TypeError);
+          assert.match(err.message, /home must not contain lone UTF-16 surrogates/);
+          return true;
+        },
+        'resolveStateRoot must reject unpaired UTF-16 surrogate in env.HOME: ' + JSON.stringify(surCh),
+      );
+    }
+    // R109-COD-S2 / R109-ARCH-S2: valid astral surrogate pairs (e.g. emoji) remain accepted.
+    const astralHome = `${customEnvHome}-\u{1f680}`;
+    const astralPact = `${custom}-\u{1f680}`;
+    assert.equal(resolveStateRoot({ env: { HOME: astralHome } }), path.join(astralHome, '.pact'));
+    assert.equal(resolveStateRoot({ env: { PACT_HOME: astralPact }, home: astralHome }), astralPact);
+    assert.equal(resolveStateRoot({ configStateRoot: astralPact, env: {}, home: astralHome }), astralPact);
     process.env.HOME = '';
     const savedAmbientPactHome = process.env.PACT_HOME;
     delete process.env.PACT_HOME;
@@ -978,6 +1001,9 @@ test('an explicit empty or non-string stateRoot is refused, never falling back t
     { value: '/tmp/a\u2029b', pattern: /stateRoot must not contain control characters/ },
     { value: '/tmp/a\u202eb', pattern: /stateRoot must not contain control characters/ },
     { value: '/tmp/a\u2066b', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\ud800b', pattern: /stateRoot must not contain lone UTF-16 surrogates/ },
+    { value: '/tmp/a\udcffb', pattern: /stateRoot must not contain lone UTF-16 surrogates/ },
+    { value: '/tmp/a\udfffb', pattern: /stateRoot must not contain lone UTF-16 surrogates/ },
     { value: '\t', pattern: /stateRoot must not contain control characters/ },
     { value: '/tmp/a\u00a0b', pattern: /stateRoot must not contain non-ASCII-space whitespace/ },
     { value: '\u00a0', pattern: /stateRoot must not contain non-ASCII-space whitespace/ },

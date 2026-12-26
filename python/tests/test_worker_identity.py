@@ -1073,6 +1073,93 @@ def test_a_swapped_in_live_record_is_not_unlinked(
             worker_identity.ensure_adapter_socket_parent(bad_dot_sock, bad_dot_root)
     assert list(r108_dot_root.iterdir()) == []
 
+    # R109-COD-S3 / R109-SEC-L2:
+    # (a) Windows os.sep ("\\") normalization rejects raw "." / ".." segments.
+    for fake_altsep in ("/", None):
+        with monkeypatch.context() as mp_win_sep:
+            mp_win_sep.setattr(worker_identity.os, "sep", "\\")
+            mp_win_sep.setattr(worker_identity.os, "altsep", fake_altsep)
+            with pytest.raises(
+                worker_identity.PrivateDirError,
+                match=r"relative '\.' or '\.\.' segments",
+            ):
+                worker_identity.ensure_adapter_socket_parent(
+                    r"C:\state\sub\..\pact-harness\dsh-1-1.sock",
+                    r"C:\state",
+                )
+            with pytest.raises(
+                worker_identity.PrivateDirError,
+                match=r"relative '\.' or '\.\.' segments",
+            ):
+                worker_identity.ensure_private_dir(r"C:\state\sub\..\priv")
+
+    # (b) ensure_private_dir and write_identity_record reject raw "." / ".." segments before abspath.
+    for bad_priv_dot in (
+        f"{r108_dot_root}/./priv",
+        f"{r108_dot_root}/sub/../priv",
+        "./",
+        "./priv",
+        Path(".."),
+    ):
+        with pytest.raises(
+            worker_identity.PrivateDirError,
+            match=r"relative '\.' or '\.\.' segments",
+        ):
+            worker_identity.ensure_private_dir(bad_priv_dot)
+    assert list(r108_dot_root.iterdir()) == []
+
+    for bad_rec_sock in (
+        f"{s637_dir}/./worker.sock",
+        f"{s637_dir}/sub/../worker.sock",
+    ):
+        with pytest.raises(
+            worker_identity.PrivateDirError,
+            match=r"relative '\.' or '\.\.' segments",
+        ):
+            worker_identity.write_identity_record(bad_rec_sock, root, strict_parent=True)
+
+    # (c) write_identity_record anchors temp creation and os.replace() under the canonical parent
+    #     returned by ensure_private_dir while preserving identity_record_path(socket_path) spelling.
+    r109_phys_parent = tmp_path / "r109-phys-parent"
+    r109_phys_parent.mkdir(mode=0o700)
+    os.chmod(r109_phys_parent, 0o700)
+    r109_alias_root = tmp_path / "r109-alias-root"
+    r109_alias_root.symlink_to(r109_phys_parent, target_is_directory=True)
+    r109_alias_sock = r109_alias_root / "canon-anchor.sock"
+    r109_opened_paths: list[Path] = []
+    r109_replaced_pairs: list[tuple[Path, Path]] = []
+    r109_real_open = worker_identity.os.open
+    r109_real_replace = worker_identity.os.replace
+
+    def _spy_r109_open(path_arg: object, *args: object, **kwargs: object) -> int:
+        p = Path(os.fspath(path_arg))
+        if ".tmp-" in p.name:
+            r109_opened_paths.append(p)
+        return r109_real_open(path_arg, *args, **kwargs)
+
+    def _spy_r109_replace(src_arg: object, dst_arg: object) -> None:
+        r109_replaced_pairs.append((Path(os.fspath(src_arg)), Path(os.fspath(dst_arg))))
+        r109_real_replace(src_arg, dst_arg)
+
+    with monkeypatch.context() as mp_canon_write:
+        mp_canon_write.setattr(
+            worker_identity,
+            "ensure_private_dir",
+            lambda _p, **_kw: r109_phys_parent.resolve(),
+        )
+        mp_canon_write.setattr(worker_identity.os, "open", _spy_r109_open)
+        mp_canon_write.setattr(worker_identity.os, "replace", _spy_r109_replace)
+        written_rec = worker_identity.write_identity_record(
+            r109_alias_sock, root, strict_parent=True
+        )
+    assert written_rec == worker_identity.identity_record_path(r109_alias_sock)
+    assert len(r109_opened_paths) == 1
+    assert r109_opened_paths[0].parent == r109_phys_parent.resolve()
+    assert len(r109_replaced_pairs) == 1
+    assert r109_replaced_pairs[0][0].parent == r109_phys_parent.resolve()
+    assert r109_replaced_pairs[0][1] == r109_phys_parent.resolve() / "canon-anchor.sock.identity.json"
+    assert json.loads(written_rec.read_text(encoding="utf-8"))["socket"] == str(r109_alias_sock)
+
     for abspath_exc in (OSError("getcwd failed"), ValueError("bad \ud800 abspath")):
         with monkeypatch.context() as mp_asp_abs:
             mp_asp_abs.setattr(
@@ -1280,12 +1367,20 @@ def test_r17_n1_stale_findings_for_socket_detects_non_sock_under_worker_dir_and_
 
         # ...while still deduplicating *.sock under pact-harness/ so ag-abc.sock is never emitted twice.
         assert worker_identity.stale_findings_for_socket(dot_sock, root, state_root=state) == []
+
+        # C25-WI-07: embedded-NUL state_root must be caught (ValueError) in the dedupe check
+        # rather than escaping, falling through to inspect dot_sock cleanly.
+        nul_state_findings = worker_identity.stale_findings_for_socket(
+            dot_sock, root, state_root=Path(f"{tmp_path}/bad\x00state")
+        )
+        assert len(nul_state_findings) == 1
+        assert nul_state_findings[0].startswith(f"stale_worker: pid {proc.pid} ({dot_sock}):")
     finally:
         proc.kill()
         proc.wait(timeout=10)
 
-    # R67-S1: Cyclic symlink plugin_root raises TreeUnstableError (never raw RuntimeError)
-    # across all 5 identity inspection entrypoints.
+    # R67-S1 / R109-COD-B1: Cyclic symlink plugin_root (direct and missing/../loop) raises
+    # TreeUnstableError (never raw RuntimeError or silent Py3.14 bypass) across all 5 entrypoints.
     loop_root = tmp_path / "r67-loop"
     loop_root.mkdir()
     loop_a = loop_root / "a"
@@ -1293,20 +1388,28 @@ def test_r17_n1_stale_findings_for_socket_detects_non_sock_under_worker_dir_and_
     loop_a.symlink_to(loop_b)
     loop_b.symlink_to(loop_a)
     cyclic_plugin = loop_a / "plugin"
+    missing_dotdot_cyclic = loop_root / "missing" / ".." / "a"
     with pytest.raises((OSError, RuntimeError)):
         cyclic_plugin.resolve(strict=True)
-    for fn in (
-        worker_identity.tree_stamp,
-        worker_identity.digest_of,
-        worker_identity.tree_digest,
-        worker_identity.pin_identity,
-        worker_identity.identity_payload,
-    ):
-        with pytest.raises(worker_identity.TreeUnstableError):
-            fn(cyclic_plugin)
+    for bad_plugin_root in (cyclic_plugin, loop_a, missing_dotdot_cyclic, missing_dotdot_cyclic / "plugin"):
+        for fn in (
+            worker_identity.tree_stamp,
+            worker_identity.digest_of,
+            worker_identity.tree_digest,
+            worker_identity.pin_identity,
+            worker_identity.identity_payload,
+        ):
+            with pytest.raises(worker_identity.TreeUnstableError):
+                fn(bad_plugin_root)
     assert (
         worker_identity.stale_findings_for_socket(
             cyclic_plugin / "dsh-1-1.sock", root, state_root=loop_a
+        )
+        == []
+    )
+    assert (
+        worker_identity.stale_findings_for_socket(
+            missing_dotdot_cyclic / "dsh-1-1.sock", root, state_root=missing_dotdot_cyclic
         )
         == []
     )

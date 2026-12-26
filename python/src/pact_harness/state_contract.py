@@ -331,12 +331,23 @@ class Resolved:
         return payload
 
 
+def _resolve_reject_eloop(candidate: Path) -> Path:
+    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14."""
+    try:
+        return candidate.resolve(strict=True)
+    except FileNotFoundError:
+        resolved = candidate.resolve(strict=False)
+        if hasattr(os.path, "ALLOW_MISSING"):
+            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
+        return resolved
+
+
 def _kind(path: Path) -> tuple[bool, str, str | None]:
     """Classify a path without following the final symlink for the kind."""
     if path.is_symlink():
         try:
-            return True, "symlink", str(path.resolve())
-        except (OSError, RuntimeError):
+            return True, "symlink", str(_resolve_reject_eloop(path))
+        except (OSError, RuntimeError, ValueError):
             return True, "symlink", None
     if path.is_file():
         return True, "file", None
@@ -496,9 +507,9 @@ def contract_payload(
 def _inside(path: Path, root: Path) -> bool:
     """Whether path resolves at or under root (used by the S2 containment checks)."""
     try:
-        resolved = Path(path).resolve()
-        anchor = Path(root).resolve()
-    except (OSError, RuntimeError):
+        resolved = _resolve_reject_eloop(Path(path))
+        anchor = _resolve_reject_eloop(Path(root))
+    except (OSError, RuntimeError, ValueError):
         return False
     return resolved == anchor or anchor in resolved.parents
 
@@ -506,8 +517,8 @@ def _inside(path: Path, root: Path) -> bool:
 def _safe_resolve_str(path: Path) -> str:
     """Resolve ``path`` for diagnostic formatting without crashing on symlink loops."""
     try:
-        return str(path.resolve())
-    except (OSError, RuntimeError):
+        return str(_resolve_reject_eloop(path))
+    except (OSError, RuntimeError, ValueError):
         return str(path)
 
 
@@ -554,8 +565,8 @@ def contract_problems(
         )
     if pinned.is_symlink():
         try:
-            pinned_target = pinned.resolve()
-        except (OSError, RuntimeError):
+            pinned_target = _resolve_reject_eloop(pinned)
+        except (OSError, RuntimeError, ValueError):
             pinned_target = None
         if pinned_target is not None and not _inside(pinned_target, state):
             problems.append(
@@ -570,8 +581,8 @@ def contract_problems(
             )
         elif canonical.is_file():
             try:
-                resolved_canonical = canonical.resolve()
-            except (OSError, RuntimeError):
+                resolved_canonical = _resolve_reject_eloop(canonical)
+            except (OSError, RuntimeError, ValueError):
                 resolved_canonical = None
             if resolved_canonical is None or pinned_target != resolved_canonical:
                 problems.append(

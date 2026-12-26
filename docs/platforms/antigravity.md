@@ -328,7 +328,7 @@ that the conformance JSONs record `"dshVersion": "agy-1.6.1"` because
 | `grep_search` | `Grep` | `Query` → `pattern`, `SearchPath` → `path` |
 | `google_search` | `WebSearch` | `queries` → space-joined `query` |
 | `read_url_content` | `WebFetch` | `Url` → `url` |
-| `lookup_skill` / `lookup_skills` | `Skill` | `skill_name` / first `skill_names` entry → `skill` (note: live `agy 1.6.1` sessions trigger `pin_marker_writer` via `PreInvocation` slash-command rewrite on `/pact-pin-memory`, `/pact:pact-pin-memory`, `/pact-prune-memory`, and `/pact:pact-prune-memory`; `PostToolUse:Skill` fires only via these legacy IDE aliases) |
+| `lookup_skill` / `lookup_skills` | `Skill` | `skill_name` (or `name`/`skill`) for `lookup_skill`; for `lookup_skills`, prioritizes any pin/prune-memory entry (`pact-pin-memory`, `pact-prune-memory`, or namespaced variants) before falling back to the first non-empty `skill_names` entry (or non-empty string `skill_names`) → `skill` (note: live `agy 1.6.1` sessions trigger `pin_marker_writer` via `PreInvocation` slash-command rewrite on `/pact-pin-memory`, `/pact:pact-pin-memory`, `/pact-prune-memory`, and `/pact:pact-prune-memory`; `PostToolUse:Skill` fires only via these legacy IDE aliases) |
 
 ## Generalized MCP PACT Board & CLI state root
 

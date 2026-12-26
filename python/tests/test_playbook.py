@@ -600,26 +600,26 @@ def test_r43_c_b2_compile_playbook_rejects_escaping_agent_and_command_symlinks(
     assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in read_err_msg)
     assert "\x9b" not in read_err_msg and "\ufffd" in read_err_msg
 
-    for subdir, filename, content, expected_pat, forbidden_ch in (
-        ("agents", "bad\x9b31m.md", "---\nname: a\ndescription: a\n---\nBody.\n", "control or bidi", "\x9b"),
-        ("agents", "bad\u2028.md", "---\nname: a\ndescription: a\n---\nBody.\n", "control or bidi", "\u2028"),
-        ("agents", "bad\u00a0.md", "---\nname: a\ndescription: a\n---\nBody.\n", "non-ASCII-space whitespace", None),
-        ("commands", "bad\x9b31m.md", "---\ndescription: c\n---\nBody.\n", "control or bidi", "\x9b"),
-        ("commands", "bad\u2029.md", "---\ndescription: c\n---\nBody.\n", "control or bidi", "\u2029"),
-        ("commands", "bad\u00a0.md", "---\ndescription: c\n---\nBody.\n", "non-ASCII-space whitespace", None),
-        ("skills/bad\x9b31m", "SKILL.md", "---\nname: s\ndescription: s\n---\nBody.\n", "control or bidi", "\x9b"),
-        ("skills/bad\u2028", "SKILL.md", "---\nname: s\ndescription: s\n---\nBody.\n", "control or bidi", "\u2028"),
-        ("skills/bad\u00a0", "SKILL.md", "---\nname: s\ndescription: s\n---\nBody.\n", "non-ASCII-space whitespace", None),
-        ("protocols", "bad\x9b31m.md", "# Proto\n", "control or bidi", "\x9b"),
-        ("protocols", "bad\u2028.md", "# Proto\n", "control or bidi", "\u2028"),
-        ("protocols", "bad\u00a0.md", "# Proto\n", "non-ASCII-space whitespace", None),
-        ("reference", "bad\x9b31m.md", "# Ref\n", "control or bidi", "\x9b"),
-        ("reference", "bad\u2029.md", "# Ref\n", "control or bidi", "\u2029"),
-        ("reference", "bad\u00a0.md", "# Ref\n", "non-ASCII-space whitespace", None),
-    ):
-        child_root = _make_minimal_plugin(
-            f"child-{subdir.replace('/', '-')}-{abs(hash((subdir, filename))) % 100000}"
+    for idx, (subdir, filename, content, expected_pat, forbidden_ch) in enumerate(
+        (
+            ("agents", "bad\x9b31m.md", "---\nname: a\ndescription: a\n---\nBody.\n", "control or bidi", "\x9b"),
+            ("agents", "bad\u2028.md", "---\nname: a\ndescription: a\n---\nBody.\n", "control or bidi", "\u2028"),
+            ("agents", "bad\u00a0.md", "---\nname: a\ndescription: a\n---\nBody.\n", "non-ASCII-space whitespace", None),
+            ("commands", "bad\x9b31m.md", "---\ndescription: c\n---\nBody.\n", "control or bidi", "\x9b"),
+            ("commands", "bad\u2029.md", "---\ndescription: c\n---\nBody.\n", "control or bidi", "\u2029"),
+            ("commands", "bad\u00a0.md", "---\ndescription: c\n---\nBody.\n", "non-ASCII-space whitespace", None),
+            ("skills/bad\x9b31m", "SKILL.md", "---\nname: s\ndescription: s\n---\nBody.\n", "control or bidi", "\x9b"),
+            ("skills/bad\u2028", "SKILL.md", "---\nname: s\ndescription: s\n---\nBody.\n", "control or bidi", "\u2028"),
+            ("skills/bad\u00a0", "SKILL.md", "---\nname: s\ndescription: s\n---\nBody.\n", "non-ASCII-space whitespace", None),
+            ("protocols", "bad\x9b31m.md", "# Proto\n", "control or bidi", "\x9b"),
+            ("protocols", "bad\u2028.md", "# Proto\n", "control or bidi", "\u2028"),
+            ("protocols", "bad\u00a0.md", "# Proto\n", "non-ASCII-space whitespace", None),
+            ("reference", "bad\x9b31m.md", "# Ref\n", "control or bidi", "\x9b"),
+            ("reference", "bad\u2029.md", "# Ref\n", "control or bidi", "\u2029"),
+            ("reference", "bad\u00a0.md", "# Ref\n", "non-ASCII-space whitespace", None),
         )
+    ):
+        child_root = _make_minimal_plugin(f"child-{subdir.replace('/', '-')}-{idx}")
         target_file = child_root / subdir / filename
         target_file.parent.mkdir(parents=True, exist_ok=True)
         target_file.write_text(content, encoding="utf-8")

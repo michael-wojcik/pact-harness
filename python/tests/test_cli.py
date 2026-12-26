@@ -675,6 +675,96 @@ def test_paths_json_reports_separate_memory(
     assert rc_fhr == cli.EXIT_OK, cap_fhr
     assert fhr_calls == ["cli"], f"expected single find_harness_root call, got {fhr_calls}"
 
+    # R109-COD-S1: when find_harness_root() returns None, _cmd_paths still invokes
+    # find_harness_root() ONCE (never triggering a second paths.find_harness_root() walk),
+    # while still honoring PACT_PLUGIN_ROOT and dev-link precedence.
+    r109_missing_devlink = r107_paths_root / "no-dev-link.json"
+    r109_valid_devlink = r107_paths_root / "dev-link.json"
+    r109_valid_devlink.write_text(
+        json.dumps({"pluginRoot": str(r107_clean_target)}) + "\n",
+        encoding="utf-8",
+    )
+    for fhr_none_lbl, fhr_none_env, expected_pr in (
+        ("none_no_override", {"PACT_DEV_LINK": str(r109_missing_devlink)}, None),
+        (
+            "none_env_override",
+            {
+                "PACT_PLUGIN_ROOT": str(r107_clean_link),
+                "PACT_DEV_LINK": str(r109_missing_devlink),
+            },
+            str(r107_clean_link),
+        ),
+        (
+            "none_devlink_override",
+            {"PACT_DEV_LINK": str(r109_valid_devlink)},
+            str(r107_clean_target),
+        ),
+    ):
+        fhr_none_calls: list[str] = []
+
+        def _spy_cli_fhr_none(*_a: Any, **_kw: Any) -> Path | None:
+            fhr_none_calls.append("cli")
+            return None
+
+        def _spy_paths_fhr_none(*a: Any, **kw: Any) -> Path | None:
+            fhr_none_calls.append("paths")
+            return real_paths_fhr(*a, **kw)
+
+        with monkeypatch.context() as mp_fhr_none:
+            mp_fhr_none.delenv("PACT_PLUGIN_ROOT", raising=False)
+            for ek, ev in fhr_none_env.items():
+                mp_fhr_none.setenv(ek, ev)
+            mp_fhr_none.setattr(cli, "find_harness_root", _spy_cli_fhr_none)
+            mp_fhr_none.setattr(paths, "find_harness_root", _spy_paths_fhr_none)
+            rc_fhr_none = cli.main(["paths", "--json"])
+            cap_fhr_none = capsys.readouterr()
+        assert rc_fhr_none == cli.EXIT_OK, (fhr_none_lbl, cap_fhr_none)
+        doc_fhr_none = json.loads(cap_fhr_none.out)
+        assert doc_fhr_none["harness_root"] is None, (fhr_none_lbl, doc_fhr_none)
+        assert doc_fhr_none["plugin_root"] == expected_pr, (fhr_none_lbl, doc_fhr_none)
+        assert fhr_none_calls == ["cli"], (fhr_none_lbl, fhr_none_calls)
+
+    # C25-CLI-08: find_harness_root() raising OSError/RuntimeError/ValueError in _cmd_paths
+    # fails closed with sanitized "pact: ..." stderr and EXIT_PROBLEM.
+    for fhr_exc_cls in (OSError, RuntimeError, ValueError):
+        with monkeypatch.context() as mp_fhr_exc:
+            mp_fhr_exc.setattr(
+                cli,
+                "find_harness_root",
+                lambda *_a, _cls=fhr_exc_cls, **_kw: (_ for _ in ()).throw(
+                    _cls("harness lookup \x1b[31mMy  Work boom")
+                ),
+            )
+            rc_fhr_exc = cli.main(["paths", "--json"])
+            cap_fhr_exc = capsys.readouterr()
+        assert rc_fhr_exc == cli.EXIT_PROBLEM, (fhr_exc_cls, cap_fhr_exc)
+        assert cap_fhr_exc.out == "", (fhr_exc_cls, cap_fhr_exc)
+        assert cap_fhr_exc.err.startswith("pact: "), (fhr_exc_cls, cap_fhr_exc)
+        assert "harness lookup My  Work boom" in cap_fhr_exc.err, (fhr_exc_cls, cap_fhr_exc)
+        assert "\x1b" not in cap_fhr_exc.err, (fhr_exc_cls, cap_fhr_exc)
+        assert "Traceback" not in cap_fhr_exc.err, (fhr_exc_cls, cap_fhr_exc)
+
+    # R109-COD-B1 / R109-TEST-B1: missing/../loop_a under PACT_PLUGIN_ROOT fails closed on
+    # both Python 3.12 and Python 3.14 (where strict=False silently tolerates ELOOP).
+    r109_p_loop_dir = r107_paths_root / "r109-paths-eloop"
+    r109_p_loop_dir.mkdir()
+    r109_p_loop_a = r109_p_loop_dir / "loop-a"
+    r109_p_loop_b = r109_p_loop_dir / "loop-b"
+    r109_p_loop_a.symlink_to(r109_p_loop_b)
+    r109_p_loop_b.symlink_to(r109_p_loop_a)
+    with monkeypatch.context() as mp_r109_eloop:
+        mp_r109_eloop.setenv(
+            "PACT_PLUGIN_ROOT", str(r109_p_loop_dir / "missing" / ".." / "loop-a")
+        )
+        rc_r109_eloop = cli.main(["paths", "--json"])
+        cap_r109_eloop = capsys.readouterr()
+    assert rc_r109_eloop == cli.EXIT_PROBLEM, cap_r109_eloop
+    assert cap_r109_eloop.out == "", cap_r109_eloop
+    assert cap_r109_eloop.err.startswith(
+        "pact: invalid PACT_PLUGIN_ROOT: cannot resolve path:"
+    ), cap_r109_eloop
+    assert "Traceback" not in cap_r109_eloop.err, cap_r109_eloop
+
     # Positive control (R108-TEST-B2): ordinary ASCII space in canonical plugin root target passes.
     r108_space_target = r107_paths_root / "clean ascii space" / "pact-plugin"
     (r108_space_target / "hooks").mkdir(parents=True)
@@ -5452,6 +5542,67 @@ def test_cli_uninstall_antigravity_r11_b2_validates_paths_and_refuses_empty_syml
         assert global_manifest.is_file(), f"{label} deleted global plugin!"
         assert ws_manifest.is_file(), f"{label} deleted workspace plugin!"
 
+    # R109-SEC-L3: default global $HOME/.gemini/config validation in _cmd_uninstall_antigravity
+    # rejects ELOOP, symlinked .gemini/config, traversal, relative, empty, and control-char $HOME
+    # with clear errors instead of misreporting "does not exist".
+    un_home_loop_a = tmp_path / "r109-un-home-loop-a"
+    un_home_loop_b = tmp_path / "r109-un-home-loop-b"
+    un_home_loop_a.symlink_to(un_home_loop_b)
+    un_home_loop_b.symlink_to(un_home_loop_a)
+
+    un_dotgem_loop_home = tmp_path / "r109-un-dotgem-loop-home"
+    un_dotgem_loop_home.mkdir()
+    un_dg_a = un_dotgem_loop_home / ".gemini"
+    un_dg_b = un_dotgem_loop_home / ".gemini-loop"
+    un_dg_a.symlink_to(un_dg_b)
+    un_dg_b.symlink_to(un_dg_a)
+
+    un_sym_cfg_home = tmp_path / "r109-un-sym-cfg-home"
+    (un_sym_cfg_home / ".gemini").mkdir(parents=True)
+    (un_sym_cfg_home / ".gemini" / "config").symlink_to(
+        real_agy, target_is_directory=True
+    )
+
+    for bad_home_lbl, bad_home_val, expected_home_frag in (
+        ("eloop_home", str(un_home_loop_a), "home cannot be inspected:"),
+        ("eloop_dot_gemini", str(un_dotgem_loop_home), "home cannot be inspected:"),
+        ("symlink_gemini_config", str(un_sym_cfg_home), "home must not be a symlink:"),
+        ("dotdot_home", f"{home}/sub/../escape", "home must not contain '..' segments:"),
+        ("relative_home", "relative-home", "home must be an absolute path:"),
+        ("empty_home", "", "home must be a non-empty absolute path"),
+        ("ansi_home", f"{home}/\x1b[31mevil", "home must not contain nul or control/bidi"),
+    ):
+        with monkeypatch.context() as mp_un_home:
+            mp_un_home.delenv("ANTIGRAVITY_CONFIG_DIR", raising=False)
+            mp_un_home.setenv("HOME", bad_home_val)
+            rc_un_h = cli.main(["uninstall", "antigravity", "--json"])
+            cap_un_h = capsys.readouterr()
+        assert rc_un_h == cli.EXIT_PROBLEM, (bad_home_lbl, cap_un_h)
+        assert cap_un_h.out == "", (bad_home_lbl, cap_un_h)
+        assert expected_home_frag in cap_un_h.err.lower(), (bad_home_lbl, cap_un_h)
+        assert "does not exist" not in cap_un_h.err.lower(), (bad_home_lbl, cap_un_h)
+        assert "\x1b" not in cap_un_h.err, (bad_home_lbl, cap_un_h)
+        assert "Traceback" not in cap_un_h.err, (bad_home_lbl, cap_un_h)
+        assert global_manifest.is_file(), f"{bad_home_lbl} deleted global plugin!"
+
+    # Positive control: benign symlinked $HOME with real .gemini/config installs and uninstalls cleanly.
+    r109_real_default_home = tmp_path / "r109-real-default-home"
+    r109_real_default_home.mkdir()
+    r109_sym_default_home = tmp_path / "r109-sym-default-home"
+    r109_sym_default_home.symlink_to(r109_real_default_home, target_is_directory=True)
+    with monkeypatch.context() as mp_benign_home:
+        mp_benign_home.delenv("ANTIGRAVITY_CONFIG_DIR", raising=False)
+        mp_benign_home.setenv("HOME", str(r109_sym_default_home))
+        rc_bh_inst = cli.main(
+            ["install", "antigravity", "--no-mcp", "--no-skills", "--json"]
+        )
+        cap_bh_inst = capsys.readouterr()
+        assert rc_bh_inst == cli.EXIT_OK, cap_bh_inst
+        rc_bh_un = cli.main(["uninstall", "antigravity", "--json"])
+        cap_bh_un = capsys.readouterr()
+        assert rc_bh_un == cli.EXIT_OK, cap_bh_un
+        assert json.loads(cap_bh_un.out)["removed"] is True
+
     # COLD-R94-B1: leading-space paths are refused without deleting anything; exact paths remove owned plugins.
     for lead_argv in (
         ["uninstall", "antigravity", "--antigravity-home", f" {real_agy} ", "--json"],
@@ -8821,8 +8972,8 @@ def test_r29_s3_doctor_verifies_hook_shim_nofollow_and_nonempty(
     r66_loop_b = r66_loop_dir / "b"
     r66_loop_a.symlink_to(r66_loop_b)
     r66_loop_b.symlink_to(r66_loop_a)
-    with pytest.raises(RuntimeError):
-        (r66_loop_a / "plugin").resolve()
+    with pytest.raises((OSError, RuntimeError)):
+        (r66_loop_a / "plugin").resolve(strict=True)
 
     # Direct stale_findings_for_socket() guard (worker_identity.py:559-564)
     r66_real_plugin = paths.resolve_plugin_root(env={})
@@ -8840,22 +8991,26 @@ def test_r29_s3_doctor_verifies_hook_shim_nofollow_and_nonempty(
     orig_pact_cfg_text = pact_cfg_path.read_text(encoding="utf-8")
     orig_pact_cfg = json.loads(orig_pact_cfg_text)
     try:
-        # Scenario A: PACT_PLUGIN_ROOT=<loop>/plugin with no pluginRoot in pact-config.json
-        # R107-SEC-L3 rejects the symlink-loop PACT_PLUGIN_ROOT upfront with a sanitized error.
+        # Scenario A: PACT_PLUGIN_ROOT=<loop>/plugin and <dir>/missing/../<loop> (R109-COD-B1)
+        # with no pluginRoot in pact-config.json; R107-SEC-L3 rejects both upfront cleanly.
         cfg_no_pr = {k: v for k, v in orig_pact_cfg.items() if k != "pluginRoot"}
         pact_cfg_path.write_text(json.dumps(cfg_no_pr) + "\n", encoding="utf-8")
-        with monkeypatch.context() as mp_a:
-            mp_a.setenv("PACT_PLUGIN_ROOT", str(r66_loop_a / "plugin"))
-            rc_a = cli.main(["doctor", "--adapter", "antigravity", "--json"])
-            doc_a = json.loads(capsys.readouterr().out)
-            assert rc_a == cli.EXIT_PROBLEM, doc_a
-            ws_a = doc_a["antigravity_plugin"]["warm_socket"]
-            assert Path(ws_a).name == "antigravity.sock", ws_a
-            assert doc_a["plugin_root"] is None, doc_a["plugin_root"]
-            assert any(
-                "plugin root invalid: PACT_PLUGIN_ROOT cannot be resolved:" in e
-                for e in doc_a["errors"]
-            ), doc_a["errors"]
+        for scen_a_lbl, scen_a_pr in (
+            ("direct_loop", r66_loop_a / "plugin"),
+            ("missing_dotdot_loop", r66_loop_dir / "missing" / ".." / "a"),
+        ):
+            with monkeypatch.context() as mp_a:
+                mp_a.setenv("PACT_PLUGIN_ROOT", str(scen_a_pr))
+                rc_a = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                doc_a = json.loads(capsys.readouterr().out)
+                assert rc_a == cli.EXIT_PROBLEM, (scen_a_lbl, doc_a)
+                ws_a = doc_a["antigravity_plugin"]["warm_socket"]
+                assert Path(ws_a).name == "antigravity.sock", (scen_a_lbl, ws_a)
+                assert doc_a["plugin_root"] is None, (scen_a_lbl, doc_a["plugin_root"])
+                assert any(
+                    "plugin root invalid: PACT_PLUGIN_ROOT cannot be resolved:" in e
+                    for e in doc_a["errors"]
+                ), (scen_a_lbl, doc_a["errors"])
 
         # Scenario B: valid pluginRoot + symlink-loop warmSocket in pact-config.json
         # COLD-R107-S1 rejects uninspectable ELOOP warmSocket parent cleanly without RuntimeError.
@@ -10488,7 +10643,11 @@ def test_r46_c_s1_doctor_rejects_relative_and_symlink_warm_socket_and_plugin_roo
         from pact_harness.adapters import _antigravity_state as _ag_state_mod
         from pact_harness.adapters import _antigravity_warm as _ag_warm_mod
 
-        ws_tmp_base = "/tmp" if Path("/tmp").is_dir() else None
+        ws_tmp_base = (
+            "/tmp"
+            if len(_tempfile_mod.gettempdir()) > 40 and os.access("/tmp", os.W_OK)
+            else None
+        )
         with _tempfile_mod.TemporaryDirectory(prefix="pws-", dir=ws_tmp_base) as _short_ws_tmp:
             short_root = Path(_short_ws_tmp)
             custom_0700 = short_root / "c700"
@@ -10598,6 +10757,52 @@ def test_r46_c_s1_doctor_rejects_relative_and_symlink_warm_socket_and_plugin_roo
                         and "overly permissive" in err.lower()
                         for err in doc_ww["errors"]
                     ), (ww_lbl, doc_ww["errors"])
+
+                # C25-CAG-06 & C25-CAG-07: when an unrelated config key (mode="bogus") forces
+                # bridge_cfg is None, fallback warmWorker parsing treats warmWorker=null and
+                # omitted warmWorker/warm_worker as True (accepting legacy 0o755 pact-harness),
+                # while snake_case warm_worker=false rejects legacy 0o755 pact-harness.
+                base_bogus_cfg = {
+                    k: v
+                    for k, v in orig_cfg.items()
+                    if k not in ("warmWorker", "warm_worker")
+                }
+                base_bogus_cfg["mode"] = "bogus"
+                base_bogus_cfg["warmSocket"] = str(ph_0755 / "missing.sock")
+
+                for fb_lbl, fb_extra, expect_ws_ok in (
+                    ("bogus_mode_warmWorker_null", {"warmWorker": None}, True),
+                    ("bogus_mode_warm_worker_omitted", {}, True),
+                    ("bogus_mode_warm_worker_false", {"warm_worker": False}, False),
+                ):
+                    cfg_path.write_text(
+                        json.dumps({**base_bogus_cfg, **fb_extra}, indent=2) + "\n",
+                        encoding="utf-8",
+                    )
+                    rc_fb = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                    doc_fb = json.loads(capsys.readouterr().out)
+                    assert rc_fb == cli.EXIT_PROBLEM, (fb_lbl, doc_fb["errors"])
+                    assert any(
+                        "mode must be one of" in err for err in doc_fb["errors"]
+                    ), (fb_lbl, doc_fb["errors"])
+                    if expect_ws_ok:
+                        assert not any(
+                            "warmSocket" in err
+                            or "warm_socket" in err
+                            or "overly permissive" in err.lower()
+                            for err in doc_fb["errors"]
+                        ), (fb_lbl, doc_fb["errors"])
+                    else:
+                        assert doc_fb["antigravity_plugin"]["config_warm_socket"] is None, (
+                            fb_lbl,
+                            doc_fb["errors"],
+                        )
+                        assert any(
+                            err.startswith("antigravity_config_invalid:")
+                            and ("warmSocket" in err or "warm_socket" in err)
+                            and "overly permissive" in err.lower()
+                            for err in doc_fb["errors"]
+                        ), (fb_lbl, doc_fb["errors"])
 
                 # R108-SEC-M3 parity case 2: CWD or $HOME named pact-harness (0o755) is rejected even with warmWorker=True.
                 cwd_ph = short_root / "cwd-ph-case" / "pact-harness"
@@ -10859,6 +11064,56 @@ def test_r46_c_s1_doctor_rejects_relative_and_symlink_warm_socket_and_plugin_roo
                             and ("sticky" in err or "special mode bits" in err)
                             for err in doc_ss["errors"]
                         ), (oct(leaf_sp_bit), doc_ss["errors"])
+
+                    # WRM-LEG-01: reject ALL 3 special mode bits (0o4600/0o2600/0o1600) on
+                    # legacy_sock inside legacy 0o755 pact-harness with warmWorker=True.
+                    cfg_path.write_text(
+                        json.dumps(
+                            {**orig_cfg, "warmWorker": True, "warmSocket": str(legacy_sock)},
+                            indent=2,
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    for leg_sp_bit in (0o4000, 0o2000, 0o1000):
+                        def _stat_legacy_sock_special(
+                            p: os.PathLike[str] | str,
+                            *,
+                            dir_fd: int | None = None,
+                            follow_symlinks: bool = True,
+                            _bit: int = leg_sp_bit,
+                        ) -> os.stat_result:
+                            st = real_stat(p, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+                            if (
+                                dir_fd is not None
+                                and not follow_symlinks
+                                and os.fspath(p) == legacy_sock.name
+                            ):
+                                fields = list(st)
+                                fields[0] = _stat_mod.S_IFSOCK | _bit | 0o600
+                                return os.stat_result(fields)
+                            return st
+
+                        with monkeypatch.context() as mp_lss:
+                            mp_lss.setattr(_ag_warm_mod.os, "stat", _stat_legacy_sock_special)
+                            rc_lss = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                            doc_lss = json.loads(capsys.readouterr().out)
+                        assert rc_lss == cli.EXIT_PROBLEM, (oct(leg_sp_bit), doc_lss["errors"])
+                        assert doc_lss["antigravity_plugin"]["config_warm_socket"] is None, (
+                            oct(leg_sp_bit),
+                            doc_lss["errors"],
+                        )
+                        assert any(
+                            err.startswith("antigravity_config_invalid:")
+                            and ("warmSocket" in err or "warm_socket" in err)
+                            and "overly permissive" in err.lower()
+                            for err in doc_lss["errors"]
+                        ), (oct(leg_sp_bit), doc_lss["errors"])
+
+                    cfg_path.write_text(
+                        json.dumps({**orig_cfg, "warmSocket": str(live_sock)}, indent=2) + "\n",
+                        encoding="utf-8",
+                    )
 
                     # Reject foreign st_uid on existing 0o600 socket leaf
                     def _stat_foreign_leaf(
@@ -11766,6 +12021,29 @@ def test_r67_s2_migrate_state_handles_python312_symlink_loop_runtime_errors(
     assert rc_m1 == cli.EXIT_PROBLEM, cap_m1
     assert "Traceback" not in cap_m1.err, cap_m1.err
     assert "pact: cannot resolve migrate-state path:" in cap_m1.err, cap_m1.err
+    assert (mig_src / "marker.txt").read_text(encoding="utf-8") == "keep\n"
+
+    # R109-COD-B1 / R109-TEST-B1: missing/../loop_a on migrate-state --dry-run --to fails
+    # closed on both Python 3.12 and Python 3.14 (where strict=False silently tolerates ELOOP).
+    with monkeypatch.context() as mp_m1_dd:
+        mp_m1_dd.setenv("HOME", str(mig_home))
+        mp_m1_dd.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        mp_m1_dd.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+        rc_m1_dd = cli.main(
+            [
+                "migrate-state",
+                "--dry-run",
+                "--from",
+                str(mig_src),
+                "--to",
+                str(tmp_path / "r109-missing" / ".." / mig_loop_a.name),
+            ]
+        )
+        cap_m1_dd = capsys.readouterr()
+    assert rc_m1_dd == cli.EXIT_PROBLEM, cap_m1_dd
+    assert cap_m1_dd.out == "", cap_m1_dd
+    assert "Traceback" not in cap_m1_dd.err, cap_m1_dd.err
+    assert "pact: cannot resolve migrate-state path:" in cap_m1_dd.err, cap_m1_dd.err
     assert (mig_src / "marker.txt").read_text(encoding="utf-8") == "keep\n"
 
     # 5b) Cyclic ~/.claude/pact-memory/memory.db -> guarded pinned.resolve().relative_to()

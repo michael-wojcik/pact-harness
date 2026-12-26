@@ -67,6 +67,24 @@ def _has_unsafe_control_char(text: str) -> bool:
     return bool(_UNSAFE_PATH_CONTROL_RE.search(text))
 
 
+def _scrub_surrogates(text: str) -> str:
+    """Replace lone UTF-16 surrogates (U+D800..U+DFFF) with U+FFFD."""
+    if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
+        return text
+    return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in text)
+
+
+def _resolve_reject_eloop(candidate: Path) -> Path:
+    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14."""
+    try:
+        return candidate.resolve(strict=True)
+    except FileNotFoundError:
+        resolved = candidate.resolve(strict=False)
+        if hasattr(os.path, "ALLOW_MISSING"):
+            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
+        return resolved
+
+
 def resolve_safe_home(
     *,
     env: Mapping[str, str] | None = None,
@@ -85,15 +103,10 @@ def resolve_safe_home(
     ``Path(raw_home).is_absolute()`` is tested on the unstripped string so leading-whitespace
     values like ``HOME=" /tmp/evil"`` fail closed as non-absolute rather than resolving to ``/tmp/evil``.
     """
-    def _scrub(text: str) -> str:
-        if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
-            return text
-        return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in text)
-
     def _validate_home_text(raw: str, *, nul_label: str = "HOME", check_blank: bool = True) -> Path:
         if any(ch != " " and ch.isspace() for ch in raw):
             raise ValueError(
-                f"HOME must not contain non-ASCII-space whitespace: {_scrub(raw)!r}"
+                f"HOME must not contain non-ASCII-space whitespace: {_scrub_surrogates(raw)!r}"
             )
         if check_blank and not raw.strip():
             raise ValueError("HOME is empty or whitespace")
@@ -101,13 +114,15 @@ def resolve_safe_home(
             raise ValueError(f"{nul_label} must not contain NUL byte")
         if any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw):
             raise ValueError(
-                f"HOME must not contain lone UTF-16 surrogates: {_scrub(raw)!r}"
+                f"HOME must not contain lone UTF-16 surrogates: {_scrub_surrogates(raw)!r}"
             )
         if _has_unsafe_control_char(raw):
-            raise ValueError(f"HOME must not contain control characters: {_scrub(raw)!r}")
+            raise ValueError(
+                f"HOME must not contain control characters: {_scrub_surrogates(raw)!r}"
+            )
         candidate = Path(raw)
         if not candidate.is_absolute():
-            raise ValueError(f"home directory {_scrub(raw)!r} is not absolute")
+            raise ValueError(f"home directory {_scrub_surrogates(raw)!r} is not absolute")
         return candidate
 
     if home is not None:
@@ -128,8 +143,6 @@ def resolve_safe_home(
 
     resolved = Path.home()
     resolved_str = str(resolved)
-    if "\x00" in resolved_str:
-        raise ValueError("home directory must not contain NUL byte")
     _validate_home_text(resolved_str, nul_label="home directory", check_blank=False)
     return resolved
 
@@ -146,11 +159,6 @@ def expand_tilde_path_strict(
       - ``ValueError``: NUL byte, C0/DEL/C1/bidi/line-separator control or lone UTF-16 surrogate character, non-ASCII-space whitespace, empty/whitespace/relative/leading-space ``HOME``, or unexpanded/non-absolute ``~`` result.
       - ``RuntimeError`` / ``OSError``: OS/pwd failure when expanding an explicit ``~user`` prefix (e.g. unknown user).
     """
-    def _scrub(text: str) -> str:
-        if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
-            return text
-        return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in text)
-
     raw_text = os.fspath(raw_value)
     if not isinstance(raw_text, str):
         raise ValueError(f"path must be a string or Path, got {type(raw_value).__name__}")
@@ -158,14 +166,16 @@ def expand_tilde_path_strict(
         raise ValueError("path must not contain NUL byte")
     if any(ch != " " and ch.isspace() for ch in raw_text):
         raise ValueError(
-            f"path must not contain non-ASCII-space whitespace: {_scrub(raw_text)!r}"
+            f"path must not contain non-ASCII-space whitespace: {_scrub_surrogates(raw_text)!r}"
         )
     if any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw_text):
         raise ValueError(
-            f"path must not contain lone UTF-16 surrogates: {_scrub(raw_text)!r}"
+            f"path must not contain lone UTF-16 surrogates: {_scrub_surrogates(raw_text)!r}"
         )
     if _has_unsafe_control_char(raw_text):
-        raise ValueError(f"path must not contain control characters: {_scrub(raw_text)!r}")
+        raise ValueError(
+            f"path must not contain control characters: {_scrub_surrogates(raw_text)!r}"
+        )
     if raw_text == "~":
         return resolve_safe_home(env=env, home=home)
     if raw_text.startswith(("~/", "~\\")):
@@ -176,18 +186,21 @@ def expand_tilde_path_strict(
         expanded = Path(raw_text).expanduser()
         expanded_text = str(expanded)
         if "\x00" in expanded_text or expanded_text.startswith("~") or not expanded.is_absolute():
-            raise ValueError(f"unexpandable home prefix {_scrub(raw_text)!r}")
+            raise ValueError(f"unexpandable home prefix {_scrub_surrogates(raw_text)!r}")
         if any(ch != " " and ch.isspace() for ch in expanded_text):
             raise ValueError(
-                f"expanded path must not contain non-ASCII-space whitespace: {_scrub(expanded_text)!r}"
+                "expanded path must not contain non-ASCII-space whitespace: "
+                f"{_scrub_surrogates(expanded_text)!r}"
             )
         if any(0xD800 <= ord(ch) <= 0xDFFF for ch in expanded_text):
             raise ValueError(
-                f"expanded path must not contain lone UTF-16 surrogates: {_scrub(expanded_text)!r}"
+                "expanded path must not contain lone UTF-16 surrogates: "
+                f"{_scrub_surrogates(expanded_text)!r}"
             )
         if _has_unsafe_control_char(expanded_text):
             raise ValueError(
-                f"expanded path must not contain control characters: {_scrub(expanded_text)!r}"
+                "expanded path must not contain control characters: "
+                f"{_scrub_surrogates(expanded_text)!r}"
             )
         return expanded
     return Path(raw_text)
@@ -196,18 +209,18 @@ def expand_tilde_path_strict(
 def is_cwd_or_home(directory: Path) -> bool:
     """True when ``directory`` resolves to the filesystem root, process CWD, or user home directory."""
     try:
-        resolved = directory.resolve()
+        resolved = _resolve_reject_eloop(directory)
     except (OSError, ValueError, RuntimeError):
         return True
     if resolved == Path(resolved.anchor):
         return True
     try:
-        if resolved == Path.cwd().resolve():
+        if resolved == _resolve_reject_eloop(Path.cwd()):
             return True
     except (OSError, ValueError, RuntimeError):
         pass
     try:
-        if resolved == resolve_safe_home().resolve():
+        if resolved == _resolve_reject_eloop(resolve_safe_home()):
             return True
     except (OSError, ValueError, RuntimeError):
         pass
@@ -247,27 +260,26 @@ def _resolve_raw_env_override(raw: str, var_name: str) -> str | None:
     and C0/DEL/C1 or bidi/line-separator control characters are rejected BEFORE checking
     blankness so only empty or pure ASCII-space strings fall back as unset.
     """
-    def _scrub(text: str) -> str:
-        if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
-            return text
-        return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in text)
-
     if "\x00" in raw:
         raise ValueError(f"{var_name} must not contain NUL byte")
     if any(ch != " " and ch.isspace() for ch in raw):
         raise ValueError(
-            f"{var_name} must not contain non-ASCII-space whitespace: {_scrub(raw)!r}"
+            f"{var_name} must not contain non-ASCII-space whitespace: {_scrub_surrogates(raw)!r}"
         )
     if any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw):
         raise ValueError(
-            f"{var_name} must not contain lone UTF-16 surrogates: {_scrub(raw)!r}"
+            f"{var_name} must not contain lone UTF-16 surrogates: {_scrub_surrogates(raw)!r}"
         )
     if _has_unsafe_control_char(raw):
-        raise ValueError(f"{var_name} must not contain control characters: {_scrub(raw)!r}")
+        raise ValueError(
+            f"{var_name} must not contain control characters: {_scrub_surrogates(raw)!r}"
+        )
     if not raw.strip():
         return None
     if raw != raw.lstrip():
-        raise ValueError(f"{var_name} must not have leading whitespace: {_scrub(raw)!r}")
+        raise ValueError(
+            f"{var_name} must not have leading whitespace: {_scrub_surrogates(raw)!r}"
+        )
     return raw
 
 
@@ -477,14 +489,14 @@ def is_temp_root(state_root: Path) -> bool:
     two would break the G-06 lane.
     """
     try:
-        target = Path(state_root).resolve()
-    except (OSError, RuntimeError):
+        target = _resolve_reject_eloop(Path(state_root))
+    except (OSError, RuntimeError, ValueError):
         return False
     bases = [tempfile.gettempdir(), *TEMP_ROOT_CANDIDATES]
     for base in bases:
         try:
-            resolved = Path(base).resolve()
-        except (OSError, RuntimeError):
+            resolved = _resolve_reject_eloop(Path(base))
+        except (OSError, RuntimeError, ValueError):
             continue
         if target == resolved or resolved in target.parents:
             return True

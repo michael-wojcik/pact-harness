@@ -161,6 +161,27 @@ def _validate_existing_private_dir_fd(path: Path, expected_uid: int) -> None:
         raise _private_dir_error(path, str(exc), exc) from exc
 
 
+def _resolve_reject_eloop(candidate: Path) -> Path:
+    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14."""
+    try:
+        return candidate.resolve(strict=True)
+    except FileNotFoundError:
+        resolved = candidate.resolve(strict=False)
+        if hasattr(os.path, "ALLOW_MISSING"):
+            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
+        return resolved
+
+
+def _has_relative_dot_segment(raw_text: str) -> bool:
+    """Return True when ``raw_text`` contains any raw ``.`` or ``..`` path segment."""
+    normalized = raw_text
+    if os.sep and os.sep != "/":
+        normalized = normalized.replace(os.sep, "/")
+    if os.altsep and os.altsep != "/":
+        normalized = normalized.replace(os.altsep, "/")
+    return any(seg in (".", "..") for seg in normalized.split("/"))
+
+
 def ensure_private_dir(path: Path, *, strict_existing: bool = False) -> Path:
     """Create or validate a private worker directory and return its real path.
 
@@ -191,6 +212,11 @@ def ensure_private_dir(path: Path, *, strict_existing: bool = False) -> Path:
         raise _private_dir_error(
             Path(_scrub_surrogates(raw)),
             "path must not contain NUL or lone UTF-16 surrogate characters",
+        )
+    if raw != "." and _has_relative_dot_segment(raw):
+        raise _private_dir_error(
+            Path(raw),
+            "path must not contain relative '.' or '..' segments",
         )
     try:
         abs_raw = os.path.abspath(raw)
@@ -353,12 +379,8 @@ def _entries(root: Path) -> tuple[tuple[str, Path], ...]:
 
 def _resolve_plugin_root(plugin_root: Path) -> Path:
     """Resolve ``plugin_root``, converting OS/loop/NUL errors into ``TreeUnstableError``."""
-    target = Path(plugin_root)
     try:
-        try:
-            return target.resolve(strict=True)
-        except FileNotFoundError:
-            return target.resolve(strict=False)
+        return _resolve_reject_eloop(Path(plugin_root))
     except (OSError, RuntimeError, ValueError) as exc:
         raise TreeUnstableError(f"cannot resolve plugin root {plugin_root}: {exc}") from exc
 
@@ -610,12 +632,7 @@ def ensure_adapter_socket_parent(socket_path: Path, adapter_state_root: Path | s
                 Path(_scrub_surrogates(raw_text)),
                 "path must not contain NUL or lone UTF-16 surrogate characters",
             )
-        raw_parts = (
-            raw_text.replace(os.altsep, "/").split("/")
-            if os.altsep
-            else raw_text.split("/")
-        )
-        if any(seg in (".", "..") for seg in raw_parts):
+        if _has_relative_dot_segment(raw_text):
             raise _private_dir_error(
                 Path(raw_text),
                 "path must not contain relative '.' or '..' segments",
@@ -673,6 +690,24 @@ def write_identity_record(
     """
     if expected_parent is not None and adapter_state_root is None:
         raise TypeError("expected_parent requires adapter_state_root")
+    try:
+        raw_socket_text = os.fspath(socket_path)
+    except TypeError as exc:
+        raise _private_dir_error(
+            Path(str(socket_path)), "socket path is not representable", exc
+        ) from exc
+    if not isinstance(raw_socket_text, str) or not raw_socket_text:
+        raise _private_dir_error(Path(str(socket_path)), "socket path must be non-empty text")
+    if "\x00" in raw_socket_text or any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw_socket_text):
+        raise _private_dir_error(
+            Path(_scrub_surrogates(raw_socket_text)),
+            "path must not contain NUL or lone UTF-16 surrogate characters",
+        )
+    if _has_relative_dot_segment(raw_socket_text):
+        raise _private_dir_error(
+            Path(raw_socket_text),
+            "path must not contain relative '.' or '..' segments",
+        )
     validated_parent: Path | None = None
     if adapter_state_root is not None:
         validated_parent = ensure_adapter_socket_parent(socket_path, adapter_state_root)
@@ -692,13 +727,14 @@ def write_identity_record(
     # callers keep the legacy repair default, while operator-configured paths
     # opt in to strict validation that never chmods an existing directory.
     if adapter_state_root is not None:
-        revalidated_parent = ensure_adapter_socket_parent(socket_path, adapter_state_root)
-        if validated_parent is not None and revalidated_parent != validated_parent:
+        canonical_parent = ensure_adapter_socket_parent(socket_path, adapter_state_root)
+        if validated_parent is not None and canonical_parent != validated_parent:
             raise _private_dir_error(path.parent, "adapter socket parent changed before writing the identity record")
     else:
-        ensure_private_dir(path.parent, strict_existing=strict_parent)
+        canonical_parent = ensure_private_dir(path.parent, strict_existing=strict_parent)
+    target_path = canonical_parent / path.name
     # A SIGKILLed worker cannot remove its own record; reap dead siblings now.
-    _prune_dead_identity_records(socket_path)
+    _prune_dead_identity_records(canonical_parent / Path(socket_path).name)
     safe_payload = _scrub_json_surrogates(payload)
     data = (json.dumps(safe_payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
     euid = os.geteuid()
@@ -708,7 +744,7 @@ def write_identity_record(
     temporary: Path | None = None
     fd: int | None = None
     for _attempt in range(32):
-        candidate = path.with_name(f"{path.name}.tmp-{os.getpid()}-{secrets.token_hex(8)}")
+        candidate = canonical_parent / f"{path.name}.tmp-{os.getpid()}-{secrets.token_hex(8)}"
         try:
             fd = os.open(candidate, base_flags, 0o600)
             temporary = candidate
@@ -738,7 +774,7 @@ def write_identity_record(
         os.fsync(fd)
         os.close(fd)
         fd = None
-        os.replace(temporary, path)
+        os.replace(temporary, target_path)
         temporary = None
     except BaseException:
         if fd is not None:
@@ -1017,16 +1053,8 @@ def stale_findings_for_socket(
     rec_path = identity_record_path(socket_path)
     if state_root is not None:
         try:
-            rec_parent = rec_path.parent
-            try:
-                resolved_rec_parent = rec_parent.resolve(strict=True)
-            except FileNotFoundError:
-                resolved_rec_parent = rec_parent.resolve(strict=False)
-            worker_dir = Path(state_root) / WORKER_DIR
-            try:
-                resolved_worker_dir = worker_dir.resolve(strict=True)
-            except FileNotFoundError:
-                resolved_worker_dir = worker_dir.resolve(strict=False)
+            resolved_rec_parent = _resolve_reject_eloop(rec_path.parent)
+            resolved_worker_dir = _resolve_reject_eloop(Path(state_root) / WORKER_DIR)
             if (
                 resolved_rec_parent == resolved_worker_dir
                 and rec_path.name.endswith(".sock.identity.json")

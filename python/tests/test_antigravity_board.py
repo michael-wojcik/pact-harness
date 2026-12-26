@@ -2373,7 +2373,7 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
     # - serve()'s own except RecursionError guard catches both handle() raising RecursionError
     #   and deeply nested serialization responses while keeping the stdio stream alive.
     deep_stream = io.StringIO(
-        ("[" * 10000 + "]" * 10000)
+        ("[" * 120000 + "]" * 120000)
         + "\n"
         + ('{"jsonrpc":"2.0","id":' + "[" * 1000 + "1" + "]" * 1000 + ',"method":"ping"}')
         + "\n"
@@ -2422,6 +2422,58 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
     assert deep_init_resp["error"]["code"] == -32600
     assert "maximum nesting depth exceeded" in deep_init_resp["error"]["message"]
     assert fresh_server.initialized is False
+
+    # COLD-R109-S3: MCP initialize instructions reflect adapter tier (T0/unknown advisory vs
+    # non-T0 native platform hooks enforcing active PACT gates).
+    ag_init_resp = ag_server.handle(
+        {"jsonrpc": "2.0", "id": 108, "method": "initialize", "params": {}}
+    )
+    assert ag_init_resp is not None
+    ag_instr = ag_init_resp["result"]["instructions"]
+    assert "MCP pact_gate and pact_event calls are advisory;" in ag_instr
+    assert "native platform hooks enforce active PACT gates." in ag_instr
+    assert "pact_team_*, pact_member_*, pact_task_*, and pact_message_*" in ag_instr
+
+    for native_adapter in ("dsh", "kimi-code", "claude-code"):
+        native_resp = server_mod.handle_message(
+            {"jsonrpc": "2.0", "id": 109, "method": "initialize", "params": {}},
+            options=ToolOptions(
+                adapter_id=native_adapter, state_root=ag_server.options.state_root
+            ),
+        )
+        assert native_resp is not None
+        assert native_resp["result"]["instructions"] == ag_instr, native_adapter
+
+    for advisory_adapter in ("mcp", "generic", "nonexistent-adapter-r109"):
+        adv_resp = server_mod.handle_message(
+            {"jsonrpc": "2.0", "id": 110, "method": "initialize", "params": {}},
+            options=ToolOptions(
+                adapter_id=advisory_adapter, state_root=ag_server.options.state_root
+            ),
+        )
+        assert adv_resp is not None
+        adv_instr = adv_resp["result"]["instructions"]
+        assert adv_instr.startswith("PACT gate verdicts are advisory on this platform."), (
+            advisory_adapter,
+            adv_instr,
+        )
+        assert "native platform hooks" not in adv_instr, (advisory_adapter, adv_instr)
+        assert "pact_team_*, pact_member_*, pact_task_*, and pact_message_*" in adv_instr
+
+    with monkeypatch.context() as mp_keyerr:
+        mp_keyerr.setattr(
+            server_mod,
+            "get_adapter",
+            lambda _aid: (_ for _ in ()).throw(KeyError("missing")),
+        )
+        ke_resp = server_mod.handle_message(
+            {"jsonrpc": "2.0", "id": 111, "method": "initialize", "params": {}},
+            options=ag_server.options,
+        )
+        assert ke_resp is not None
+        assert ke_resp["result"]["instructions"].startswith(
+            "PACT gate verdicts are advisory on this platform."
+        )
 
     original_handle = ag_server.handle
 

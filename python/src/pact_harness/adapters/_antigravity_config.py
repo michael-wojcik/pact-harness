@@ -486,6 +486,8 @@ def _expand_path_strict(
         if (
             "must not contain control characters" in exc_text
             or "must not contain non-ASCII-space whitespace" in exc_text
+            or "surrogate" in exc_text.lower()
+            or "must not contain NUL byte" in exc_text
         ):
             raise ValueError(f"invalid {label} path: {scrub_surrogates(exc_text)}") from exc
         raise ValueError(

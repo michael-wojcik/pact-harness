@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, IO, Mapping
 
 from .. import __version__
+from ..adapters.registry import get_adapter
 from .board_journal import _scrub_json_surrogates
 from .tools import TOOL_DEFINITIONS, ToolOptions, call_tool
 
@@ -29,6 +30,28 @@ SUPPORTED_PROTOCOL_VERSIONS = frozenset(
 )
 
 SERVER_NAME = "pact-harness"
+
+
+_ADVISORY_INSTRUCTIONS = (
+    "PACT gate verdicts are advisory on this platform. The pact_team_*, "
+    "pact_member_*, pact_task_*, and pact_message_* tools durably mutate the isolated PACT board."
+)
+
+_NATIVE_HOOKS_INSTRUCTIONS = (
+    "MCP pact_gate and pact_event calls are advisory; native platform hooks enforce active "
+    "PACT gates. The pact_team_*, pact_member_*, pact_task_*, and pact_message_* tools durably "
+    "mutate the isolated PACT board."
+)
+
+
+def _instructions_for_adapter(adapter_id: str) -> str:
+    try:
+        adapter = get_adapter(adapter_id)
+    except (KeyError, NotImplementedError):
+        return _ADVISORY_INSTRUCTIONS
+    if adapter.capabilities.tier.value == "T0":
+        return _ADVISORY_INSTRUCTIONS
+    return _NATIVE_HOOKS_INSTRUCTIONS
 
 
 def _error(request_id: Any, code: int, message: str) -> dict[str, Any]:
@@ -84,10 +107,7 @@ class McpServer:
                         "protocolVersion": version,
                         "capabilities": {"tools": {"listChanged": False}},
                         "serverInfo": {"name": SERVER_NAME, "version": __version__},
-                        "instructions": (
-                            "PACT gate verdicts are advisory on this platform. The pact_team, "
-                            "pact_task, and pact_message tools durably mutate the isolated PACT board."
-                        ),
+                        "instructions": _instructions_for_adapter(self.options.adapter_id),
                     },
                 )
                 self.initialized = True

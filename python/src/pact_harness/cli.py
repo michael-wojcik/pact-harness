@@ -41,6 +41,7 @@ from .paths import (
     find_harness_root,
     plugin_dir,
     plugin_source,
+    read_dev_link,
     resolve_backlog_dir,
     resolve_compat_root,
     resolve_kimi_code_home,
@@ -144,6 +145,9 @@ _HARNESS_HELP_FLAGS = frozenset({"-h", "--help", "-V", "--version"})
 
 _SCHEMA_DIR = Path(__file__).resolve().parent / "contract" / "schema"
 
+_UNSET = object()
+_PATHS_RESOLVE_PLUGIN_ROOT = resolve_plugin_root
+
 
 def _safe_print(line: str, *, file: Any = None) -> None:
     """Print ``line`` without crashing on strict-ASCII streams (R104-COD-N2)."""
@@ -171,11 +175,14 @@ def _has_lone_surrogate(value: str) -> bool:
 
 
 def _resolve_reject_eloop(candidate: Path) -> Path:
-    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14 (R108-COD-B2)."""
+    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14 (R108-COD-B2/R109-COD-B1)."""
     try:
         return candidate.resolve(strict=True)
     except FileNotFoundError:
-        return candidate.resolve(strict=False)
+        resolved = candidate.resolve(strict=False)
+        if hasattr(os.path, "ALLOW_MISSING"):
+            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
+        return resolved
 
 
 def capabilities_for(adapter: str) -> CapabilitySet:
@@ -3342,7 +3349,7 @@ def _cmd_playbook_build(args: argparse.Namespace) -> int:
 
 
 def _plugin_root_from(
-    value: str | None, *, harness_root: Path | None = None
+    value: str | None, *, harness_root: Any = _UNSET
 ) -> Path | None:
     """Resolve an explicit --plugin-root, accepting a repository or a plugin dir.
 
@@ -3357,9 +3364,19 @@ def _plugin_root_from(
         if err is not None or expanded is None:
             raise ValueError(err or "invalid --plugin-root")
         return plugin_dir(expanded)
+    if harness_root is _UNSET:
+        return resolve_plugin_root()
     if harness_root is not None:
         return resolve_plugin_root(harness_root=harness_root)
-    return resolve_plugin_root()
+    # Explicit harness_root=None (R109-COD-S1): caller already ran find_harness_root()
+    # and received None. Preserve any monkeypatched cli.resolve_plugin_root seam or
+    # non-ASCII-space-only PACT_PLUGIN_ROOT override, and otherwise check read_dev_link()
+    # directly so paths.resolve_plugin_root() does not perform a redundant second walk.
+    if resolve_plugin_root is not _PATHS_RESOLVE_PLUGIN_ROOT:
+        return resolve_plugin_root(harness_root=None)
+    if (os.environ.get("PACT_PLUGIN_ROOT") or "").strip(" "):
+        return resolve_plugin_root(harness_root=None)
+    return read_dev_link(env=os.environ)
 
 
 def _resolve_cli_plugin_root(
@@ -3369,7 +3386,7 @@ def _resolve_cli_plugin_root(
         "pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT"
     ),
     allow_missing: bool = False,
-    harness_root: Path | None = None,
+    harness_root: Any = _UNSET,
 ) -> tuple[Path | None, int | None]:
     """Resolve a CLI plugin root, mapping explicit flag errors to EXIT_USAGE and env errors to EXIT_PROBLEM."""
     env_label = "plugin root"
@@ -3400,9 +3417,9 @@ def _resolve_cli_plugin_root(
             env_label = "PACT_PLUGIN_ROOT"
     try:
         plugin_root = (
-            _plugin_root_from(value, harness_root=harness_root)
-            if harness_root is not None
-            else _plugin_root_from(value)
+            _plugin_root_from(value)
+            if harness_root is _UNSET
+            else _plugin_root_from(value, harness_root=harness_root)
         )
     except (ValueError, RuntimeError, OSError) as exc:
         if value is not None:
@@ -3776,8 +3793,6 @@ def _cmd_hook(args: argparse.Namespace) -> int:
 
 def _cmd_migrate_state(args: argparse.Namespace) -> int:
     """Move one state root to another, refusing partial moves."""
-    import shutil
-
     adapter = args.adapter or detect_adapter()
     try:
         source = (

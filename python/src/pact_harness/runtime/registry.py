@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,17 @@ ROOT_TOKEN = "${CLAUDE_PLUGIN_ROOT}/"
 
 class RegistryError(PactHarnessError):
     """The vendored hook registry is missing or malformed."""
+
+
+def _resolve_reject_eloop(candidate: Path) -> Path:
+    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14."""
+    try:
+        return candidate.resolve(strict=True)
+    except FileNotFoundError:
+        resolved = candidate.resolve(strict=False)
+        if hasattr(os.path, "ALLOW_MISSING"):
+            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
+        return resolved
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,7 +240,7 @@ class HookRegistry:
                             f"hook command script path contains NUL byte: {command.command!r}"
                         )
                     try:
-                        script = (plugin_root / relative).resolve()
+                        script = _resolve_reject_eloop(plugin_root / relative)
                     except (OSError, ValueError, RuntimeError) as exc:
                         raise RegistryError(
                             f"hook command script path cannot be resolved: {command.command!r}: {exc}"

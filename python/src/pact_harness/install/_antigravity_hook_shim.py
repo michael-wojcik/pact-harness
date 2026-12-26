@@ -162,6 +162,17 @@ def _expand_tilde_strict(raw_val: str) -> Path:
     return Path(raw_val)
 
 
+def _resolve_reject_eloop(candidate: Path) -> Path:
+    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14."""
+    try:
+        return candidate.resolve(strict=True)
+    except FileNotFoundError:
+        resolved = candidate.resolve(strict=False)
+        if hasattr(os.path, "ALLOW_MISSING"):
+            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
+        return resolved
+
+
 def _safe_expand_config_path(raw_val: str) -> Path | None:
     if _has_non_ascii_whitespace(raw_val) or _LONE_SURROGATE_RE.search(raw_val):
         return None
@@ -178,7 +189,9 @@ def _safe_expand_config_path(raw_val: str) -> Path | None:
         return None
     try:
         resolved_parent = (
-            None if expanded.parent.is_symlink() else expanded.resolve().parent
+            None
+            if expanded.parent.is_symlink()
+            else _resolve_reject_eloop(expanded).parent
         )
     except (OSError, RuntimeError, ValueError):
         return None
@@ -361,7 +374,7 @@ def _valid_python_setting(value: object) -> bool:
             return False
         if exists_on_disk:
             try:
-                resolved = Path(candidate).resolve()
+                resolved = _resolve_reject_eloop(Path(candidate))
                 resolved_st = os.lstat(resolved)
                 is_exec = os.access(resolved, os.X_OK)
             except (OSError, ValueError, RuntimeError):
@@ -519,7 +532,7 @@ def _stdlib_pretooluse_enforced(config_path: Path) -> bool:
         ):
             return True
         if not config_path.parent.is_symlink():
-            resolved_parent_str = str(config_path.resolve().parent)
+            resolved_parent_str = str(_resolve_reject_eloop(config_path).parent)
             if (
                 _UNSAFE_PATH_CONTROL_RE.search(resolved_parent_str)
                 or _LONE_SURROGATE_RE.search(resolved_parent_str)

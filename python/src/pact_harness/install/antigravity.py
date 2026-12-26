@@ -34,7 +34,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Sequence
 
-from ..adapters._antigravity_warm import _validate_warm_socket
 from ..adapters.antigravity_bridge import (
     DEFAULT_ENFORCE_GATES,
     DEFAULT_MODE,
@@ -42,11 +41,12 @@ from ..adapters.antigravity_bridge import (
     INCOMPATIBLE_ENFORCE_GATES,
     MATRIX_GATE_IDS,
     UnsafeStatePathError,
+    _validate_warm_socket,
     assert_no_control_chars_in_path as assert_no_control_chars_in_path,
     optional_path as optional_path,
 )
 from ..errors import VendorError
-from ..paths import find_harness_root
+from ..paths import find_harness_root, resolve_state_root
 from ..playbook.compile import (
     PlaybookError,
     antigravity_platform_notes,
@@ -1233,6 +1233,23 @@ def _reconcile_effective_policy(
 
     if effective_mode == "off":
         effective_enforce_gates = ()
+    elif prior_mode == "off":
+        # COLD-R109-S1: entries inside a prior mode="off" config were inert at
+        # runtime. Clear stale per-gate overrides (and stale enforceGates when
+        # no explicit --enforce-gate was passed) BEFORE shadow/enforce
+        # reconciliation so direct mode="off" -> --mode shadow/--mode enforce
+        # matches the 2-step sequence (plain reinstall -> --mode ...) and never
+        # silently activates dead "enforce" overrides or lets inert entries
+        # suppress default git_commit_check restoration or Tier T2 pinning.
+        if normalized_enforce is None and effective_enforce_gates:
+            effective_enforce_gates = ()
+        if reconciled_gates:
+            cleared_prior_off = sorted(reconciled_gates)
+            reconciled_gates = {}
+            notes.append(
+                "prior mode='off' cleared stale inert per-gate gates override(s): "
+                f"{', '.join(cleared_prior_off)}"
+            )
 
     # R12-S1: in shadow mode (without explicit --enforce-gate), prune any gate
     # from enforceGates whose preserved gates entry explicitly sets "shadow" or
@@ -1570,13 +1587,26 @@ def _validate_preserved_warm_socket(
     *,
     state_root: Path | None = None,
     warm_worker: bool = True,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
 ) -> None:
-    """Validate preserved ``warmSocket`` via runtime ``_validate_warm_socket`` (R108-SEC-M3 / COLD-R108-S1)."""
+    """Validate preserved ``warmSocket`` via runtime ``_validate_warm_socket`` (R108-SEC-M3 / COLD-R108-S1 / R109-COD-B2)."""
     reset_hint = "; run `pact install antigravity --reset` to restore the defaults"
+    validation_state_root = state_root
+    if validation_state_root is None:
+        try:
+            validation_state_root = resolve_state_root(
+                adapter="antigravity", env=env, home=home
+            ).path
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise AntigravityInstallError(
+                f"preserved warmSocket {_sanitize_note_text(warm_path)} is invalid: "
+                f"cannot resolve default stateRoot: {_sanitize_note_text(exc)}{reset_hint}"
+            ) from exc
     try:
         _validate_warm_socket(
             warm_path,
-            state_root=state_root,
+            state_root=validation_state_root,
             allow_missing_permissive_owned_parent=bool(warm_worker),
         )
     except (UnsafeStatePathError, OSError, ValueError) as exc:
@@ -1687,7 +1717,7 @@ def preflight_install_destination(
                 f"{_sanitize_note_text(source)} is not a PACT plugin tree (missing hooks/hooks.json)"
             )
         try:
-            resolved_plugin_root = source.resolve()
+            resolved_plugin_root = source.resolve(strict=True)
         except (OSError, RuntimeError, ValueError) as exc:
             raise AntigravityInstallError(
                 f"cannot resolve pluginRoot {_sanitize_note_text(source)}: {_sanitize_note_text(exc)}"
@@ -1899,6 +1929,8 @@ def preflight_install_destination(
                 normalized_warm,
                 state_root=effective_preflight_state_root,
                 warm_worker=existing_warm_worker,
+                env=env,
+                home=home,
             )
     else:
         (
@@ -2013,7 +2045,7 @@ def install_antigravity(
             f"{_sanitize_note_text(source)} is not a PACT plugin tree (missing hooks/hooks.json)"
         )
     try:
-        resolved_plugin_root = source.resolve()
+        resolved_plugin_root = source.resolve(strict=True)
     except (OSError, RuntimeError, ValueError) as exc:
         raise AntigravityInstallError(
             f"cannot resolve pluginRoot {_sanitize_note_text(source)}: {_sanitize_note_text(exc)}"
@@ -2281,6 +2313,8 @@ def install_antigravity(
                 effective_warm_socket,
                 state_root=effective_state_root,
                 warm_worker=effective_warm_worker,
+                env=env,
+                home=home,
             )
         preserved_python = existing_python
     else:

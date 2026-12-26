@@ -148,13 +148,22 @@ def _safe_expanduser(
         return expand_tilde_path_strict(raw_value, env=env, home=home)
     except ValueError as exc:
         detail = _sanitize_note_text(exc)
-        if "surrogate" in detail.lower():
+        lowered = detail.lower()
+        if "unexpandable home prefix" in lowered or any(
+            token in lowered
+            for token in (
+                "surrogate",
+                "control character",
+                "nul byte",
+                "non-ascii-space whitespace",
+            )
+        ):
             raise AntigravityInstallError(
                 f"cannot expand home directory in {field_name}: {detail}{hint}"
             ) from exc
         raise AntigravityInstallError(
             f"cannot expand home directory in {field_name}: "
-            f"unexpandable home prefix {_sanitize_note_text(raw_text)!r}{hint}"
+            f"unexpandable home prefix {_sanitize_note_text(raw_text)!r} ({detail}){hint}"
         ) from exc
     except (OSError, RuntimeError) as exc:
         raise AntigravityInstallError(
@@ -401,10 +410,21 @@ def _validate_safe_asset_name(name: str, label: str) -> str:
     return name
 
 
+def _resolve_reject_eloop(candidate: Path) -> Path:
+    """Resolve ``candidate`` while rejecting symlink loops across Python 3.12 and 3.14+."""
+    try:
+        return candidate.resolve(strict=True)
+    except FileNotFoundError:
+        resolved = candidate.resolve(strict=False)
+        if hasattr(os.path, "ALLOW_MISSING"):
+            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
+        return resolved
+
+
 def _resolve_contained_asset(asset: Path, source_skill_dir: Path) -> Path:
     """Resolve one vendored skill asset and reject symlinks escaping ``source_skill_dir``."""
     try:
-        resolved_root = source_skill_dir.resolve()
+        resolved_root = _resolve_reject_eloop(source_skill_dir)
         resolved_asset = asset.resolve(strict=True)
     except (OSError, RuntimeError) as exc:
         raise AntigravityInstallError(
@@ -423,12 +443,12 @@ def _is_owned_skill_link(link: Path, roots: Sequence[Path]) -> bool:
     if not link.is_symlink():
         return False
     try:
-        resolved = link.resolve()
+        resolved = _resolve_reject_eloop(link)
     except (OSError, RuntimeError):
         return False
     for root in roots:
         try:
-            resolved.relative_to((root / "skills").resolve())
+            resolved.relative_to(_resolve_reject_eloop(root / "skills"))
             return True
         except (OSError, ValueError, RuntimeError):
             continue
@@ -753,7 +773,7 @@ def normalize_antigravity_python(
                 f"{label} {_sanitize_note_text(candidate_path)!r} is missing or not executable{hint}"
             )
         try:
-            resolved = Path(candidate_path).resolve()
+            resolved = _resolve_reject_eloop(Path(candidate_path))
             resolved_st = os.lstat(resolved)
         except (OSError, ValueError, RuntimeError) as exc:
             raise AntigravityInstallError(
@@ -839,15 +859,32 @@ def _assert_contained_destination(
     action: str,
 ) -> Path:
     """Refuse symlinked/non-directory ``base`` and symlinked ancestors down to ``destination``."""
-    try:
-        base_is_sym = base.is_symlink()
-        base_exists = base.exists()
-        base_is_dir = base.is_dir() if base_exists else False
-    except (OSError, ValueError) as exc:
-        raise AntigravityInstallError(
-            f"{_sanitize_note_text(base)} is invalid ({_sanitize_note_text(exc)}); "
-            f"refusing to {action}"
-        ) from exc
+
+    def _inspect_component(path: Path) -> tuple[bool, bool, bool]:
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            return False, False, False
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise AntigravityInstallError(
+                    f"cannot resolve destination {_sanitize_note_text(path)}: "
+                    f"{_sanitize_note_text(exc)}; refusing to {action}"
+                ) from exc
+            raise AntigravityInstallError(
+                f"{_sanitize_note_text(path)} is invalid ({_sanitize_note_text(exc)}); "
+                f"refusing to {action}"
+            ) from exc
+        except ValueError as exc:
+            raise AntigravityInstallError(
+                f"{_sanitize_note_text(path)} is invalid ({_sanitize_note_text(exc)}); "
+                f"refusing to {action}"
+            ) from exc
+        if stat.S_ISLNK(st.st_mode):
+            return True, True, False
+        return False, True, stat.S_ISDIR(st.st_mode)
+
+    base_is_sym, base_exists, base_is_dir = _inspect_component(base)
     if base_is_sym:
         raise AntigravityInstallError(
             f"{_sanitize_note_text(base)} is a symlink; refusing to {action} through a symlinked path"
@@ -859,15 +896,7 @@ def _assert_contained_destination(
     current = base
     for part in rel_parts:
         current = current / part
-        try:
-            cur_is_sym = current.is_symlink()
-            cur_exists = current.exists()
-            cur_is_dir = current.is_dir() if cur_exists else False
-        except (OSError, ValueError) as exc:
-            raise AntigravityInstallError(
-                f"{_sanitize_note_text(current)} is invalid ({_sanitize_note_text(exc)}); "
-                f"refusing to {action}"
-            ) from exc
+        cur_is_sym, cur_exists, cur_is_dir = _inspect_component(current)
         if cur_is_sym:
             raise AntigravityInstallError(
                 f"{_sanitize_note_text(current)} is a symlink; refusing to {action} through a symlinked path"
@@ -877,8 +906,8 @@ def _assert_contained_destination(
                 f"{_sanitize_note_text(current)} exists and is not a directory; refusing to {action}"
             )
     try:
-        resolved_base = base.resolve()
-        resolved_dest = current.resolve()
+        resolved_base = _resolve_reject_eloop(base)
+        resolved_dest = _resolve_reject_eloop(current)
     except (OSError, RuntimeError, ValueError) as exc:
         raise AntigravityInstallError(
             f"cannot resolve destination {_sanitize_note_text(current)}: {_sanitize_note_text(exc)}"
@@ -1017,7 +1046,7 @@ def _audit_source_tree_against_destination(
     """
     raw_bound = containment_root if containment_root is not None else src_dir
     try:
-        bound_root = raw_bound.resolve()
+        bound_root = _resolve_reject_eloop(raw_bound)
     except (OSError, RuntimeError) as exc:
         raise AntigravityInstallError(
             f"cannot resolve containment root {raw_bound}: {exc}"
@@ -1500,7 +1529,7 @@ def _copy_skill_tree(
     """
     raw_bound = containment_root if containment_root is not None else src_dir
     try:
-        bound_root = raw_bound.resolve()
+        bound_root = _resolve_reject_eloop(raw_bound)
     except (OSError, RuntimeError) as exc:
         raise AntigravityInstallError(
             f"cannot resolve containment root {raw_bound}: {exc}"
@@ -1817,7 +1846,7 @@ def _safe_resolve_within(path: Path, resolved_root: Path, root: Path) -> Path | 
     if _has_symlink_ancestor_within(path, root):
         return None
     try:
-        resolved = path.resolve()
+        resolved = _resolve_reject_eloop(path)
     except (OSError, ValueError, RuntimeError):
         return None
     if not resolved.is_relative_to(resolved_root):

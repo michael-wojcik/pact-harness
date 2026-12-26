@@ -1199,6 +1199,17 @@ _RENDER_UNSAFE_PATH_CONTROL_RE = re.compile(
 )
 
 
+def _resolve_reject_eloop(candidate: Path) -> Path:
+    """Resolve ``candidate`` while rejecting symlink loops across Python 3.12 and 3.14+."""
+    try:
+        return candidate.resolve(strict=True)
+    except FileNotFoundError:
+        resolved = candidate.resolve(strict=False)
+        if hasattr(os.path, "ALLOW_MISSING"):
+            return Path(os.path.realpath(resolved, strict=os.path.ALLOW_MISSING))
+        return resolved
+
+
 def _installed_plugin_base(
     installed_plugin_dir: Path | None,
     *,
@@ -1216,7 +1227,7 @@ def _installed_plugin_base(
             return _RENDER_UNSAFE_PATH_CONTROL_RE.sub("", text)
 
         try:
-            resolved_inst_dir = installed_plugin_dir.resolve()
+            resolved_inst_dir = _resolve_reject_eloop(installed_plugin_dir)
         except (OSError, RuntimeError, ValueError) as exc:
             raise AntigravityInstallError(
                 f"cannot resolve plugin directory {_scrub_local(installed_plugin_dir)}: "
@@ -1530,14 +1541,19 @@ def _shift_wrapped_skill_links(
     Because ``references/full.md`` sits one directory deeper than ``SKILL.md``,
     relative links into ``references/<file>`` become sibling ``<file>`` links,
     links to ``../../commands/<stem>.md`` map to ``../../<cmd_name>/SKILL.md``
-    when the command is installed, and all other relative targets shift up one
-    directory level (``../``). Pass ``include_inline_code=True`` for compiled
-    command skills so inline-code Markdown links match initial depth-3 wrapping.
+    when the command is installed, repo-root-relative workspace plugin paths
+    (``.agents/plugins/pact`` and ``.agents/plugins/pact/...``) are preserved
+    verbatim, and all other relative targets shift up one directory level
+    (``../``). Pass ``include_inline_code=True`` for compiled command skills so
+    inline-code Markdown links match initial depth-3 wrapping.
     """
     cmd_map = command_stem_map or {}
+    ws_plugin_prefix = f".agents/plugins/{PLUGIN_NAME}"
 
     def _transform(path_part: str) -> str:
         clean = path_part[2:] if path_part.startswith("./") else path_part
+        if clean == ws_plugin_prefix or clean.startswith(f"{ws_plugin_prefix}/"):
+            return clean
         cmd_match = _WRAPPED_CMD_LINK_RE.match(clean)
         if cmd_match:
             mapped = cmd_map.get(cmd_match.group(1).lower())
@@ -2009,7 +2025,7 @@ def _retarget_split_skill_anchors(
     if not wrapped_skill_refs:
         return
     try:
-        resolved_dest = destination.resolve()
+        resolved_dest = _resolve_reject_eloop(destination)
     except (OSError, ValueError, RuntimeError):
         return
     skills_root = destination / "skills"
@@ -2287,7 +2303,7 @@ def _retarget_split_skill_anchors(
                 _parent: Path = md_parent,
             ) -> str:
                 try:
-                    resolved_target = (_parent / path_part).resolve()
+                    resolved_target = _resolve_reject_eloop(_parent / path_part)
                 except (OSError, ValueError, RuntimeError):
                     return path_part
                 if not resolved_target.is_relative_to(resolved_dest):
