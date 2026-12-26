@@ -1283,6 +1283,7 @@ def test_doctor_antigravity_r3_s5_config_validation_and_explicit_warm_socket(
     #    whose argv contains custom_sock DOES emit a sanitized stale_worker finding (ANSI stripped).
     custom_sock_dir = tmp_path / "custom-sock-dir"
     custom_sock_dir.mkdir()
+    custom_sock_dir.chmod(0o700)
     custom_sock = custom_sock_dir / "custom-ag.sock"
     valid_sock_cfg = {**orig_cfg, "warmSocket": str(custom_sock)}
     cfg_path.write_text(json.dumps(valid_sock_cfg, indent=2) + "\n", encoding="utf-8")
@@ -1577,6 +1578,7 @@ def test_doctor_antigravity_r4_c1_c4_c6_c8_venv_rce_hardlink_ancestors_paths_and
     spaced_sock = tmp_path / "My  Work" / "sock" / "ag.sock"
     spaced_state.mkdir(parents=True)
     spaced_sock.parent.mkdir(parents=True)
+    spaced_sock.parent.chmod(0o700)
     cfg_path.write_text(
         json.dumps(
             {

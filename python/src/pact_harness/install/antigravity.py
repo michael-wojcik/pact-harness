@@ -1561,6 +1561,72 @@ def _preflight_rules_md_size(
                 )
 
 
+def _validate_preserved_warm_socket(warm_path: Path) -> None:
+    """Validate preserved ``warmSocket`` leaf and parent against runtime ``_validate_warm_socket`` rules (COLD-R107-S1)."""
+    reset_hint = "; run `pact install antigravity --reset` to restore the defaults"
+    leaf_st: os.stat_result | None = None
+    try:
+        leaf_st = os.lstat(warm_path)
+    except FileNotFoundError:
+        leaf_st = None
+    except (OSError, ValueError) as exc:
+        raise AntigravityInstallError(
+            f"preserved warmSocket {_sanitize_note_text(warm_path)} is not a valid socket path "
+            f"({_sanitize_note_text(exc)}){reset_hint}"
+        ) from exc
+    if leaf_st is not None:
+        if not stat.S_ISSOCK(leaf_st.st_mode):
+            raise AntigravityInstallError(
+                f"preserved warmSocket {_sanitize_note_text(warm_path)} is not a Unix domain socket{reset_hint}"
+            )
+        if hasattr(os, "geteuid") and leaf_st.st_uid != os.geteuid():
+            raise AntigravityInstallError(
+                f"preserved warmSocket {_sanitize_note_text(warm_path)} is owned by uid {leaf_st.st_uid}{reset_hint}"
+            )
+        leaf_mode = stat.S_IMODE(leaf_st.st_mode)
+        if (leaf_mode & 0o7000) != 0:
+            raise AntigravityInstallError(
+                f"preserved warmSocket {_sanitize_note_text(warm_path)} has special mode bits {oct(leaf_mode)}{reset_hint}"
+            )
+        if (leaf_mode & 0o077) != 0:
+            raise AntigravityInstallError(
+                f"preserved warmSocket {_sanitize_note_text(warm_path)} has overly permissive mode {oct(leaf_mode)}{reset_hint}"
+            )
+
+    parent = warm_path.parent
+    try:
+        parent_st = os.lstat(parent)
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as exc:
+        raise AntigravityInstallError(
+            f"preserved warmSocket parent {_sanitize_note_text(parent)} is not a valid directory path "
+            f"({_sanitize_note_text(exc)}){reset_hint}"
+        ) from exc
+    if not stat.S_ISDIR(parent_st.st_mode):
+        raise AntigravityInstallError(
+            f"preserved warmSocket parent {_sanitize_note_text(parent)} is not a directory{reset_hint}"
+        )
+    if hasattr(os, "geteuid") and parent_st.st_uid != os.geteuid():
+        raise AntigravityInstallError(
+            f"preserved warmSocket parent {_sanitize_note_text(parent)} is owned by uid {parent_st.st_uid}{reset_hint}"
+        )
+    parent_mode = stat.S_IMODE(parent_st.st_mode)
+    if (parent_mode & 0o7000) != 0:
+        raise AntigravityInstallError(
+            f"preserved warmSocket parent {_sanitize_note_text(parent)} has special mode bits {oct(parent_mode)}{reset_hint}"
+        )
+    if parent.name == "pact-harness":
+        if (parent_mode & 0o022) != 0:
+            raise AntigravityInstallError(
+                f"preserved warmSocket parent {_sanitize_note_text(parent)} has overly permissive mode {oct(parent_mode)}{reset_hint}"
+            )
+    elif (parent_mode & 0o077) != 0:
+        raise AntigravityInstallError(
+            f"preserved warmSocket parent {_sanitize_note_text(parent)} has overly permissive mode {oct(parent_mode)}{reset_hint}"
+        )
+
+
 def preflight_install_destination(
     *,
     scope: str = "global",
@@ -1865,11 +1931,7 @@ def preflight_install_destination(
                 env=env,
                 home=home,
             )
-            if normalized_warm.exists() and normalized_warm.is_dir():
-                raise AntigravityInstallError(
-                    f"preserved warmSocket {normalized_warm} is a directory; "
-                    "run `pact install antigravity --reset` to restore the defaults"
-                )
+            _validate_preserved_warm_socket(normalized_warm)
     else:
         (
             effective_mode,
@@ -2246,11 +2308,7 @@ def install_antigravity(
                 env=env,
                 home=home,
             )
-            if effective_warm_socket.exists() and effective_warm_socket.is_dir():
-                raise AntigravityInstallError(
-                    f"preserved warmSocket {effective_warm_socket} is a directory; "
-                    "run `pact install antigravity --reset` to restore the defaults"
-                )
+            _validate_preserved_warm_socket(effective_warm_socket)
         effective_warm_worker = existing_warm_worker
         preserved_python = existing_python
     else:

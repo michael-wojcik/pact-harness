@@ -739,7 +739,7 @@ def _write_stderr_best_effort(line: str) -> None:
     if callable(fileno_fn):
         try:
             raw_fd = fileno_fn()
-        except (OSError, ValueError):
+        except (AttributeError, OSError, TypeError, ValueError):
             raw_fd = None
         if isinstance(raw_fd, int) and not isinstance(raw_fd, bool) and raw_fd >= 0:
             fd = raw_fd
@@ -760,6 +760,8 @@ def _write_stderr_best_effort(line: str) -> None:
                 if written <= 0:
                     break
                 view = view[written:]
+        except ValueError:
+            return
         except OSError:
             if stderr is not sys.stdout and stderr is not sys.stdin and fd >= 2:
                 protected_fds: set[int] = set()
@@ -770,7 +772,7 @@ def _write_stderr_best_effort(line: str) -> None:
                     if callable(stream_fileno):
                         try:
                             stream_fd = stream_fileno()
-                        except (AttributeError, OSError, ValueError):
+                        except (AttributeError, OSError, TypeError, ValueError):
                             stream_fd = None
                         if isinstance(stream_fd, int) and not isinstance(stream_fd, bool):
                             protected_fds.add(stream_fd)
@@ -791,12 +793,18 @@ def _write_stderr_best_effort(line: str) -> None:
         return
     try:
         stderr.write(line)
+        flush_fn = getattr(stderr, "flush", None)
+        if callable(flush_fn):
+            flush_fn()
     except UnicodeEncodeError:
         try:
             stderr.write(line.encode("ascii", errors="replace").decode("ascii"))
-        except (OSError, UnicodeEncodeError):
+            flush_fn = getattr(stderr, "flush", None)
+            if callable(flush_fn):
+                flush_fn()
+        except (OSError, UnicodeEncodeError, ValueError):
             pass
-    except OSError:
+    except (OSError, ValueError):
         pass
 
 

@@ -546,14 +546,14 @@ def _canonical_adapter_root(raw_root: Path) -> Path:
     missing: list[str] = []
     while True:
         try:
-            info = os.lstat(cursor)
+            os.lstat(cursor)
         except FileNotFoundError:
             if cursor.parent == cursor:
                 raise _private_dir_error(raw_root, "cannot locate an existing state-root ancestor")
             missing.insert(0, cursor.name)
             cursor = cursor.parent
             continue
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             raise _private_dir_error(raw_root, f"state-root ancestor cannot be inspected: {exc}", exc) from exc
         break
     try:
@@ -600,8 +600,25 @@ def ensure_adapter_socket_parent(socket_path: Path, adapter_state_root: Path | s
         raise _private_dir_error(Path(str(socket_path)), "socket path or adapter state root is not representable", exc) from exc
     if not isinstance(raw_socket_text, str) or not raw_socket_text or not isinstance(raw_root_text, str) or not raw_root_text:
         raise _private_dir_error(Path(str(socket_path)), "socket path and adapter state root must be non-empty text")
-    raw_socket = Path(os.path.abspath(raw_socket_text))
-    raw_root = Path(os.path.abspath(raw_root_text))
+    for raw_text in (raw_socket_text, raw_root_text):
+        if "\x00" in raw_text or any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw_text):
+            raise _private_dir_error(
+                Path(_scrub_surrogates(raw_text)),
+                "path must not contain NUL or lone UTF-16 surrogate characters",
+            )
+    try:
+        abs_socket_text = os.path.abspath(raw_socket_text)
+        abs_root_text = os.path.abspath(raw_root_text)
+    except (OSError, ValueError) as exc:
+        raise _private_dir_error(Path(_scrub_surrogates(raw_socket_text)), str(exc), exc) from exc
+    for abs_text in (abs_socket_text, abs_root_text):
+        if any(0xD800 <= ord(ch) <= 0xDFFF for ch in abs_text):
+            raise _private_dir_error(
+                Path(_scrub_surrogates(abs_text)),
+                "path must not contain lone UTF-16 surrogate characters",
+            )
+    raw_socket = Path(abs_socket_text)
+    raw_root = Path(abs_root_text)
     raw_parent = raw_root / WORKER_DIR
     if raw_socket.parent != raw_parent or _DERIVED_SOCKET_NAME.fullmatch(raw_socket.name) is None:
         raise _private_dir_error(raw_socket, "refusing a socket outside the derived adapter-owned pact-harness path")

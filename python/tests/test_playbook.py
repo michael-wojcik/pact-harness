@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -451,3 +453,65 @@ def test_r43_c_b2_compile_playbook_rejects_escaping_agent_and_command_symlinks(
     loop_root.symlink_to("loop-plugin-root")
     with pytest.raises(PlaybookError, match="cannot resolve"):
         compile_playbook(loop_root, platform="antigravity")
+
+    # 12) COLD-R107-N1: compile_playbook() validates resolved plugin root against lone UTF-16
+    #     surrogates, C0/DEL/bidi controls, non-ASCII-space whitespace, missing root, and ValueError
+    #     on resolve(), while allowing ordinary ASCII spaces via clean ASCII symlink.
+    with pytest.raises(PlaybookError, match="cannot resolve plugin root"):
+        compile_playbook(tmp_path / "nonexistent-plugin-root", platform="antigravity")
+
+    with pytest.raises(PlaybookError, match="cannot resolve plugin root") as nul_exc:
+        compile_playbook(Path(f"{tmp_path}/bad\udc80\x00root"), platform="antigravity")
+    nul_msg = str(nul_exc.value)
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in nul_msg), repr(nul_msg)
+    assert "\x00" not in nul_msg, repr(nul_msg)
+    assert "\ufffd" in nul_msg, repr(nul_msg)
+
+    surr_created = False
+    surr_parent_bytes = os.fsencode(tmp_path) + b"/bad_\x80_dir"
+    surr_link = tmp_path / "clean-surr-link"
+    try:
+        os.makedirs(surr_parent_bytes + b"/pact-plugin/agents", exist_ok=True)
+        os.makedirs(surr_parent_bytes + b"/pact-plugin/commands", exist_ok=True)
+        with open(surr_parent_bytes + b"/pact-plugin/agents/pact-backend-coder.md", "wb") as fh:
+            fh.write(b"---\nname: pact-backend-coder\ndescription: backend\n---\nSafe body.\n")
+        with open(surr_parent_bytes + b"/pact-plugin/commands/next.md", "wb") as fh:
+            fh.write(b"---\ndescription: next\n---\nSafe command.\n")
+        os.symlink(surr_parent_bytes + b"/pact-plugin", os.fsencode(surr_link))
+        surr_created = True
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+    if surr_created:
+        with pytest.raises(PlaybookError, match="lone UTF-16 surrogate") as surr_exc:
+            compile_playbook(surr_link, platform="antigravity")
+        surr_msg = str(surr_exc.value)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in surr_msg), repr(surr_msg)
+        assert "\ufffd" in surr_msg, repr(surr_msg)
+
+    for label, bad_dir_name, expected_pat, forbidden_ch in (
+        ("nbsp", "bad\u00a0dir", "non-ASCII-space whitespace", None),
+        ("bidi_rlo", "bad\u202edir", "control or bidi", "\u202e"),
+        ("bidi_lri", "bad\u2066dir", "control or bidi", "\u2066"),
+        ("bidi_lrm", "bad\u200edir", "control or bidi", "\u200e"),
+        ("bidi_rlm", "bad\u200fdir", "control or bidi", "\u200f"),
+        ("bidi_alm", "bad\u061cdir", "control or bidi", "\u061c"),
+        ("newline", "bad\ndir", "control or bidi", "\n"),
+        ("del", "bad\x7fdir", "control or bidi", "\x7f"),
+    ):
+        bad_target = _make_minimal_plugin(f"{bad_dir_name}/pact-plugin")
+        bad_link = tmp_path / f"clean-link-{label}"
+        bad_link.symlink_to(bad_target, target_is_directory=True)
+        with pytest.raises(PlaybookError, match=expected_pat) as bad_exc:
+            compile_playbook(bad_link, platform="antigravity")
+        if forbidden_ch is not None:
+            assert forbidden_ch not in str(bad_exc.value), (label, repr(str(bad_exc.value)))
+
+    # Positive contrast: clean ASCII symlink to valid plugin containing ordinary ASCII spaces succeeds
+    spaced_target = _make_minimal_plugin("clean ascii space/pact-plugin")
+    clean_link = tmp_path / "clean-ascii-link"
+    clean_link.symlink_to(spaced_target, target_is_directory=True)
+    compiled_via_link = compile_playbook(clean_link, platform="antigravity")
+    assert len(compiled_via_link.personas) == 1
+    assert len(compiled_via_link.commands) == 1
+    assert compiled_via_link.plugin_root == str(spaced_target.resolve())

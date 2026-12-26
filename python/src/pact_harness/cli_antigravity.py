@@ -380,6 +380,29 @@ def _read_antigravity_activation(
             )
             errors.append(msg)
             return None, msg, errors
+        if hasattr(os, "geteuid") and dir_st.st_uid != os.geteuid():
+            msg = (
+                "antigravity_activation_unsafe_dir: activation directory is owned by "
+                f"uid {dir_st.st_uid}: {_sanitize_path_display(str(harness_dir), bound=240)}"
+            )
+            errors.append(msg)
+            return None, msg, errors
+        dir_mode = stat.S_IMODE(dir_st.st_mode)
+        if (dir_mode & 0o7000) != 0:
+            msg = (
+                "antigravity_activation_unsafe_dir: activation directory has unsafe "
+                f"special mode bits {oct(dir_mode)}: "
+                f"{_sanitize_path_display(str(harness_dir), bound=240)}"
+            )
+            errors.append(msg)
+            return None, msg, errors
+        if (dir_mode & 0o022) != 0:
+            msg = (
+                "antigravity_activation_unsafe_dir: activation directory is group/world-writable "
+                f"({oct(dir_mode)}): {_sanitize_path_display(str(harness_dir), bound=240)}"
+            )
+            errors.append(msg)
+            return None, msg, errors
 
         file_flags = (
             os.O_RDONLY
@@ -2507,9 +2530,79 @@ def _doctor_antigravity_plugin_with_paths(
                             env=environ,
                         )
                         if opt_ws is not None:
-                            normalized_cfg_warm_socket = normalize_config_path(
+                            candidate_ws = normalize_config_path(
                                 raw_cfg_warm_socket, "warmSocket", env=environ
                             )
+                            ws_parent = candidate_ws.parent
+                            try:
+                                ws_parent_st = os.lstat(ws_parent)
+                            except FileNotFoundError:
+                                ws_parent_st = None
+                            except (OSError, ValueError) as exc:
+                                raise AntigravityInstallError(
+                                    f"warmSocket parent {_sanitize_path_display(str(ws_parent), bound=240)} "
+                                    f"cannot be inspected: {_sanitize_diagnostic_text(str(exc))}"
+                                ) from exc
+                            if ws_parent_st is not None:
+                                if not stat.S_ISDIR(ws_parent_st.st_mode):
+                                    raise AntigravityInstallError(
+                                        f"warmSocket parent {_sanitize_path_display(str(ws_parent), bound=240)} "
+                                        "exists and is not a directory"
+                                    )
+                                if hasattr(os, "geteuid") and ws_parent_st.st_uid != os.geteuid():
+                                    raise AntigravityInstallError(
+                                        f"warmSocket parent {_sanitize_path_display(str(ws_parent), bound=240)} "
+                                        f"is owned by uid {ws_parent_st.st_uid}"
+                                    )
+                                ws_parent_mode = stat.S_IMODE(ws_parent_st.st_mode)
+                                if (ws_parent_mode & 0o7000) != 0:
+                                    raise AntigravityInstallError(
+                                        f"warmSocket parent {_sanitize_path_display(str(ws_parent), bound=240)} "
+                                        f"has unsafe special mode bits {oct(ws_parent_mode)}"
+                                    )
+                                if ws_parent.name == "pact-harness":
+                                    if (ws_parent_mode & 0o022) != 0:
+                                        raise AntigravityInstallError(
+                                            f"warmSocket parent {_sanitize_path_display(str(ws_parent), bound=240)} "
+                                            f"is group/world-writable ({oct(ws_parent_mode)})"
+                                        )
+                                elif (ws_parent_mode & 0o077) != 0:
+                                    raise AntigravityInstallError(
+                                        f"warmSocket parent {_sanitize_path_display(str(ws_parent), bound=240)} "
+                                        f"has overly permissive mode {oct(ws_parent_mode)}"
+                                    )
+                                try:
+                                    ws_leaf_st = os.lstat(candidate_ws)
+                                except FileNotFoundError:
+                                    ws_leaf_st = None
+                                except (OSError, ValueError) as exc:
+                                    raise AntigravityInstallError(
+                                        f"warmSocket path {_sanitize_path_display(raw_cfg_warm_socket, bound=240)} "
+                                        f"cannot be inspected: {_sanitize_diagnostic_text(str(exc))}"
+                                    ) from exc
+                                if ws_leaf_st is not None:
+                                    if not stat.S_ISSOCK(ws_leaf_st.st_mode):
+                                        raise AntigravityInstallError(
+                                            f"warmSocket path {_sanitize_path_display(raw_cfg_warm_socket, bound=240)} "
+                                            "exists and is not a Unix domain socket"
+                                        )
+                                    if hasattr(os, "geteuid") and ws_leaf_st.st_uid != os.geteuid():
+                                        raise AntigravityInstallError(
+                                            f"warmSocket path {_sanitize_path_display(raw_cfg_warm_socket, bound=240)} "
+                                            f"is owned by uid {ws_leaf_st.st_uid}"
+                                        )
+                                    ws_leaf_mode = stat.S_IMODE(ws_leaf_st.st_mode)
+                                    if (ws_leaf_mode & 0o7000) != 0:
+                                        raise AntigravityInstallError(
+                                            f"warmSocket path {_sanitize_path_display(raw_cfg_warm_socket, bound=240)} "
+                                            f"has unsafe special mode bits {oct(ws_leaf_mode)}"
+                                        )
+                                    if (ws_leaf_mode & 0o077) != 0:
+                                        raise AntigravityInstallError(
+                                            f"warmSocket path {_sanitize_path_display(raw_cfg_warm_socket, bound=240)} "
+                                            f"has overly permissive mode {oct(ws_leaf_mode)}"
+                                        )
+                            normalized_cfg_warm_socket = candidate_ws
                     except (AntigravityInstallError, ValueError, OSError) as exc:
                         if not any("warm_socket" in err or "warmSocket" in err for err in errors):
                             errors.append(
@@ -3898,6 +3991,45 @@ def _resolve_validated_env_plugin_root(
             f"{_format_whitespace_display(raw_plugin_raw)}",
             True,
         )
+    def _validate_canonical_plugin_root(
+        candidate: Path | None,
+    ) -> tuple[Path | None, str | None, bool]:
+        if candidate is None:
+            return None, None, False
+        label = "PACT_PLUGIN_ROOT" if raw_plugin_raw.strip() else "plugin root"
+        try:
+            canonical = candidate.resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            return (
+                None,
+                f"plugin root invalid: {label} cannot be resolved: "
+                f"{_sanitize_diagnostic_text(str(exc), bound=240)}",
+                True,
+            )
+        canonical_str = str(canonical)
+        if _has_unsafe_path_controls(canonical_str):
+            return (
+                None,
+                f"plugin root invalid: {label} resolves to unsafe control/bidi characters: "
+                f"{_sanitize_diagnostic_text(canonical_str, bound=240)}",
+                True,
+            )
+        if _has_lone_surrogate(canonical_str):
+            return (
+                None,
+                f"plugin root invalid: {label} resolves to lone UTF-16 surrogate characters: "
+                f"{_sanitize_diagnostic_text(canonical_str, bound=240)}",
+                True,
+            )
+        if any(ch != " " and ch.isspace() for ch in canonical_str):
+            return (
+                None,
+                f"plugin root invalid: {label} resolves to non-ASCII-space whitespace: "
+                f"{_format_whitespace_display(canonical_str)}",
+                True,
+            )
+        return candidate, None, False
+
     if raw_plugin_raw.startswith("~"):
         expanded_plugin, plugin_tilde_err = _expand_cli_tilde_path(
             raw_plugin_raw, env=environ
@@ -3932,7 +4064,7 @@ def _resolve_validated_env_plugin_root(
                 True,
             )
         try:
-            return plugin_dir(expanded_plugin), None, False
+            return _validate_canonical_plugin_root(plugin_dir(expanded_plugin))
         except (OSError, RuntimeError, ValueError) as exc:
             return (
                 None,
@@ -3980,7 +4112,7 @@ def _resolve_validated_env_plugin_root(
                     True,
                 )
             try:
-                return plugin_dir(expanded_plugin_env), None, False
+                return _validate_canonical_plugin_root(plugin_dir(expanded_plugin_env))
             except (OSError, RuntimeError, ValueError) as dir_exc:
                 return (
                     None,
@@ -3991,11 +4123,11 @@ def _resolve_validated_env_plugin_root(
             try:
                 vendor_dir = harness_root / "vendor" / "pact-plugin"
                 if vendor_dir.is_dir():
-                    return plugin_dir(vendor_dir), None, False
+                    return _validate_canonical_plugin_root(plugin_dir(vendor_dir))
             except (OSError, RuntimeError, ValueError):
                 return None, None, False
         return None, None, False
-    return resolved, None, False
+    return _validate_canonical_plugin_root(resolved)
 
 
 def _lstat_non_symlink_dir(

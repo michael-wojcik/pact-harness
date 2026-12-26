@@ -44,6 +44,10 @@ _RELATIVE_REF = re.compile(
 _PLUGIN_ROOT_TOKEN = "${CLAUDE_PLUGIN_ROOT}"
 
 _COMMAND_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
+_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+_UNSAFE_PATH_CONTROL_RE = re.compile(
+    r"[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
+)
 
 _PLATFORM_NOTES = {
     "dsh": (
@@ -532,6 +536,11 @@ def _resolve_contained(path: Path, root: Path) -> Path:
     return resolved
 
 
+def _sanitize_playbook_text(value: object) -> str:
+    """Scrub lone UTF-16 surrogates to U+FFFD and strip unsafe control/bidi chars."""
+    return _UNSAFE_PATH_CONTROL_RE.sub("", _LONE_SURROGATE_RE.sub("\ufffd", str(value)))
+
+
 def compile_playbook(
     plugin_root: Path,
     *,
@@ -541,9 +550,28 @@ def compile_playbook(
 ) -> Playbook:
     """Compile the vendored tree for one platform."""
     try:
-        root = plugin_root.resolve()
-    except (OSError, RuntimeError) as exc:
-        raise PlaybookError(f"cannot resolve plugin root {plugin_root}: {exc}") from exc
+        root = plugin_root.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise PlaybookError(
+            f"cannot resolve plugin root {_sanitize_playbook_text(plugin_root)}: "
+            f"{_sanitize_playbook_text(exc)}"
+        ) from exc
+    root_str = str(root)
+    if _LONE_SURROGATE_RE.search(root_str):
+        raise PlaybookError(
+            "resolved plugin root must not contain lone UTF-16 surrogate characters: "
+            f"{_sanitize_playbook_text(root_str)}"
+        )
+    if _UNSAFE_PATH_CONTROL_RE.search(root_str):
+        raise PlaybookError(
+            "resolved plugin root must not contain control or bidi characters: "
+            f"{_sanitize_playbook_text(root_str)}"
+        )
+    if any(ch != " " and ch.isspace() for ch in root_str):
+        raise PlaybookError(
+            "resolved plugin root must not contain non-ASCII-space whitespace: "
+            f"{_sanitize_playbook_text(root_str)!r}"
+        )
     warnings: list[str] = []
     notes: list[str] = []
     #: Every body the kit emits. The prose declarations are counted over these

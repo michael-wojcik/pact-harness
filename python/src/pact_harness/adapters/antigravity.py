@@ -1337,20 +1337,12 @@ class AntigravityAdapter:
                         and raw_args["cwd"] != ""
                     )
                 )
-                if (
-                    not has_explicit_cwd
-                    and _first_valid_workspace_path(frame.get("workspacePaths")) is None
-                ):
-                    raw_frame_cwd = frame.get("cwd")
-                    if isinstance(raw_frame_cwd, str) and any(
-                        ord(ch) < 32
-                        or ord(ch) == 127
-                        or 0xD800 <= ord(ch) <= 0xDFFF
-                        for ch in raw_frame_cwd
-                    ):
-                        raise RunCommandCwdError(
-                            f"invalid run_command frame cwd: {_safe_path_text(raw_frame_cwd)!r}"
-                        )
+                if not has_explicit_cwd:
+                    _assert_safe_frame_session_paths(
+                        frame,
+                        error_cls=RunCommandCwdError,
+                        context_label="run_command",
+                    )
 
             session = _session_with_run_command_cwd(
                 session, native_name, raw_args, strict=True
@@ -1361,10 +1353,9 @@ class AntigravityAdapter:
             )
             normalized_args = normalize_tool_arguments(native_name, raw_args, canonical)
             if canonical == "Write" and simulate_claude_md:
-                if raw_args.get("Append") is True:
-                    _assert_safe_claude_md_frame_cwd(
-                        frame, normalized_args.get("file_path")
-                    )
+                _assert_safe_claude_md_frame_cwd(
+                    frame, normalized_args.get("file_path")
+                )
                 _apply_claude_md_append_simulation(
                     raw_args,
                     normalized_args,
@@ -1865,10 +1856,58 @@ class AntigravityAdapter:
         return cumulative_args, sim_hunks
 
 
+def _assert_safe_frame_session_paths(
+    frame: Mapping[str, Any],
+    *,
+    error_cls: type[ValueError],
+    context_label: str,
+) -> None:
+    """Fail closed when PreToolUse frame cwd or fallback workspacePaths are malformed (R107-SEC-M1)."""
+    def _is_malformed(text: str) -> bool:
+        return any(
+            ord(ch) < 32 or ord(ch) == 127 or 0xD800 <= ord(ch) <= 0xDFFF
+            for ch in text
+        ) or (
+            text.startswith("~")
+            and _resolve_cwd_candidate(text, None, resolve_dotdot=False) is None
+        )
+
+    raw_frame_cwd = frame.get("cwd")
+    if isinstance(raw_frame_cwd, str) and _is_malformed(raw_frame_cwd):
+        raise error_cls(
+            f"invalid {context_label} frame cwd: {_safe_path_text(raw_frame_cwd)!r}"
+        )
+    has_valid_abs_cwd = (
+        isinstance(raw_frame_cwd, str)
+        and _resolve_cwd_candidate(raw_frame_cwd, None, resolve_dotdot=False)
+        is not None
+    )
+    if has_valid_abs_cwd:
+        return
+    raw_ws = frame.get("workspacePaths")
+    if isinstance(raw_ws, str) and raw_ws != "":
+        ws_entries: tuple[Any, ...] = (raw_ws,)
+    elif isinstance(raw_ws, (list, tuple)):
+        ws_entries = tuple(raw_ws)
+    else:
+        ws_entries = ()
+    if not ws_entries:
+        return
+    for entry in ws_entries:
+        if isinstance(entry, str) and _is_malformed(entry):
+            raise error_cls(
+                f"invalid {context_label} workspacePaths entry: {_safe_path_text(entry)!r}"
+            )
+    if _first_valid_workspace_path(ws_entries) is None:
+        raise error_cls(
+            f"invalid {context_label} workspacePaths: no valid workspace path"
+        )
+
+
 def _assert_safe_claude_md_frame_cwd(
     frame: Mapping[str, Any], file_path: Any
 ) -> None:
-    """Refuse relative CLAUDE.md simulation when workspacePaths are absent and frame cwd has controls/surrogates (R106-SEC-M2)."""
+    """Refuse relative CLAUDE.md simulation when frame cwd or fallback workspacePaths are invalid (R106-SEC-M2 / R107-SEC-M1)."""
     if not isinstance(file_path, str) or not _is_claude_md_target(file_path):
         return
     if (
@@ -1877,18 +1916,11 @@ def _assert_safe_claude_md_frame_cwd(
         or Path(file_path).is_absolute()
     ):
         return
-    if _first_valid_workspace_path(frame.get("workspacePaths")) is not None:
-        return
-    raw_frame_cwd = frame.get("cwd")
-    if isinstance(raw_frame_cwd, str) and any(
-        ord(ch) < 32
-        or ord(ch) == 127
-        or 0xD800 <= ord(ch) <= 0xDFFF
-        for ch in raw_frame_cwd
-    ):
-        raise ClaudeMdSimulationError(
-            f"refusing simulation on CLAUDE.md with invalid frame cwd: {_safe_path_text(raw_frame_cwd)!r}"
-        )
+    _assert_safe_frame_session_paths(
+        frame,
+        error_cls=ClaudeMdSimulationError,
+        context_label="CLAUDE.md simulation",
+    )
 
 
 def _resolve_simulation_target(file_path: str, base_dir: str | None) -> Path:

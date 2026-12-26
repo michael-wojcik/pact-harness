@@ -248,10 +248,12 @@ def _cmd_paths(args: argparse.Namespace) -> int:
     # Normalise before the state-root lookup and before printing: a legacy alias
     # must report the same shipped id that doctor and capabilities report.
     adapter = normalize_adapter_id(args.adapter or detect_adapter())
+    plugin, plugin_rc = _resolve_cli_plugin_root(None, allow_missing=True)
+    if plugin_rc is not None:
+        return plugin_rc
     try:
         state = resolve_state_root(adapter=adapter)
         root = find_harness_root()
-        plugin = resolve_plugin_root(harness_root=root)
         source = plugin_source()
         memory_dir = resolve_memory_dir()
         backlog_dir = resolve_backlog_dir()
@@ -3344,6 +3346,7 @@ def _resolve_cli_plugin_root(
     missing_message: str = (
         "pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT"
     ),
+    allow_missing: bool = False,
 ) -> tuple[Path | None, int | None]:
     """Resolve a CLI plugin root, mapping explicit flag errors to EXIT_USAGE and env errors to EXIT_PROBLEM."""
     env_label = "plugin root"
@@ -3387,6 +3390,8 @@ def _resolve_cli_plugin_root(
         )
         return None, EXIT_PROBLEM
     if plugin_root is None:
+        if allow_missing:
+            return None, None
         _safe_print(missing_message, file=sys.stderr)
         return None, EXIT_PROBLEM
 
@@ -3804,6 +3809,13 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_PROBLEM
+    verified_plugin_root: Path | None = None
+    if link_relative is not None:
+        verified_plugin_root, plugin_rc = _resolve_cli_plugin_root(
+            getattr(args, "plugin_root", None), allow_missing=True
+        )
+        if plugin_rc is not None:
+            return plugin_rc
     if args.dry_run:
         _safe_print(f"would move {len(entries)} entries: {source} -> {target}")
         for entry in entries:
@@ -3849,12 +3861,11 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
             os.replace(temporary, pinned)
             if os.stat(pinned).st_ino != os.stat(moved_store).st_ino:
                 raise OSError("the re-pointed compat link does not resolve to the moved store")
-            plugin_root = _plugin_root_from(getattr(args, "plugin_root", None))
-            if plugin_root is not None:
+            if verified_plugin_root is not None:
                 from .memory import CliMemoryBackend
 
                 status = CliMemoryBackend(
-                    plugin_root=plugin_root, state_root=target_resolved
+                    plugin_root=verified_plugin_root, state_root=target_resolved
                 ).status()
                 if not status.exists or Path(status.location).resolve() != pinned.parent.resolve():
                     raise OSError(

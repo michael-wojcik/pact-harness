@@ -4183,12 +4183,27 @@ def test_r58_r59_r60_run_command_cwd_resolution_and_symlink_dotdot_parity(
             assert empty_ev.session.cwd == str(r59_clean_repo)
             assert handle_hook_payload(empty_cwd_frame, r58_cfg)["decision"] == "allow"
 
-        # 5) Relative frame["cwd"] = "." and NIT-R59-01 (M10) tainted frame["cwd"] with valid
-        #    workspacePaths=[repo] resolve/fall back to repo and deny staged .env.
-        for frame_cwd_val in (".", "/tmp/bad\x00", "~nonexistent_user_xyz/foo"):
-            rel_frame_cwd = _base_frame(
+        # 5) Relative frame["cwd"] = "." with valid workspacePaths=[repo] resolves to repo and
+        #    denies staged .env; R107-SEC-M1: malformed frame["cwd"] (NUL / unexpandable ~) fails
+        #    closed with RunCommandCwdError + deny EVEN WHEN workspacePaths has a valid entry.
+        rel_dot_frame = _base_frame(
+            "PreToolUse",
+            cwd=".",
+            workspacePaths=[str(r58_repo)],
+            toolCall={
+                "id": "t_r58_frame_cwd_dot",
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m leak"},
+            },
+        )
+        rel_dot_ev = adapter.normalize(rel_dot_frame, default_role="lead")
+        assert rel_dot_ev.session.cwd == str(r58_repo), rel_dot_ev.session.cwd
+        assert handle_hook_payload(rel_dot_frame, r58_cfg)["decision"] == "deny"
+
+        for bad_frame_cwd_val in ("/tmp/bad\x00", "~nonexistent_user_xyz/foo"):
+            bad_frame_cwd_req = _base_frame(
                 "PreToolUse",
-                cwd=frame_cwd_val,
+                cwd=bad_frame_cwd_val,
                 workspacePaths=[str(r58_repo)],
                 toolCall={
                     "id": "t_r58_frame_cwd",
@@ -4196,9 +4211,9 @@ def test_r58_r59_r60_run_command_cwd_resolution_and_symlink_dotdot_parity(
                     "args": {"CommandLine": "git commit -m leak"},
                 },
             )
-            rel_frame_ev = adapter.normalize(rel_frame_cwd, default_role="lead")
-            assert rel_frame_ev.session.cwd == str(r58_repo), (frame_cwd_val, rel_frame_ev.session.cwd)
-            assert handle_hook_payload(rel_frame_cwd, r58_cfg)["decision"] == "deny"
+            with pytest.raises(RunCommandCwdError):
+                adapter.normalize(bad_frame_cwd_req, default_role="lead")
+            assert handle_hook_payload(bad_frame_cwd_req, r58_cfg)["decision"] == "deny"
 
         # 6) PostToolUse run_command with relative Cwd="packages/api" resolves event.session.cwd to <repo>/packages/api.
         for key in ("Cwd", "cwd"):
@@ -6211,33 +6226,39 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
     assert is_clean_hook_help_request(["--config", "/tmp/\ud800/nonexistent.json", "--help"]) is False
 
     # Symlinked surrogateescape parent dir --config fails closed in both Path 1 and Path 4
+    # (R107-TEST-N1: APFS-guarded on non-Linux without pytest.skip).
     real_sym_target = tmp_path / "r104-real-cfg-target"
     real_sym_target.mkdir()
     (real_sym_target / "pact-config.json").write_text(
         json.dumps({"mode": "off"}) + "\n", encoding="utf-8"
     )
     sym_sur_dir_bytes = os.fsencode(tmp_path) + b"/r104-sym-\x80-cfg"
-    os.symlink(os.fsencode(real_sym_target), sym_sur_dir_bytes)
-    sym_sur_cfg_str = os.fsdecode(sym_sur_dir_bytes) + "/pact-config.json"
+    sym_sur_cfg_str: str | None = os.fsdecode(sym_sur_dir_bytes) + "/pact-config.json"
+    try:
+        os.symlink(os.fsencode(real_sym_target), sym_sur_dir_bytes)
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+        sym_sur_cfg_str = None
+    if sym_sur_cfg_str is not None:
+        with pytest.raises(ValueError) as sym_lbc_exc:
+            load_bridge_config(sym_sur_cfg_str)
+        assert type(sym_lbc_exc.value) is ValueError
+        assert "\udc80" not in str(sym_lbc_exc.value)
+        assert "\ufffd" in str(sym_lbc_exc.value)
 
-    with pytest.raises(ValueError) as sym_lbc_exc:
-        load_bridge_config(sym_sur_cfg_str)
-    assert type(sym_lbc_exc.value) is ValueError
-    assert "\udc80" not in str(sym_lbc_exc.value)
-    assert "\ufffd" in str(sym_lbc_exc.value)
-
-    out_sym_cfg = io.StringIO()
-    rc_sym_cfg = run_cli_hook(
-        ["--config", sym_sur_cfg_str, "--event", "PreToolUse"],
-        stdin=io.StringIO(pre_frame_json),
-        stdout=out_sym_cfg,
-        stderr=io.StringIO(),
-    )
-    assert rc_sym_cfg == 0
-    assert json.loads(out_sym_cfg.getvalue())["decision"] == "deny"
-    assert shim_mod._safe_expand_config_path(sym_sur_cfg_str) is None
-    assert shim_mod._stdlib_pretooluse_enforced(Path(sym_sur_cfg_str)) is True
-    assert is_clean_hook_help_request(["--config", sym_sur_cfg_str, "--help"]) is False
+        out_sym_cfg = io.StringIO()
+        rc_sym_cfg = run_cli_hook(
+            ["--config", sym_sur_cfg_str, "--event", "PreToolUse"],
+            stdin=io.StringIO(pre_frame_json),
+            stdout=out_sym_cfg,
+            stderr=io.StringIO(),
+        )
+        assert rc_sym_cfg == 0
+        assert json.loads(out_sym_cfg.getvalue())["decision"] == "deny"
+        assert shim_mod._safe_expand_config_path(sym_sur_cfg_str) is None
+        assert shim_mod._stdlib_pretooluse_enforced(Path(sym_sur_cfg_str)) is True
+        assert is_clean_hook_help_request(["--config", sym_sur_cfg_str, "--help"]) is False
 
     # 15d. R104-COD-B3: run_command Cwd="/tmp/\ud800" degrades cleanly on PostToolUse
     # (preserving session.cwd and running PostToolUse observers) and raises scrubbed
@@ -6550,7 +6571,7 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
         state_root=tmp_path / "r105-m1-state",
         warm_worker=False,
     )
-    for bad_frame_cwd in ("/tmp/bad\ud800dir", "/tmp/bad\udcffdir", "/tmp/bad\x00dir"):
+    for bad_frame_cwd in ("/tmp/bad\ud800dir", "/tmp/bad\udcffdir", "/tmp/bad\x00dir", "/tmp/bad\x7fdir"):
         valid_explicit_cmd = {
             "hookEventName": "PreToolUse",
             "conversationId": "r105-m1-valid",
@@ -6862,8 +6883,21 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
             },
         },
     )
-    for bad_claude_cwd in ("/tmp/repo\udc80", "/tmp/repo\n"):
-        for r106_tc in r106_rel_tool_calls:
+    for bad_claude_cwd in (
+        "/tmp/repo\udc80",
+        "/tmp/repo\n",
+        "/tmp/repo\x7f",
+        "\t",
+        "~nonexistentuser_r107/sub",
+    ):
+        for r106_tc in (
+            *r106_rel_tool_calls,
+            {
+                "id": "tc-r107-write-overwrite",
+                "name": "write_file",
+                "args": {"Path": "CLAUDE.md", "Content": "full content\n", "Append": False},
+            },
+        ):
             r106_bad_frame = {
                 "hookEventName": "PreToolUse",
                 "conversationId": "r106-m2-conv",
@@ -6887,19 +6921,191 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
             assert r106_deny["decision"] == "deny", (bad_claude_cwd, r106_tc["id"], r106_deny)
             assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in r106_deny["reason"])
 
-    # Contrasts for R106-SEC-M2: valid workspacePaths, absolute Path, write_file Append=False,
-    # and non-PreToolUse observer hooks remain unaffected.
+    # R107-SEC-M1 (a): valid workspacePaths paired with malformed frame["cwd"] STILL fails
+    # closed for BOTH run_command (RunCommandCwdError + default git_commit_check deny) AND
+    # relative CLAUDE.md Write(Append=True/False) & Edit (ClaudeMdSimulationError + deny).
+    for bad_ws_paired_cwd in (
+        "/ws/sub_\ud800",
+        "/ws/sub_\x7f",
+        "/ws/\n",
+        "\t",
+        "~nonexistentuser_r107/sub",
+    ):
+        paired_cmd_frame = {
+            "hookEventName": "PreToolUse",
+            "conversationId": "r107-m1-paired-cmd",
+            "cwd": bad_ws_paired_cwd,
+            "workspacePaths": [str(tmp_path)],
+            "toolCall": {
+                "id": "tc-r107-paired-cmd",
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m leak"},
+            },
+        }
+        with pytest.raises(RunCommandCwdError) as paired_cmd_exc:
+            AntigravityAdapter().normalize(paired_cmd_frame)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(paired_cmd_exc.value))
+        paired_cmd_deny = handle_hook_payload(
+            paired_cmd_frame, r105_m1_cfg, stderr=io.StringIO()
+        )
+        assert paired_cmd_deny["decision"] == "deny", (bad_ws_paired_cwd, paired_cmd_deny)
+
+        for paired_tc in (
+            r106_rel_tool_calls[0],
+            {
+                "id": "tc-r107-paired-write-false",
+                "name": "write_file",
+                "args": {"Path": "CLAUDE.md", "Content": "full\n", "Append": False},
+            },
+            r106_rel_tool_calls[1],
+        ):
+            paired_md_frame = {
+                "hookEventName": "PreToolUse",
+                "conversationId": "r107-m1-paired-md",
+                "cwd": bad_ws_paired_cwd,
+                "workspacePaths": [str(tmp_path)],
+                "toolCall": paired_tc,
+            }
+            with pytest.raises(ClaudeMdSimulationError) as paired_md_exc:
+                AntigravityAdapter().normalize_events(paired_md_frame)
+            assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(paired_md_exc.value))
+            paired_md_deny = handle_hook_payload(
+                paired_md_frame, r106_pin_cfg, stderr=io.StringIO()
+            )
+            assert paired_md_deny["decision"] == "deny", (
+                bad_ws_paired_cwd,
+                paired_tc["id"],
+                paired_md_deny,
+            )
+
+    # R107-SEC-M1 (b): malformed or unusable workspacePaths with omitted cwd fails closed on
+    # run_command AND on relative CLAUDE.md Write(Append=True/False) & Edit (including mixed
+    # [bad, valid], relative-only ["rel/ws"], and bare string "/repo/\ud800").
+    for bad_ws_val in (
+        ["/repo/\ud800"],
+        ["/repo/\n"],
+        ["/repo/\x7f"],
+        ["~nonexistentuser_r107/repo"],
+        ["/repo/\ud800", str(tmp_path)],
+        ["~nonexistentuser_r107/repo", str(tmp_path)],
+        ["rel/ws"],
+        "/repo/\ud800",
+    ):
+        ws_cmd_frame = {
+            "hookEventName": "PreToolUse",
+            "conversationId": "r107-m1-badws-cmd",
+            "workspacePaths": bad_ws_val,
+            "toolCall": {
+                "id": "tc-r107-badws-cmd",
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m leak"},
+            },
+        }
+        with pytest.raises(RunCommandCwdError) as ws_cmd_exc:
+            AntigravityAdapter().normalize(ws_cmd_frame)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(ws_cmd_exc.value))
+        ws_cmd_deny = handle_hook_payload(
+            ws_cmd_frame, r105_m1_cfg, stderr=io.StringIO()
+        )
+        assert ws_cmd_deny["decision"] == "deny", (bad_ws_val, ws_cmd_deny)
+
+        for ws_md_tc in (
+            r106_rel_tool_calls[0],
+            {
+                "id": "tc-r107-badws-write-false",
+                "name": "write_file",
+                "args": {"Path": "CLAUDE.md", "Content": "full\n", "Append": False},
+            },
+            r106_rel_tool_calls[2],
+        ):
+            ws_md_frame = {
+                "hookEventName": "PreToolUse",
+                "conversationId": "r107-m1-badws-md",
+                "workspacePaths": bad_ws_val,
+                "toolCall": ws_md_tc,
+            }
+            with pytest.raises(ClaudeMdSimulationError) as ws_md_exc:
+                AntigravityAdapter().normalize_events(ws_md_frame)
+            assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(ws_md_exc.value))
+            ws_md_deny = handle_hook_payload(
+                ws_md_frame, r106_pin_cfg, stderr=io.StringIO()
+            )
+            assert ws_md_deny["decision"] == "deny", (bad_ws_val, ws_md_tc["id"], ws_md_deny)
+
+    # Contrasts for R106-SEC-M2 / R107-SEC-M1 / R107-TEST-S2:
+    # valid workspacePaths + omitted/valid cwd, valid absolute cwd overriding bad workspacePaths,
+    # empty string workspacePaths="", valid ~/sub cwd, non-CLAUDE.md relative Edit/Write,
+    # absolute & ~/ CLAUDE.md targets, and non-PreToolUse observers all succeed cleanly.
     r106_valid_ws_events = AntigravityAdapter().normalize_events(
         {
             "hookEventName": "PreToolUse",
             "conversationId": "r106-m2-ws-ok",
-            "cwd": "/tmp/repo\udc80",
             "workspacePaths": [str(tmp_path)],
             "toolCall": r106_rel_tool_calls[0],
         }
     )
     assert len(r106_valid_ws_events) == 1
     assert r106_valid_ws_events[0].session.cwd == str(tmp_path)
+
+    with patch.dict(os.environ, {"HOME": str(tmp_path)}):
+        r107_tilde_cwd_ev = AntigravityAdapter().normalize(
+            {
+                "hookEventName": "PreToolUse",
+                "conversationId": "r107-tilde-cwd-ok",
+                "cwd": "~/sub",
+                "workspacePaths": [],
+                "toolCall": {
+                    "id": "tc-r107-tilde-cwd",
+                    "name": "run_command",
+                    "args": {"CommandLine": "echo ok"},
+                },
+            }
+        )
+        assert r107_tilde_cwd_ev.session.cwd == str(tmp_path / "sub")
+
+        r107_tilde_md_ev = AntigravityAdapter().normalize(
+            {
+                "hookEventName": "PreToolUse",
+                "conversationId": "r107-tilde-md-ok",
+                "cwd": "/tmp/repo\udc80",
+                "workspacePaths": [],
+                "toolCall": {
+                    "id": "tc-r107-tilde-md",
+                    "name": "write_file",
+                    "args": {"Path": "~/CLAUDE.md", "Content": "full\n", "Append": False},
+                },
+            }
+        )
+        assert r107_tilde_md_ev.tool is not None and r107_tilde_md_ev.tool.canonical == "Write"
+
+    r107_abs_cwd_bad_ws = AntigravityAdapter().normalize(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "r107-abs-cwd-bad-ws",
+            "cwd": str(tmp_path),
+            "workspacePaths": ["/bad\x00ws"],
+            "toolCall": {
+                "id": "tc-r107-abs-cwd-bad-ws",
+                "name": "run_command",
+                "args": {"CommandLine": "echo ok"},
+            },
+        }
+    )
+    assert r107_abs_cwd_bad_ws.session.cwd == str(tmp_path)
+
+    r107_empty_str_ws = AntigravityAdapter().normalize(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "r107-empty-str-ws",
+            "workspacePaths": "",
+            "toolCall": {
+                "id": "tc-r107-empty-str-ws",
+                "name": "run_command",
+                "args": {"CommandLine": "echo ok"},
+            },
+        }
+    )
+    assert r107_empty_str_ws.session.cwd == "."
 
     r106_abs_claude = str(tmp_path / "CLAUDE.md")
     r106_abs_events = AntigravityAdapter().normalize_events(
@@ -6923,21 +7129,36 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
     )
     assert len(r106_abs_events) >= 1
 
-    r106_write_overwrite = AntigravityAdapter().normalize(
+    # R107-TEST-S2: non-CLAUDE.md relative Edit and Write(Append=False) stay unaffected.
+    r107_readme_edit = AntigravityAdapter().normalize(
         {
             "hookEventName": "PreToolUse",
-            "conversationId": "r106-m2-overwrite-ok",
-            "cwd": "/tmp/repo\udc80",
+            "conversationId": "r107-s2-readme-edit",
+            "cwd": "/tmp/repo\n",
             "workspacePaths": [],
             "toolCall": {
-                "id": "tc-r106-overwrite",
-                "name": "write_file",
-                "args": {"Path": "CLAUDE.md", "Content": "full content\n", "Append": False},
+                "id": "tc-r107-readme-edit",
+                "name": "edit_file",
+                "args": {"Path": "README.md", "Target": "a", "Replacement": "b"},
             },
         }
     )
-    assert r106_write_overwrite.tool is not None
-    assert r106_write_overwrite.tool.canonical == "Write"
+    assert r107_readme_edit.tool is not None and r107_readme_edit.tool.canonical == "Edit"
+
+    r107_readme_write = AntigravityAdapter().normalize(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "r107-s2-readme-write",
+            "cwd": "/tmp/repo\udc80",
+            "workspacePaths": [],
+            "toolCall": {
+                "id": "tc-r107-readme-write",
+                "name": "write_file",
+                "args": {"Path": "README.md", "Content": "full content\n", "Append": False},
+            },
+        }
+    )
+    assert r107_readme_write.tool is not None and r107_readme_write.tool.canonical == "Write"
 
     r106_obs_ss = AntigravityAdapter().normalize(
         {
@@ -7030,6 +7251,137 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
             after_out_stat.st_ino,
         )
         assert dup2_calls == []
+
+        # (iii) R107-TEST-B3: isolate stream is sys.stdout / sys.stdin via flaky 2nd fileno
+        # (killing G23-CFG-01 & G23-CFG-02), and R107-TEST-S1: symmetric devnull_fd == fd (2 == 2)
+        # vs devnull_fd != fd (99 != 2) assertions (killing G23-CFG-07 & G23-CFG-08).
+        class _FlakySameStream:
+            def __init__(self, first_fd: int) -> None:
+                self._first_fd = first_fd
+                self._calls = 0
+
+            def fileno(self) -> int:
+                self._calls += 1
+                if self._calls == 1:
+                    return self._first_fd
+                raise OSError("fileno unavailable on second call")
+
+        flaky_out_cfg = _FlakySameStream(7)
+        flaky_in_cfg = _FlakySameStream(8)
+        with (
+            patch.object(agy_cfg_mod.os, "open") as m_cfg_open,
+            patch.object(agy_cfg_mod.os, "dup2") as m_cfg_dup2,
+        ):
+            with (
+                patch.object(agy_cfg_mod.sys, "stdout", flaky_out_cfg),
+                patch.object(agy_cfg_mod.sys, "stderr", flaky_out_cfg),
+            ):
+                agy_cfg_mod._neutralize_broken_stderr(flaky_out_cfg)
+            with (
+                patch.object(agy_cfg_mod.sys, "stdin", flaky_in_cfg),
+                patch.object(agy_cfg_mod.sys, "stderr", flaky_in_cfg),
+            ):
+                agy_cfg_mod._neutralize_broken_stderr(flaky_in_cfg)
+        assert not m_cfg_open.called and not m_cfg_dup2.called
+
+        # R107-TEST-S1: devnull_fd == fd (2 == 2) skips dup2 & close; devnull_fd != fd (99 != 2) calls both.
+        fake_fd2 = _FakeFdStream(2)
+        with (
+            patch.object(agy_cfg_mod.sys, "stdin", io.StringIO()),
+            patch.object(agy_cfg_mod.sys, "stdout", io.StringIO()),
+            patch.object(agy_cfg_mod.sys, "stderr", fake_fd2),
+            patch.object(agy_cfg_mod.os, "open", return_value=2) as m_open_eq,
+            patch.object(agy_cfg_mod.os, "dup2") as m_dup2_eq,
+            patch.object(agy_cfg_mod.os, "close") as m_close_eq,
+        ):
+            agy_cfg_mod._neutralize_broken_stderr(fake_fd2)
+        m_open_eq.assert_called_once_with(os.devnull, os.O_WRONLY)
+        assert not m_dup2_eq.called and not m_close_eq.called
+
+        with (
+            patch.object(agy_cfg_mod.sys, "stdin", io.StringIO()),
+            patch.object(agy_cfg_mod.sys, "stdout", io.StringIO()),
+            patch.object(agy_cfg_mod.sys, "stderr", fake_fd2),
+            patch.object(agy_cfg_mod.os, "open", return_value=99) as m_open_ne,
+            patch.object(agy_cfg_mod.os, "dup2") as m_dup2_ne,
+            patch.object(agy_cfg_mod.os, "close") as m_close_ne,
+        ):
+            agy_cfg_mod._neutralize_broken_stderr(fake_fd2)
+        m_open_ne.assert_called_once_with(os.devnull, os.O_WRONLY)
+        m_dup2_ne.assert_called_once_with(99, 2)
+        m_close_ne.assert_called_once_with(99)
+
+        # (iv) R107-SEC-L1 part 1: non-callable .fileno = 42 and .fileno() raising TypeError
+        # on stream, sys.stdout, and sys.stdin; Python-closed stderr ValueError in _stderr_log
+        # (both outer and ASCII fallback) and live PreToolUse fail-closed subprocess.
+        class _NonCallableFilenoStream:
+            fileno = 42
+
+        class _TypeErrorFilenoStream:
+            def fileno(self) -> int:
+                raise TypeError("broken fileno protocol")
+
+        for weird_stream in (_NonCallableFilenoStream(), _TypeErrorFilenoStream()):
+            with (
+                patch.object(agy_cfg_mod.sys, "stderr", weird_stream),
+                patch.object(agy_cfg_mod.os, "open") as m_weird_open,
+                patch.object(agy_cfg_mod.os, "dup2") as m_weird_dup2,
+            ):
+                agy_cfg_mod._neutralize_broken_stderr(weird_stream)
+            assert not m_weird_open.called and not m_weird_dup2.called
+
+            fake_fd5 = _FakeFdStream(5)
+            with (
+                patch.object(agy_cfg_mod.sys, "stdout", weird_stream),
+                patch.object(agy_cfg_mod.sys, "stdin", weird_stream),
+                patch.object(agy_cfg_mod.sys, "stderr", fake_fd5),
+                patch.object(agy_cfg_mod.os, "open", return_value=77),
+                patch.object(agy_cfg_mod.os, "dup2") as m_weird_peer_dup2,
+                patch.object(agy_cfg_mod.os, "close") as m_weird_peer_close,
+            ):
+                agy_cfg_mod._neutralize_broken_stderr(fake_fd5)
+            m_weird_peer_dup2.assert_called_once_with(77, 5)
+            m_weird_peer_close.assert_called_once_with(77)
+
+        closed_err_buf = io.StringIO()
+        closed_err_buf.close()
+        agy_cfg_mod._stderr_log(closed_err_buf, "closed stderr diagnostic")
+
+        class _UnicodeThenValueErrorStream:
+            def __init__(self) -> None:
+                self._calls = 0
+
+            def write(self, _data: str) -> int:
+                self._calls += 1
+                if self._calls == 1:
+                    raise UnicodeEncodeError("ascii", "é", 0, 1, "not ascii")
+                raise ValueError("I/O operation on closed file")
+
+        agy_cfg_mod._stderr_log(_UnicodeThenValueErrorStream(), "café closed fallback")
+
+        proc_closed_py_stderr = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import io, sys; "
+                    "sys.stderr.close(); "
+                    "from pact_harness.adapters.antigravity_bridge import run_cli_hook; "
+                    "rc = run_cli_hook(['--config', '/nonexistent/r107-missing.json', '--event', 'PreToolUse'], "
+                    "stdin=io.StringIO('{}')); "
+                    "raise SystemExit(rc)"
+                ),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=r105_sub_env,
+        )
+        assert proc_closed_py_stderr.returncode == 0, (
+            proc_closed_py_stderr.returncode,
+            proc_closed_py_stderr.stdout,
+        )
+        doc_closed_py = json.loads(proc_closed_py_stderr.stdout.decode("utf-8").strip())
+        assert doc_closed_py["decision"] == "deny", doc_closed_py
 
 
 def test_r03_blk02_real_pin_caps_gate_crlf_multi_hunk_denies(tmp_path: Path) -> None:

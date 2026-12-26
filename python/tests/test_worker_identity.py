@@ -905,6 +905,43 @@ def test_a_swapped_in_live_record_is_not_unlinked(
             assert "\ufffd" in str(rel_sur_err.value)
             assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(rel_sur_err.value))
             assert not (r106_cwd_sur / "rel-priv").exists()
+
+            # R107-SEC-L2: ensure_adapter_socket_parent rejects surrogateescape CWD on
+            # relative adapter_state_root alone, relative socket_path alone, and both relative
+            # BEFORE any directory creation (zero dir leak).
+            with pytest.raises(
+                worker_identity.PrivateDirError,
+                match="lone UTF-16 surrogate characters",
+            ) as asp_rel_root_err:
+                worker_identity.ensure_adapter_socket_parent(
+                    s637_dir / "pact-harness" / "dsh-1-1.sock",
+                    Path("rel-state"),
+                )
+            assert "\ufffd" in str(asp_rel_root_err.value)
+            assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(asp_rel_root_err.value))
+
+            with pytest.raises(
+                worker_identity.PrivateDirError,
+                match="lone UTF-16 surrogate characters",
+            ) as asp_rel_sock_err:
+                worker_identity.ensure_adapter_socket_parent(
+                    Path("rel-state/pact-harness/dsh-1-1.sock"),
+                    s637_dir,
+                )
+            assert "\ufffd" in str(asp_rel_sock_err.value)
+            assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(asp_rel_sock_err.value))
+
+            with pytest.raises(
+                worker_identity.PrivateDirError,
+                match="lone UTF-16 surrogate characters",
+            ) as asp_rel_both_err:
+                worker_identity.ensure_adapter_socket_parent(
+                    Path("rel-state/pact-harness/dsh-1-1.sock"),
+                    Path("rel-state"),
+                )
+            assert "\ufffd" in str(asp_rel_both_err.value)
+            assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(asp_rel_both_err.value))
+            assert not (r106_cwd_sur / "rel-state").exists()
         finally:
             os.chdir(r106_prev_cwd)
 
@@ -996,6 +1033,55 @@ def test_a_swapped_in_live_record_is_not_unlinked(
             worker_identity.ensure_private_dir(s637_dir)
         assert "\ud800" not in str(lstat_val_err.value)
         assert "\ufffd" in str(lstat_val_err.value)
+
+    # R107-SEC-L2: ensure_adapter_socket_parent pre-abspath NUL / lone-surrogate guards
+    # (including ..-folding paths), wrapped os.path.abspath (OSError, ValueError), and
+    # _canonical_adapter_root os.lstat ValueError wrapping.
+    for bad_asp_sock, bad_asp_root in (
+        (Path(f"{s637_dir}/pact-harness/bad\udcff/../dsh-1-1.sock"), s637_dir),
+        (Path(f"{s637_dir}/pact-harness/bad\x00/../dsh-1-1.sock"), s637_dir),
+        (s637_dir / "pact-harness" / "dsh-1-1.sock", Path(f"{s637_dir}/bad\udcff/..")),
+        (s637_dir / "pact-harness" / "dsh-1-1.sock", Path(f"{s637_dir}/bad\x00/..")),
+    ):
+        with pytest.raises(
+            worker_identity.PrivateDirError,
+            match="NUL or lone UTF-16 surrogate characters",
+        ) as asp_raw_err:
+            worker_identity.ensure_adapter_socket_parent(bad_asp_sock, bad_asp_root)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(asp_raw_err.value))
+        if "\x00" not in str(bad_asp_sock) and "\x00" not in str(bad_asp_root):
+            assert "\ufffd" in str(asp_raw_err.value)
+
+    for abspath_exc in (OSError("getcwd failed"), ValueError("bad \ud800 abspath")):
+        with monkeypatch.context() as mp_asp_abs:
+            mp_asp_abs.setattr(
+                worker_identity.os.path,
+                "abspath",
+                lambda _p, _e=abspath_exc: (_ for _ in ()).throw(_e),
+            )
+            with pytest.raises(worker_identity.PrivateDirError) as asp_abs_err:
+                worker_identity.ensure_adapter_socket_parent(
+                    Path("rel/pact-harness/dsh-1-1.sock"), Path("rel")
+                )
+            assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(asp_abs_err.value))
+            if isinstance(abspath_exc, OSError):
+                assert "getcwd failed" in str(asp_abs_err.value)
+            else:
+                assert "\ufffd" in str(asp_abs_err.value)
+
+    with monkeypatch.context() as mp_canon_val:
+        mp_canon_val.setattr(
+            worker_identity.os,
+            "lstat",
+            lambda _p: (_ for _ in ()).throw(ValueError("embedded null \ud800")),
+        )
+        with pytest.raises(
+            worker_identity.PrivateDirError,
+            match="state-root ancestor cannot be inspected: embedded null",
+        ) as canon_val_err:
+            worker_identity._canonical_adapter_root(s637_dir)
+        assert "\ud800" not in str(canon_val_err.value)
+        assert "\ufffd" in str(canon_val_err.value)
 
     sur_rec_path = worker_identity.write_identity_record(
         s637_dir / "sur-identity.sock",

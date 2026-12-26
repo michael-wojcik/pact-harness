@@ -672,14 +672,22 @@ def test_drain_and_acknowledge_session_roundtrip_antigravity(tmp_path: Path) -> 
     assert "\\ud800" not in exc_bad_ns.value.message.lower()
     assert "\ufffd" in exc_bad_ns.value.message
 
-    # R103-SEC-B2 (Option A): reject lone UTF-16 surrogates in project_dir (input and resolved
-    # symlink targets), legacy_root (input and resolved symlink targets), and state_root
+    # R103-SEC-B2 (Option A) / R107-TEST-N1 (APFS-guarded on non-Linux without pytest.skip):
+    # reject lone UTF-16 surrogates in project_dir (input and resolved symlink targets),
+    # legacy_root (input and resolved symlink targets), and state_root
     # (_project_directory raises structured BoardError("unsafe_state"), never raw UnicodeEncodeError).
+    bad_proj_candidates: list[Path] = [tmp_path / "proj-\ud800"]
     sur_proj_ff = tmp_path / os.fsdecode(b"proj-\xff")
-    os.mkdir(os.fsencode(sur_proj_ff))
     link_to_sur_proj = tmp_path / "link-to-sur-proj"
-    os.symlink(os.fsencode(sur_proj_ff), os.fsencode(link_to_sur_proj))
-    for bad_proj in (sur_proj_ff, link_to_sur_proj, tmp_path / "proj-\ud800"):
+    try:
+        os.mkdir(os.fsencode(sur_proj_ff))
+        os.symlink(os.fsencode(sur_proj_ff), os.fsencode(link_to_sur_proj))
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+    else:
+        bad_proj_candidates = [sur_proj_ff, link_to_sur_proj, *bad_proj_candidates]
+    for bad_proj in bad_proj_candidates:
         with pytest.raises(BoardError) as exc_bad_proj:
             _canonical_project(bad_proj, namespace="antigravity")
         assert exc_bad_proj.value.code == "invalid_project", bad_proj
@@ -702,22 +710,30 @@ def test_drain_and_acknowledge_session_roundtrip_antigravity(tmp_path: Path) -> 
         assert exc_sur_name_link.value.code == "invalid_project"
         assert "lone surrogates" in exc_sur_name_link.value.message
 
-    sur_leg_real = tmp_path / os.fsdecode(b"leg-real-\xff")
-    os.mkdir(os.fsencode(sur_leg_real))
-    link_to_sur_leg = tmp_path / "link-to-sur-leg"
-    os.symlink(os.fsencode(sur_leg_real), os.fsencode(link_to_sur_leg))
-    for bad_leg in (
+    bad_leg_candidates: list[str] = [
         str(tmp_path / "leg-\ud800"),
         str(tmp_path / os.fsdecode(b"leg-\xff")),
-        str(link_to_sur_leg),
-        str(link_to_sur_leg / "nested"),
-    ):
+    ]
+    sur_leg_real = tmp_path / os.fsdecode(b"leg-real-\xff")
+    link_to_sur_leg = tmp_path / "link-to-sur-leg"
+    sur_leg_created = False
+    try:
+        os.mkdir(os.fsencode(sur_leg_real))
+        os.symlink(os.fsencode(sur_leg_real), os.fsencode(link_to_sur_leg))
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+    else:
+        sur_leg_created = True
+        bad_leg_candidates.extend([str(link_to_sur_leg), str(link_to_sur_leg / "nested")])
+    for bad_leg in bad_leg_candidates:
         with pytest.raises(BoardError) as exc_bad_leg:
             Board(tmp_path / "sr-sur-leg", namespace="antigravity").create_team(
                 project, "sess-sur-leg", "pact-sur-leg", legacy_root=bad_leg
             )
         assert exc_bad_leg.value.code == "invalid_legacy_root", bad_leg
-    assert not (sur_leg_real / "nested").exists()
+    if sur_leg_created:
+        assert not (sur_leg_real / "nested").exists()
 
     for bad_sr in (
         tmp_path / "st-\ud800",
