@@ -26,7 +26,6 @@ from typing import Any, Mapping
 from ..paths import is_cwd_or_home
 from .board import (
     BoardError,
-    _has_lone_surrogate,
     _validate_namespace,
     is_lead_impersonating_value,
 )
@@ -69,6 +68,10 @@ def _safe_component(value: Any, label: str) -> str:
 
 
 _is_cwd_or_home = is_cwd_or_home
+
+
+def _has_lone_surrogate(text: str) -> bool:
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
 
 
 def _encoded(value: Any) -> bytes:

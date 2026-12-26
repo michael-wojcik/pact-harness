@@ -633,7 +633,7 @@ def _render_rules_md(
         f"  rewrite unbundled vendored helper paths{workspace_helper_example} to `${{PACT_PLUGIN_ROOT}}/...`. Before running those commands via\n"
         "  `run_command`, export `PACT_PLUGIN_ROOT` from the `SessionStart`\n"
         "  `PACT plugin: ... (root: <path>)` line or:\n"
-        "  `PACT_PLUGIN_ROOT=\"$(python3 -c 'from pact_harness.paths import resolve_plugin_root; p = resolve_plugin_root(); assert p; print(p)')\"`.\n"
+        "  `PACT_PLUGIN_ROOT=\"$(python3 -c 'from pact_harness.paths import resolve_plugin_root; p = resolve_plugin_root(); assert p; print(p)')\" && export PACT_PLUGIN_ROOT`.\n"
         if scope == "workspace"
         else ""
     )
@@ -1020,7 +1020,7 @@ def _render_wrapped_skill_md(
         f"> **Portable workspace note**: Before running `${{PACT_PLUGIN_ROOT}}/...` "
         f"commands in `{full_ref_rel}` via `run_command`, export `PACT_PLUGIN_ROOT` "
         "from the `SessionStart` `PACT plugin: ... (root: <path>)` line or "
-        "`PACT_PLUGIN_ROOT=\"$(python3 -c 'from pact_harness.paths import resolve_plugin_root; p = resolve_plugin_root(); assert p; print(p)')\"`."
+        "`PACT_PLUGIN_ROOT=\"$(python3 -c 'from pact_harness.paths import resolve_plugin_root; p = resolve_plugin_root(); assert p; print(p)')\" && export PACT_PLUGIN_ROOT`."
         if portable_plugin_root_note
         else ""
     )
@@ -1129,7 +1129,7 @@ def _inline_portable_plugin_root_note() -> str:
         "> **Portable workspace note**: Before running `${PACT_PLUGIN_ROOT}/...` "
         "commands in this skill via `run_command`, export `PACT_PLUGIN_ROOT` "
         "from the `SessionStart` `PACT plugin: ... (root: <path>)` line or "
-        "`PACT_PLUGIN_ROOT=\"$(python3 -c 'from pact_harness.paths import resolve_plugin_root; p = resolve_plugin_root(); assert p; print(p)')\"`."
+        "`PACT_PLUGIN_ROOT=\"$(python3 -c 'from pact_harness.paths import resolve_plugin_root; p = resolve_plugin_root(); assert p; print(p)')\" && export PACT_PLUGIN_ROOT`."
     )
 
 

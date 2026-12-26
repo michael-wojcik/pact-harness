@@ -1633,20 +1633,43 @@ def preflight_install_destination(
     compiled_playbook: Any | None = None
     validated_skills: list[tuple[str, Path]] | None = None
     if plugin_root is not None:
-        _assert_no_unsafe_path_control(plugin_root, "pluginRoot")
-        source = _safe_expanduser(plugin_root, "pluginRoot", env=env, home=home)
-        _assert_no_unsafe_path_control(str(source), "pluginRoot")
-        if not source.is_dir():
+        raw_plugin_root = _assert_no_unsafe_path_control(plugin_root, "pluginRoot")
+        if any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw_plugin_root):
             raise AntigravityInstallError(
-                f"{source} is not a PACT plugin tree (missing hooks/hooks.json)"
+                "pluginRoot must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_note_text(raw_plugin_root)}"
+            )
+        source = _safe_expanduser(plugin_root, "pluginRoot", env=env, home=home)
+        source_text = str(source)
+        _assert_no_unsafe_path_control(source_text, "pluginRoot")
+        if any(0xD800 <= ord(ch) <= 0xDFFF for ch in source_text):
+            raise AntigravityInstallError(
+                "pluginRoot must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_note_text(source_text)}"
+            )
+        try:
+            source_is_dir = source.is_dir()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise AntigravityInstallError(
+                f"cannot inspect pluginRoot {_sanitize_note_text(source)}: {_sanitize_note_text(exc)}"
+            ) from exc
+        if not source_is_dir:
+            raise AntigravityInstallError(
+                f"{_sanitize_note_text(source)} is not a PACT plugin tree (missing hooks/hooks.json)"
             )
         try:
             resolved_plugin_root = source.resolve()
-        except (OSError, RuntimeError) as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             raise AntigravityInstallError(
-                f"cannot resolve pluginRoot {source}: {exc}"
+                f"cannot resolve pluginRoot {_sanitize_note_text(source)}: {_sanitize_note_text(exc)}"
             ) from exc
-        _assert_no_unsafe_path_control(str(resolved_plugin_root), "pluginRoot")
+        resolved_text = str(resolved_plugin_root)
+        _assert_no_unsafe_path_control(resolved_text, "pluginRoot")
+        if any(0xD800 <= ord(ch) <= 0xDFFF for ch in resolved_text):
+            raise AntigravityInstallError(
+                "pluginRoot must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_note_text(resolved_text)}"
+            )
         validated_skills = _validate_source_plugin_tree(
             resolved_plugin_root, display_source=source
         )
@@ -1656,7 +1679,9 @@ def preflight_install_destination(
                 platform="antigravity",
             )
         except (PlaybookError, UnicodeDecodeError) as exc:
-            raise AntigravityInstallError(f"failed to compile playbook: {exc}") from exc
+            raise AntigravityInstallError(
+                f"failed to compile playbook: {_sanitize_note_text(exc)}"
+            ) from exc
 
     base, destination, rel_parts = _resolve_base_and_destination(
         scope=scope,
@@ -1924,20 +1949,43 @@ def install_antigravity(
     from an existing workspace ``pact-config.json``; they always compute fresh
     safe defaults plus explicit CLI arguments.
     """
-    _assert_no_unsafe_path_control(plugin_root, "pluginRoot")
-    source = _safe_expanduser(plugin_root, "pluginRoot", env=env, home=home)
-    _assert_no_unsafe_path_control(str(source), "pluginRoot")
-    if not source.is_dir():
+    raw_plugin_root = _assert_no_unsafe_path_control(plugin_root, "pluginRoot")
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw_plugin_root):
         raise AntigravityInstallError(
-            f"{source} is not a PACT plugin tree (missing hooks/hooks.json)"
+            "pluginRoot must not contain lone UTF-16 surrogate characters: "
+            f"{_sanitize_note_text(raw_plugin_root)}"
+        )
+    source = _safe_expanduser(plugin_root, "pluginRoot", env=env, home=home)
+    source_text = str(source)
+    _assert_no_unsafe_path_control(source_text, "pluginRoot")
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in source_text):
+        raise AntigravityInstallError(
+            "pluginRoot must not contain lone UTF-16 surrogate characters: "
+            f"{_sanitize_note_text(source_text)}"
+        )
+    try:
+        source_is_dir = source.is_dir()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise AntigravityInstallError(
+            f"cannot inspect pluginRoot {_sanitize_note_text(source)}: {_sanitize_note_text(exc)}"
+        ) from exc
+    if not source_is_dir:
+        raise AntigravityInstallError(
+            f"{_sanitize_note_text(source)} is not a PACT plugin tree (missing hooks/hooks.json)"
         )
     try:
         resolved_plugin_root = source.resolve()
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         raise AntigravityInstallError(
-            f"cannot resolve pluginRoot {source}: {exc}"
+            f"cannot resolve pluginRoot {_sanitize_note_text(source)}: {_sanitize_note_text(exc)}"
         ) from exc
-    _assert_no_unsafe_path_control(str(resolved_plugin_root), "pluginRoot")
+    resolved_text = str(resolved_plugin_root)
+    _assert_no_unsafe_path_control(resolved_text, "pluginRoot")
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in resolved_text):
+        raise AntigravityInstallError(
+            "pluginRoot must not contain lone UTF-16 surrogate characters: "
+            f"{_sanitize_note_text(resolved_text)}"
+        )
     validated_vendored_skills = _validate_source_plugin_tree(
         resolved_plugin_root, display_source=source
     )

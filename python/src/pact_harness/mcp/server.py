@@ -61,68 +61,72 @@ class McpServer:
 
     def handle(self, payload: Any) -> dict[str, Any] | None:
         """Handle one decoded message; None means "no response"."""
-        if not isinstance(payload, Mapping):
-            return _error(None, -32600, "Invalid Request: expected a JSON object")
-        method = payload.get("method")
-        if not isinstance(method, str):
-            return _error(payload.get("id"), -32600, "Invalid Request: no method")
-        request_id = payload.get("id")
-        is_request = "id" in payload and request_id is not None
+        try:
+            if not isinstance(payload, Mapping):
+                return _error(None, -32600, "Invalid Request: expected a JSON object")
+            method = payload.get("method")
+            if not isinstance(method, str):
+                return _error(payload.get("id"), -32600, "Invalid Request: no method")
+            request_id = payload.get("id")
+            is_request = "id" in payload and request_id is not None
 
-        if method == "initialize":
-            params = payload.get("params")
-            requested = params.get("protocolVersion") if isinstance(params, Mapping) else None
-            version = (
-                requested
-                if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS
-                else DEFAULT_PROTOCOL_VERSION
-            )
-            self.initialized = True
-            return _result(
-                request_id,
-                {
-                    "protocolVersion": version,
-                    "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": SERVER_NAME, "version": __version__},
-                    "instructions": (
-                        "PACT gate verdicts are advisory on this platform. The pact_team, "
-                        "pact_task, and pact_message tools durably mutate the isolated PACT board."
-                    ),
-                },
-            )
-        if method == "notifications/initialized":
-            return None
-        if method == "ping":
-            return _result(request_id, {})
-        if method == "tools/list":
-            return _result(request_id, {"tools": TOOL_DEFINITIONS})
-        if method == "tools/call":
-            params = payload.get("params")
-            if not isinstance(params, Mapping):
-                return _error(request_id, -32602, "Invalid params: expected an object")
-            name = params.get("name")
-            if not isinstance(name, str):
-                return _error(request_id, -32602, "Invalid params: name is required")
-            arguments = params.get("arguments")
-            if arguments is not None and not isinstance(arguments, Mapping):
-                return _error(request_id, -32602, "Invalid params: arguments must be an object")
-            try:
-                result = call_tool(name, arguments, self.options)
-            except Exception as exc:  # noqa: BLE001 -- one tool call cannot end the stdio session
-                failure = _scrub_json_surrogates(
-                    {"error": {"code": "tool_internal_error", "message": f"{type(exc).__name__}: {exc}"}}
+            if method == "initialize":
+                params = payload.get("params")
+                requested = params.get("protocolVersion") if isinstance(params, Mapping) else None
+                version = (
+                    requested
+                    if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS
+                    else DEFAULT_PROTOCOL_VERSION
                 )
-                result = {
-                    "content": [{"type": "text", "text": json.dumps(failure, sort_keys=True)}],
-                    "structuredContent": failure,
-                    "isError": True,
-                }
-            return _result(request_id, result)
-        if not is_request:
-            # A notification the server does not implement is ignored, as the
-            # protocol requires: there is no id to answer.
-            return None
-        return _error(request_id, -32601, f"Method not found: {_scrub_json_surrogates(method)}")
+                response = _result(
+                    request_id,
+                    {
+                        "protocolVersion": version,
+                        "capabilities": {"tools": {"listChanged": False}},
+                        "serverInfo": {"name": SERVER_NAME, "version": __version__},
+                        "instructions": (
+                            "PACT gate verdicts are advisory on this platform. The pact_team, "
+                            "pact_task, and pact_message tools durably mutate the isolated PACT board."
+                        ),
+                    },
+                )
+                self.initialized = True
+                return response
+            if method == "notifications/initialized":
+                return None
+            if method == "ping":
+                return _result(request_id, {})
+            if method == "tools/list":
+                return _result(request_id, {"tools": TOOL_DEFINITIONS})
+            if method == "tools/call":
+                params = payload.get("params")
+                if not isinstance(params, Mapping):
+                    return _error(request_id, -32602, "Invalid params: expected an object")
+                name = params.get("name")
+                if not isinstance(name, str):
+                    return _error(request_id, -32602, "Invalid params: name is required")
+                arguments = params.get("arguments")
+                if arguments is not None and not isinstance(arguments, Mapping):
+                    return _error(request_id, -32602, "Invalid params: arguments must be an object")
+                try:
+                    result = call_tool(name, arguments, self.options)
+                except Exception as exc:  # noqa: BLE001 -- one tool call cannot end the stdio session
+                    failure = _scrub_json_surrogates(
+                        {"error": {"code": "tool_internal_error", "message": f"{type(exc).__name__}: {exc}"}}
+                    )
+                    result = {
+                        "content": [{"type": "text", "text": json.dumps(failure, sort_keys=True)}],
+                        "structuredContent": failure,
+                        "isError": True,
+                    }
+                return _result(request_id, result)
+            if not is_request:
+                # A notification the server does not implement is ignored, as the
+                # protocol requires: there is no id to answer.
+                return None
+            return _error(request_id, -32601, f"Method not found: {_scrub_json_surrogates(method)}")
+        except RecursionError:
+            return _error(None, -32600, "Invalid Request: maximum nesting depth exceeded")
 
     def serve(self, stdin: IO[str] | None = None, stdout: IO[str] | None = None) -> int:
         """Read messages until end of input."""
@@ -140,20 +144,23 @@ class McpServer:
                     if isinstance(exc, json.JSONDecodeError)
                     else "maximum nesting depth exceeded"
                 )
-                response: dict[str, Any] | None = _error(
-                    None, -32700, f"Parse error: {detail}"
+                safe_response = _scrub_json_surrogates(
+                    _error(None, -32700, f"Parse error: {detail}")
                 )
+                encoded_line = json.dumps(safe_response, ensure_ascii=False) + "\n"
             else:
                 try:
                     response = self.handle(payload)
+                    if response is None:
+                        continue
+                    safe_response = _scrub_json_surrogates(response)
+                    encoded_line = json.dumps(safe_response, ensure_ascii=False) + "\n"
                 except RecursionError:
                     response = _error(
                         None, -32600, "Invalid Request: maximum nesting depth exceeded"
                     )
-            if response is None:
-                continue
-            safe_response = _scrub_json_surrogates(response)
-            encoded_line = json.dumps(safe_response, ensure_ascii=False) + "\n"
+                    safe_response = _scrub_json_surrogates(response)
+                    encoded_line = json.dumps(safe_response, ensure_ascii=False) + "\n"
             try:
                 sink.write(encoded_line)
             except UnicodeEncodeError:

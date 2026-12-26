@@ -6093,6 +6093,237 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
     assert "\ud800" not in str(parent_val_exc.value)
     assert "\ufffd" in str(parent_val_exc.value)
 
+    # 15. Cycle 103 (R104-COD-B1 / R104-COD-B2 / R104-COD-B3):
+    # Path 1 _normalize_python_setting, load_bridge_config, _open_read_regular_safe,
+    # _validate_cli_config_value 1:1 parity with Path 4 shim on lone UTF-16 surrogates,
+    # plus antigravity.py _resolve_cwd_candidate surrogate & ValueError hardening.
+    from pact_harness.adapters.antigravity import RunCommandCwdError
+    from pact_harness.install import _antigravity_hook_shim as shim_mod
+
+    # 15a. Direct load_bridge_config and _open_read_regular_safe reject lone surrogates
+    # with a clean scrubbed ValueError (never raw UnicodeEncodeError).
+    with pytest.raises(ValueError) as lbc_d800_exc:
+        load_bridge_config("/tmp/\ud800/pact-config.json")
+    assert type(lbc_d800_exc.value) is ValueError
+    assert "\ud800" not in str(lbc_d800_exc.value)
+    assert "\ufffd" in str(lbc_d800_exc.value)
+
+    with pytest.raises(ValueError) as open_d800_exc:
+        agy_cfg_mod._open_read_regular_safe(Path("/tmp/\ud800/x"))
+    assert type(open_d800_exc.value) is ValueError
+    assert "\ud800" not in str(open_d800_exc.value)
+    assert "\ufffd" in str(open_d800_exc.value)
+
+    with patch.object(
+        os,
+        "open",
+        side_effect=UnicodeEncodeError(
+            "utf-8", "/tmp/\ud800/x", 5, 6, "surrogates not allowed"
+        ),
+    ):
+        with pytest.raises(ValueError) as open_fd_exc:
+            agy_cfg_mod._open_read_regular_safe(Path("/tmp/clean/x"))
+    assert type(open_fd_exc.value) is ValueError
+    assert "\ud800" not in str(open_fd_exc.value)
+
+    # 15b. _normalize_python_setting rejects raw \ud800, raw \udc80, and ~/python3 under
+    # surrogate HOME with scrubbed ValueError (closing R104-COD-B1).
+    for bad_py in ("/nonexistent/\ud800/python3", "/nonexistent/\udc80/python3"):
+        with pytest.raises(ValueError) as py_sur_exc:
+            agy_cfg_mod._normalize_python_setting(bad_py)
+        assert type(py_sur_exc.value) is ValueError
+        assert "\ud800" not in str(py_sur_exc.value)
+        assert "\udc80" not in str(py_sur_exc.value)
+        assert "\ufffd" in str(py_sur_exc.value)
+        assert shim_mod._valid_python_setting(bad_py) is False
+
+    with pytest.raises(ValueError) as py_home_exc:
+        agy_cfg_mod._normalize_python_setting("~/python3", env={"HOME": "/tmp/\udc80"})
+    assert type(py_home_exc.value) is ValueError
+    assert "\udc80" not in str(py_home_exc.value)
+    assert "\ufffd" in str(py_home_exc.value)
+
+    # 15c. Path 1 vs Path 4 1:1 PreToolUse deny parity under mode="off" for surrogate
+    # python config, CLI --python, sticky --config, symlinked surrogateescape parent dir,
+    # and is_clean_hook_help_request returning False.
+    off_cfg_r104 = tmp_path / "r104-off.json"
+    off_cfg_r104.write_text(json.dumps({"mode": "off"}) + "\n", encoding="utf-8")
+    pre_frame_json = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "c103-parity",
+            "cwd": str(tmp_path),
+            "toolCall": {"name": "read_file", "args": {"Path": str(tmp_path / "f.txt")}},
+        }
+    )
+
+    for tag, py_escape in (("d800", "\\ud800"), ("dc80", "\\udc80")):
+        py_off_cfg = tmp_path / f"r104-off-py-{tag}.json"
+        py_off_cfg.write_text(
+            f'{{"mode":"off","python":"/nonexistent/{py_escape}/python3"}}\n',
+            encoding="utf-8",
+        )
+        out_p1 = io.StringIO()
+        rc_p1 = run_cli_hook(
+            ["--config", str(py_off_cfg), "--event", "PreToolUse"],
+            stdin=io.StringIO(pre_frame_json),
+            stdout=out_p1,
+            stderr=io.StringIO(),
+        )
+        assert rc_p1 == 0
+        assert json.loads(out_p1.getvalue())["decision"] == "deny"
+        assert shim_mod._stdlib_pretooluse_enforced(py_off_cfg) is True
+
+    for bad_py_arg in ("/nonexistent/\ud800/python3", "/nonexistent/\udc80/python3"):
+        out_cli_py = io.StringIO()
+        rc_cli_py = run_cli_hook(
+            ["--config", str(off_cfg_r104), "--python", bad_py_arg, "--event", "PreToolUse"],
+            stdin=io.StringIO(pre_frame_json),
+            stdout=out_cli_py,
+            stderr=io.StringIO(),
+        )
+        assert rc_cli_py == 0
+        assert json.loads(out_cli_py.getvalue())["decision"] == "deny"
+        assert shim_mod._validate_cli_overrides(["--python", bad_py_arg]) is not None
+        assert is_clean_hook_help_request(["--python", bad_py_arg, "--help"]) is False
+
+    # Sticky --config /tmp/\udc80/nonexistent.json --config <off.json>
+    sticky_sur_cfg = "/tmp/\udc80/nonexistent.json"
+    out_sticky = io.StringIO()
+    rc_sticky = run_cli_hook(
+        ["--config", sticky_sur_cfg, "--config", str(off_cfg_r104), "--event", "PreToolUse"],
+        stdin=io.StringIO(pre_frame_json),
+        stdout=out_sticky,
+        stderr=io.StringIO(),
+    )
+    assert rc_sticky == 0
+    assert json.loads(out_sticky.getvalue())["decision"] == "deny"
+    assert (
+        shim_mod._extract_config_path(
+            ["--config", sticky_sur_cfg, "--config", str(off_cfg_r104)],
+            off_cfg_r104,
+        )
+        is None
+    )
+    assert is_clean_hook_help_request(["--config", sticky_sur_cfg, "--help"]) is False
+    assert is_clean_hook_help_request(["--config", "/tmp/\ud800/nonexistent.json", "--help"]) is False
+
+    # Symlinked surrogateescape parent dir --config fails closed in both Path 1 and Path 4
+    real_sym_target = tmp_path / "r104-real-cfg-target"
+    real_sym_target.mkdir()
+    (real_sym_target / "pact-config.json").write_text(
+        json.dumps({"mode": "off"}) + "\n", encoding="utf-8"
+    )
+    sym_sur_dir_bytes = os.fsencode(tmp_path) + b"/r104-sym-\x80-cfg"
+    os.symlink(os.fsencode(real_sym_target), sym_sur_dir_bytes)
+    sym_sur_cfg_str = os.fsdecode(sym_sur_dir_bytes) + "/pact-config.json"
+
+    with pytest.raises(ValueError) as sym_lbc_exc:
+        load_bridge_config(sym_sur_cfg_str)
+    assert type(sym_lbc_exc.value) is ValueError
+    assert "\udc80" not in str(sym_lbc_exc.value)
+    assert "\ufffd" in str(sym_lbc_exc.value)
+
+    out_sym_cfg = io.StringIO()
+    rc_sym_cfg = run_cli_hook(
+        ["--config", sym_sur_cfg_str, "--event", "PreToolUse"],
+        stdin=io.StringIO(pre_frame_json),
+        stdout=out_sym_cfg,
+        stderr=io.StringIO(),
+    )
+    assert rc_sym_cfg == 0
+    assert json.loads(out_sym_cfg.getvalue())["decision"] == "deny"
+    assert shim_mod._safe_expand_config_path(sym_sur_cfg_str) is None
+    assert shim_mod._stdlib_pretooluse_enforced(Path(sym_sur_cfg_str)) is True
+    assert is_clean_hook_help_request(["--config", sym_sur_cfg_str, "--help"]) is False
+
+    # 15d. R104-COD-B3: run_command Cwd="/tmp/\ud800" degrades cleanly on PostToolUse
+    # (preserving session.cwd and running PostToolUse observers) and raises scrubbed
+    # RunCommandCwdError (not raw UnicodeEncodeError) on PreToolUse.
+    post_cwd_frame = {
+        "hookEventName": "PostToolUse",
+        "conversationId": "c103-cwd-post",
+        "cwd": str(tmp_path),
+        "toolCall": {
+            "id": "tc-c103-post",
+            "name": "run_command",
+            "args": {"CommandLine": "echo hi", "Cwd": "/tmp/\ud800"},
+        },
+        "result": {"stdout": "hi\n", "stderr": "", "exitCode": 0},
+    }
+    post_events = AntigravityAdapter().normalize_events(post_cwd_frame)
+    assert len(post_events) == 1
+    assert post_events[0].kind == "tool.post"
+    assert post_events[0].session.cwd == str(tmp_path)
+
+    seen_post_events: list[EventV1] = []
+    post_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        state_root=tmp_path / "r104-post-state",
+        warm_worker=False,
+    )
+    post_err_buf = io.StringIO()
+    post_resp = handle_hook_payload(
+        post_cwd_frame,
+        post_cfg,
+        evaluator=lambda ev: (seen_post_events.append(ev) or ()),
+        stderr=post_err_buf,
+    )
+    assert post_resp == {}
+    assert len(seen_post_events) == 1
+    assert seen_post_events[0].session.cwd == str(tmp_path)
+    assert "UnicodeEncodeError" not in post_err_buf.getvalue()
+
+    pre_cwd_frame = {
+        "hookEventName": "PreToolUse",
+        "conversationId": "c103-cwd-pre",
+        "cwd": str(tmp_path),
+        "toolCall": {
+            "id": "tc-c103-pre",
+            "name": "run_command",
+            "args": {"CommandLine": "echo hi", "Cwd": "/tmp/\ud800"},
+        },
+    }
+    with pytest.raises(RunCommandCwdError) as pre_cwd_exc:
+        AntigravityAdapter().normalize_events(pre_cwd_frame)
+    assert type(pre_cwd_exc.value) is RunCommandCwdError
+    assert "\ud800" not in str(pre_cwd_exc.value)
+    assert "\ufffd" in str(pre_cwd_exc.value)
+
+    # Also exercise widened except (OSError, ValueError) branch in _resolve_cwd_candidate.
+    with patch.object(
+        os,
+        "stat",
+        side_effect=ValueError("stat bad \ud800"),
+    ):
+        post_stat_events = AntigravityAdapter().normalize_events(
+            {
+                **post_cwd_frame,
+                "toolCall": {
+                    "id": "tc-c103-post-val",
+                    "name": "run_command",
+                    "args": {"CommandLine": "echo hi", "Cwd": "/tmp/clean-cwd"},
+                },
+            }
+        )
+        assert len(post_stat_events) == 1
+        assert post_stat_events[0].session.cwd == str(tmp_path)
+        with pytest.raises(RunCommandCwdError) as stat_val_exc:
+            AntigravityAdapter().normalize_events(
+                {
+                    **pre_cwd_frame,
+                    "toolCall": {
+                        "id": "tc-c103-pre-val",
+                        "name": "run_command",
+                        "args": {"CommandLine": "echo hi", "Cwd": "/tmp/clean-cwd"},
+                    },
+                }
+            )
+    assert type(stat_val_exc.value) is RunCommandCwdError
+    assert "\ud800" not in str(stat_val_exc.value)
+    assert "\ufffd" in str(stat_val_exc.value)
+
 
 def test_r03_blk02_real_pin_caps_gate_crlf_multi_hunk_denies(tmp_path: Path) -> None:
     """R03-BLK-02: CRLF .claude/CLAUDE.md multi-hunk edits still trigger real pin_caps_gate denials."""

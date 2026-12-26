@@ -1928,6 +1928,12 @@ def _resolve_cwd_candidate(
         or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_cwd)
     ):
         return None
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw_cwd):
+        if strict:
+            raise RunCommandCwdError(
+                f"invalid run_command Cwd containing lone UTF-16 surrogates: {_safe_path_text(raw_cwd)!r}"
+            )
+        return None
     from ..paths import expand_tilde_path_strict
 
     candidate_abs: str
@@ -1963,6 +1969,12 @@ def _resolve_cwd_candidate(
         candidate_abs = os.path.join(base_resolved, raw_cwd)
 
     joined = _collapse_dot_segments_only(candidate_abs)
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in joined):
+        if strict:
+            raise RunCommandCwdError(
+                f"invalid run_command Cwd containing lone UTF-16 surrogates: {_safe_path_text(joined)!r}"
+            )
+        return None
     if resolve_dotdot:
         try:
             st = os.stat(joined)
@@ -1970,11 +1982,17 @@ def _resolve_cwd_candidate(
                 if not stat.S_ISDIR(st.st_mode):
                     return joined
                 return os.path.realpath(joined, strict=True)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, ValueError):
+                if strict:
+                    raise RunCommandCwdError(
+                        f"invalid run_command Cwd: {_safe_path_text(raw_cwd)!r}: {scrub_surrogates(str(exc))}"
+                    ) from exc
+                return None
             if exc.errno == errno.ELOOP:
                 if strict:
                     raise RunCommandCwdError(
-                        f"symlink loop in run_command Cwd: {raw_cwd!r}"
+                        f"symlink loop in run_command Cwd: {_safe_path_text(raw_cwd)!r}"
                     ) from exc
                 return None
             # ENOENT / ENOTDIR / EACCES / ENAMETOOLONG / ESTALE:
@@ -2070,7 +2088,7 @@ def _resolve_run_command_cwd(
     if resolved is None:
         if strict:
             raise RunCommandCwdError(
-                f"invalid or unresolvable run_command Cwd: {raw_val!r}"
+                f"invalid or unresolvable run_command Cwd: {_safe_path_text(raw_val)!r}"
             )
         return None
     return resolved

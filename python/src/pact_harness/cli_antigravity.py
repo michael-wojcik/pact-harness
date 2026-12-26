@@ -4670,6 +4670,78 @@ def _preflight_antigravity_install_args(
                 )
                 if env_err is not None:
                     return None, env_err
+        if normalized_agy_home is None:
+            raw_home_env = os.environ.get("HOME")
+            if raw_home_env is not None:
+                if _has_unsafe_path_controls(raw_home_env):
+                    return (
+                        None,
+                        "HOME must not contain NUL or control/bidi characters: "
+                        f"{_sanitize_diagnostic_text(raw_home_env, bound=240)}",
+                    )
+                if _has_lone_surrogate(raw_home_env):
+                    return (
+                        None,
+                        "HOME must not contain lone UTF-16 surrogate characters: "
+                        f"{_sanitize_diagnostic_text(raw_home_env, bound=240)}",
+                    )
+                if any(ch != " " and ch.isspace() for ch in raw_home_env):
+                    return (
+                        None,
+                        "HOME must not contain non-ASCII-space whitespace: "
+                        f"{_format_whitespace_display(raw_home_env)}",
+                    )
+                if not raw_home_env.strip():
+                    return None, "HOME must be a non-empty absolute path"
+                if ".." in re.split(r"[/\\]", raw_home_env):
+                    return (
+                        None,
+                        f"HOME must not contain '..' segments: {_sanitize_path_display(raw_home_env, bound=240)}",
+                    )
+                if not Path(raw_home_env).is_absolute():
+                    return (
+                        None,
+                        "HOME must be an absolute path: "
+                        f"{_format_whitespace_display(raw_home_env) if raw_home_env != raw_home_env.lstrip() else _sanitize_path_display(raw_home_env, bound=240)}",
+                    )
+            try:
+                resolved_home = resolve_safe_home(env=os.environ)
+            except (OSError, RuntimeError, ValueError) as exc:
+                return (
+                    None,
+                    f"cannot resolve home directory: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+                )
+            resolved_home_text = str(resolved_home)
+            if _has_unsafe_path_controls(resolved_home_text):
+                return (
+                    None,
+                    "HOME must not contain NUL or control/bidi characters: "
+                    f"{_sanitize_diagnostic_text(resolved_home_text, bound=240)}",
+                )
+            if _has_lone_surrogate(resolved_home_text):
+                return (
+                    None,
+                    "HOME must not contain lone UTF-16 surrogate characters: "
+                    f"{_sanitize_diagnostic_text(resolved_home_text, bound=240)}",
+                )
+            if any(ch != " " and ch.isspace() for ch in resolved_home_text):
+                return (
+                    None,
+                    "HOME must not contain non-ASCII-space whitespace: "
+                    f"{_format_whitespace_display(resolved_home_text)}",
+                )
+            if ".." in re.split(r"[/\\]", resolved_home_text):
+                return (
+                    None,
+                    f"HOME must not contain '..' segments: {_sanitize_path_display(resolved_home_text, bound=240)}",
+                )
+            _, default_home_err = _validate_antigravity_cli_path(
+                resolved_home / ".gemini" / "config",
+                "HOME",
+                leaf_parts=("plugins", PLUGIN_NAME),
+            )
+            if default_home_err is not None:
+                return None, default_home_err
     elif scope == "workspace":
         raw_target = getattr(args, "target", None)
         target_arg = "." if raw_target is None else raw_target
@@ -5008,7 +5080,7 @@ def _cmd_install_antigravity(
             python=normalized.python,
             state_root=normalized.state_root,
         )
-    except (AntigravityInstallError, PactHarnessError, OSError) as exc:
+    except (AntigravityInstallError, PactHarnessError, OSError, ValueError) as exc:
         print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if getattr(args, "json", False):
@@ -5154,7 +5226,7 @@ def _cmd_uninstall_antigravity(args: argparse.Namespace) -> int:
             target=effective_target,
             antigravity_home=antigravity_home,
         )
-    except (AntigravityInstallError, PactHarnessError, OSError) as exc:
+    except (AntigravityInstallError, PactHarnessError, OSError, ValueError) as exc:
         print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if getattr(args, "json", False):

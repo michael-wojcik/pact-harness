@@ -515,6 +515,10 @@ def _normalize_python_setting(
     if not isinstance(value, str):
         raise ValueError("python must be a string or None")
     _assert_no_control_chars_in_path(value, "python")
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in value):
+        raise ValueError(
+            f"python must not contain lone UTF-16 surrogates: {_safe_path_text(value)!r}"
+        )
     if any(ch != " " and ch.isspace() for ch in value):
         raise ValueError(f"python must not contain non-ASCII-space whitespace: {value!r}")
     if not value.strip():
@@ -533,6 +537,10 @@ def _normalize_python_setting(
         expanded = _expand_path_strict(cleaned, label="python", env=env)
         expanded_str = str(expanded)
         _assert_no_control_chars_in_path(expanded_str, "python")
+        if any(0xD800 <= ord(ch) <= 0xDFFF for ch in expanded_str):
+            raise ValueError(
+                f"python must not contain lone UTF-16 surrogates: {_safe_path_text(expanded_str)!r}"
+            )
         if any(ch != " " and ch.isspace() for ch in expanded_str):
             raise ValueError(f"python must not contain non-ASCII-space whitespace: {value!r}")
         if expanded_str.endswith(("/", "\\")):
@@ -817,8 +825,15 @@ def _open_read_regular_safe(
 ) -> bytes:
     """Read a regular file without following symlinks, blocking on FIFOs, or leaking fds."""
     safe_path = _safe_path_text(path)
-    if dir_fd is None and path.is_symlink():
-        raise UnsafeStatePathError(f"refusing symlinked file: {safe_path}")
+    if dir_fd is None:
+        try:
+            is_sym = path.is_symlink()
+        except (OSError, ValueError) as exc:
+            raise ValueError(
+                f"invalid file path {safe_path}: {scrub_surrogates(str(exc))}"
+            ) from exc
+        if is_sym:
+            raise UnsafeStatePathError(f"refusing symlinked file: {safe_path}")
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -827,6 +842,10 @@ def _open_read_regular_safe(
     open_target = path.name if dir_fd is not None else str(path)
     try:
         fd = os.open(open_target, flags, dir_fd=dir_fd)
+    except ValueError as exc:
+        raise ValueError(
+            f"invalid file path {safe_path}: {scrub_surrogates(str(exc))}"
+        ) from exc
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise UnsafeStatePathError(f"refusing symlinked file: {safe_path}") from exc
@@ -955,8 +974,23 @@ def load_bridge_config(
     """Load and validate a BridgeConfig from a regular, bounded JSON config file."""
     raw_text_path = str(path)
     _assert_no_control_chars_in_path(raw_text_path, "config")
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw_text_path):
+        raise ValueError(
+            f"config must not contain lone UTF-16 surrogates: {_safe_path_text(raw_text_path)!r}"
+        )
     config_path = _expand_path_strict(raw_text_path, label="config", env=env)
-    _assert_no_control_chars_in_path(str(config_path), "config")
+    config_path_text = str(config_path)
+    _assert_no_control_chars_in_path(config_path_text, "config")
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in config_path_text):
+        raise ValueError(
+            f"config must not contain lone UTF-16 surrogates: {_safe_path_text(config_path_text)!r}"
+        )
+    parent_text = str(config_path.parent)
+    _assert_no_control_chars_in_path(parent_text, "config")
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in parent_text):
+        raise ValueError(
+            f"config parent must not contain lone UTF-16 surrogates: {_safe_path_text(parent_text)!r}"
+        )
     raw_bytes = _open_read_regular_safe(config_path, max_bytes=MAX_CONFIG_BYTES)
     raw_text = raw_bytes.decode("utf-8")
     try:
@@ -968,11 +1002,28 @@ def load_bridge_config(
 
     resolved_config_dir: Path | None
     try:
-        resolved_config_dir = (
-            None if config_path.parent.is_symlink() else config_path.resolve().parent
-        )
-    except (OSError, ValueError, RuntimeError):
-        resolved_config_dir = config_path.parent
+        parent_is_symlink = config_path.parent.is_symlink()
+    except (OSError, ValueError) as exc:
+        raise ValueError(
+            f"invalid config parent path {_safe_path_text(config_path.parent)}: {scrub_surrogates(str(exc))}"
+        ) from exc
+    if parent_is_symlink:
+        resolved_config_dir = None
+    else:
+        try:
+            resolved_config_dir = config_path.resolve().parent
+        except (OSError, ValueError, RuntimeError):
+            resolved_config_dir = config_path.parent
+        resolved_dir_text = str(resolved_config_dir)
+        _assert_no_control_chars_in_path(resolved_dir_text, "config")
+        if any(0xD800 <= ord(ch) <= 0xDFFF for ch in resolved_dir_text):
+            raise ValueError(
+                f"config parent must not contain lone UTF-16 surrogates: {_safe_path_text(resolved_dir_text)!r}"
+            )
+        if any(ch != " " and ch.isspace() for ch in resolved_dir_text):
+            raise ValueError(
+                f"config parent must not contain non-ASCII-space whitespace: {_safe_path_text(resolved_dir_text)!r}"
+            )
 
     return parse_bridge_config(
         data,

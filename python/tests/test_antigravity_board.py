@@ -637,6 +637,8 @@ def test_drain_and_acknowledge_session_roundtrip_antigravity(tmp_path: Path) -> 
     assert board_legacy_mod._scrub_json_surrogates is board_journal._scrub_json_surrogates
     assert board_tools_mod._scrub_json_surrogates is board_journal._scrub_json_surrogates
     assert server_mod._scrub_json_surrogates is board_journal._scrub_json_surrogates
+    # R104-ARCH-B1: board_legacy defines a module-local _has_lone_surrogate (Live Warm Worker Safe Rule).
+    assert board_legacy_mod._has_lone_surrogate is not board_mod._has_lone_surrogate
 
     for bad_sid in ("sess-\ud800", "sess-\udfff", "sess-\x7f", "sess-\x80", "sess-\x9b"):
         with pytest.raises(BoardError) as exc_bad_sid:
@@ -662,6 +664,14 @@ def test_drain_and_acknowledge_session_roundtrip_antigravity(tmp_path: Path) -> 
     assert comp_sur.startswith("sess-")
     assert comp_sur.isascii()
 
+    # R104-TEST-M2 / M20-05a: direct _validate_namespace scrubs lone surrogates in BoardError message.
+    with pytest.raises(BoardError) as exc_bad_ns:
+        board_mod._validate_namespace("bad-\ud800")
+    assert exc_bad_ns.value.code == "invalid_namespace"
+    assert "\ud800" not in exc_bad_ns.value.message
+    assert "\\ud800" not in exc_bad_ns.value.message.lower()
+    assert "\ufffd" in exc_bad_ns.value.message
+
     # R103-SEC-B2 (Option A): reject lone UTF-16 surrogates in project_dir (input and resolved
     # symlink targets), legacy_root (input and resolved symlink targets), and state_root
     # (_project_directory raises structured BoardError("unsafe_state"), never raw UnicodeEncodeError).
@@ -673,9 +683,24 @@ def test_drain_and_acknowledge_session_roundtrip_antigravity(tmp_path: Path) -> 
         with pytest.raises(BoardError) as exc_bad_proj:
             _canonical_project(bad_proj, namespace="antigravity")
         assert exc_bad_proj.value.code == "invalid_project", bad_proj
+        assert "lone surrogates" in exc_bad_proj.value.message, bad_proj
         with pytest.raises(BoardError) as exc_create_proj:
             board.create_team(bad_proj, "sess-sur-proj", "pact-sur-proj")
         assert exc_create_proj.value.code == "invalid_project", bad_proj
+
+    # R104-TEST-B4 / M20-05b: surrogate-named symlink pointing to a clean UTF-8 project_dir
+    # MUST be rejected by the pre-resolve lone-surrogate guard in _canonical_project().
+    sur_name_link = tmp_path / os.fsdecode(b"link-sur-\xff")
+    try:
+        os.symlink(os.fsencode(project), os.fsencode(sur_name_link))
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+    else:
+        with pytest.raises(BoardError) as exc_sur_name_link:
+            board_mod._canonical_project(sur_name_link, namespace="antigravity")
+        assert exc_sur_name_link.value.code == "invalid_project"
+        assert "lone surrogates" in exc_sur_name_link.value.message
 
     sur_leg_real = tmp_path / os.fsdecode(b"leg-real-\xff")
     os.mkdir(os.fsencode(sur_leg_real))
@@ -2301,12 +2326,24 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
     unknown_serve_resp = json.loads(unknown_out.getvalue().strip())
     assert unknown_serve_resp == unknown_handle_resp
 
-    # R103-SEC-N1 server half: deeply nested JSON (triggering RecursionError in json.loads)
-    # returns -32700 parse error and keeps the stdio loop alive for subsequent valid requests.
+    # R104-TEST-M1 / M20-08b: direct McpServer.handle() scrubs lone surrogates in _result() request_id.
+    assert ag_server.handle({"jsonrpc": "2.0", "id": "ping-\ud800", "method": "ping"}) == {
+        "jsonrpc": "2.0",
+        "id": "ping-\ufffd",
+        "result": {},
+    }
+
+    # R103-SEC-N1 / R104-TEST-B1 (M20-08e) / R104-COD-S3:
+    # - Depth-10000 JSON triggers RecursionError in json.loads -> -32700 parse error.
+    # - Genuine JSON-RPC object with depth-1000 nested id parses in json.loads and hits
+    #   RecursionError during _scrub_json_surrogates/dispatch -> exact -32600 error.
+    # - Direct handle() and handle_message() with depth-1100 list id return exact -32600.
+    # - serve()'s own except RecursionError guard catches both handle() raising RecursionError
+    #   and deeply nested serialization responses while keeping the stdio stream alive.
     deep_stream = io.StringIO(
         ("[" * 10000 + "]" * 10000)
         + "\n"
-        + ("[" * 2000 + "]" * 2000)
+        + ('{"jsonrpc":"2.0","id":' + "[" * 1000 + "1" + "]" * 1000 + ',"method":"ping"}')
         + "\n"
         + json.dumps({"jsonrpc": "2.0", "id": 104, "method": "tools/list"})
         + "\n"
@@ -2318,10 +2355,76 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
     assert deep_lines[0]["id"] is None
     assert deep_lines[0]["error"]["code"] == -32700
     assert "Parse error" in deep_lines[0]["error"]["message"]
+    assert "maximum nesting depth exceeded" in deep_lines[0]["error"]["message"]
     assert deep_lines[1]["id"] is None
-    assert deep_lines[1]["error"]["code"] in {-32700, -32600}
+    assert deep_lines[1]["error"]["code"] == -32600
+    assert "maximum nesting depth exceeded" in deep_lines[1]["error"]["message"]
     assert deep_lines[2]["id"] == 104
     assert len(deep_lines[2]["result"]["tools"]) == 19
+
+    deep_nested_id: Any = 1
+    for _ in range(1100):
+        deep_nested_id = [deep_nested_id]
+    deep_ping_payload = {"jsonrpc": "2.0", "id": deep_nested_id, "method": "ping"}
+    deep_handle_resp = ag_server.handle(deep_ping_payload)
+    assert deep_handle_resp is not None
+    assert deep_handle_resp["id"] is None
+    assert deep_handle_resp["error"]["code"] == -32600
+    assert "maximum nesting depth exceeded" in deep_handle_resp["error"]["message"]
+
+    deep_hm_resp = server_mod.handle_message(deep_ping_payload, options=ag_server.options)
+    assert deep_hm_resp is not None
+    assert deep_hm_resp["id"] is None
+    assert deep_hm_resp["error"]["code"] == -32600
+    assert "maximum nesting depth exceeded" in deep_hm_resp["error"]["message"]
+
+    original_handle = ag_server.handle
+
+    def _raise_recursion_once(payload: Any) -> dict[str, Any] | None:
+        if isinstance(payload, dict) and payload.get("id") == 105:
+            raise RecursionError("simulated")
+        return original_handle(payload)
+
+    with monkeypatch.context() as mp_rec:
+        mp_rec.setattr(ag_server, "handle", _raise_recursion_once)
+        rec_stream = io.StringIO(
+            json.dumps({"jsonrpc": "2.0", "id": 105, "method": "ping"})
+            + "\n"
+            + json.dumps({"jsonrpc": "2.0", "id": 106, "method": "tools/list"})
+            + "\n"
+        )
+        rec_out = io.StringIO()
+        assert ag_server.serve(stdin=rec_stream, stdout=rec_out) == 0
+        rec_lines = [json.loads(line) for line in rec_out.getvalue().splitlines()]
+        assert len(rec_lines) == 2
+        assert rec_lines[0]["id"] is None
+        assert rec_lines[0]["error"]["code"] == -32600
+        assert "maximum nesting depth exceeded" in rec_lines[0]["error"]["message"]
+        assert rec_lines[1]["id"] == 106
+        assert len(rec_lines[1]["result"]["tools"]) == 19
+
+    def _return_deep_once(payload: Any) -> dict[str, Any] | None:
+        if isinstance(payload, dict) and payload.get("id") == 107:
+            return {"jsonrpc": "2.0", "id": 107, "result": {"deep": deep_nested_id}}
+        return original_handle(payload)
+
+    with monkeypatch.context() as mp_ser_rec:
+        mp_ser_rec.setattr(ag_server, "handle", _return_deep_once)
+        ser_stream = io.StringIO(
+            json.dumps({"jsonrpc": "2.0", "id": 107, "method": "ping"})
+            + "\n"
+            + json.dumps({"jsonrpc": "2.0", "id": 108, "method": "tools/list"})
+            + "\n"
+        )
+        ser_out = io.StringIO()
+        assert ag_server.serve(stdin=ser_stream, stdout=ser_out) == 0
+        ser_lines = [json.loads(line) for line in ser_out.getvalue().splitlines()]
+        assert len(ser_lines) == 2
+        assert ser_lines[0]["id"] is None
+        assert ser_lines[0]["error"]["code"] == -32600
+        assert "maximum nesting depth exceeded" in ser_lines[0]["error"]["message"]
+        assert ser_lines[1]["id"] == 108
+        assert len(ser_lines[1]["result"]["tools"]) == 19
 
 
 def test_live_antigravity_bridge_drains_board_and_acks_strictly_after_stdout_flush(

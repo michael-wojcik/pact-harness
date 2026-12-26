@@ -743,9 +743,14 @@ def main() -> int:
         try:
             sys.stderr.write(stderr_line)
         except UnicodeEncodeError:
-            sys.stderr.write(
-                stderr_line.encode("ascii", errors="replace").decode("ascii")
-            )
+            try:
+                sys.stderr.write(
+                    stderr_line.encode("ascii", errors="replace").decode("ascii")
+                )
+            except (OSError, UnicodeEncodeError):
+                pass
+        except OSError:
+            pass
         resolved_event = (
             event_hint if event_hint in _VALID_EVENTS else _peek_event_from_stdin()
         )

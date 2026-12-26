@@ -2365,6 +2365,138 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
         assert direct_mw_err is not None and "/tmp/My  Work/pact-hook.py more" in direct_mw_err, direct_mw_err
         assert "\x1b" not in direct_mw_err and "\u202e" not in direct_mw_err
 
+        # R104 N1 / M19-06c,d,e + COLD-R104-N2 / R104-COD-S2: preserve "My  Work" consecutive
+        # ASCII spaces across _read_plugin_json_nofollow, _verify_antigravity_hook_shim_nofollow,
+        # _validate_antigravity_parity_matrix, and cli.py OSError diagnostic sinks.
+        mw_dir_fd = os.open(str(tmp_path), os.O_RDONLY)
+        try:
+            with monkeypatch.context() as mp_m19c:
+                mp_m19c.setattr(
+                    cli_ag_r100.os,
+                    "open",
+                    lambda *_a, **_kw: (_ for _ in ()).throw(
+                        OSError(
+                            _errno_r102.EACCES,
+                            "denied /tmp/My  Work/\x1b[31m\u202eplugin.json\nline",
+                        )
+                    ),
+                )
+                pj_doc, pj_err, pj_existed = cli_ag_r100._read_plugin_json_nofollow(
+                    mw_dir_fd, "plugin.json"
+                )
+            assert pj_doc is None and pj_existed is True and pj_err is not None
+            assert "/tmp/My  Work/plugin.json line" in pj_err, pj_err
+            assert "\x1b" not in pj_err and "\u202e" not in pj_err
+
+            with monkeypatch.context() as mp_m19d:
+                mp_m19d.setattr(
+                    cli_ag_r100.os,
+                    "open",
+                    lambda *_a, **_kw: (_ for _ in ()).throw(
+                        OSError(
+                            _errno_r102.EACCES,
+                            "denied /tmp/My  Work/\x1b[31m\u202escripts\nline",
+                        )
+                    ),
+                )
+                hs_err = cli_ag_r100._verify_antigravity_hook_shim_nofollow(
+                    mw_dir_fd, tmp_path / "My  Work"
+                )
+            assert hs_err is not None and "/tmp/My  Work/scripts line" in hs_err, hs_err
+            assert "\x1b" not in hs_err and "\u202e" not in hs_err
+        finally:
+            os.close(mw_dir_fd)
+
+        mw_parity_root = tmp_path / "My  Work"
+        mw_parity_file = mw_parity_root / "docs" / "conformance" / "antigravity-parity-matrix.json"
+        mw_parity_file.parent.mkdir(parents=True, exist_ok=True)
+        mw_parity_file.write_text("{}\n", encoding="utf-8")
+        orig_read_text_r104 = Path.read_text
+
+        def _boom_parity_read(self: Path, *args: object, **kwargs: object) -> str:
+            if self == mw_parity_file:
+                raise OSError("cannot read /tmp/My  Work/\x1b[31m\u202ematrix.json\nline")
+            return orig_read_text_r104(self, *args, **kwargs)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as mp_m19e:
+            mp_m19e.setattr(Path, "read_text", _boom_parity_read)
+            pm_doc, pm_probs = cli_ag_r100._validate_antigravity_parity_matrix(mw_parity_root)
+        assert pm_doc is None and len(pm_probs) == 1, pm_probs
+        assert "/tmp/My  Work/matrix.json line" in pm_probs[0], pm_probs
+        assert "\x1b" not in pm_probs[0] and "\u202e" not in pm_probs[0]
+
+        # COLD-R104-N2 / R104-COD-S2: representative cli.py OSError diagnostic sinks preserve "My  Work".
+        with monkeypatch.context() as mp_r104_jr:
+            mp_r104_jr.setattr(
+                cli,
+                "scan_journals",
+                lambda *_a, **_kw: (_ for _ in ()).throw(
+                    OSError("unreadable /tmp/My  Work/\x1b[31m\u202ej.jsonl\nmore")
+                ),
+            )
+            jr_mw = cli._journal_report(tmp_path / "My  Work")
+        assert jr_mw["scanned"] is False and "My  Work/j.jsonl more" in str(jr_mw["scan_error"]), jr_mw
+        assert "\x1b" not in str(jr_mw["scan_error"]) and "\u202e" not in str(jr_mw["scan_error"])
+
+        with monkeypatch.context() as mp_r104_wi:
+            from pact_harness.runtime import worker_identity as _wi_r104
+
+            mp_r104_wi.setenv("ANTIGRAVITY_CONFIG_DIR", str(r88_agy))
+            mp_r104_wi.setattr(
+                _wi_r104,
+                "stale_worker_findings",
+                lambda *_a, **_kw: (_ for _ in ()).throw(
+                    OSError("cannot stat /tmp/My  Work/worker.pid")
+                ),
+            )
+            mp_r104_wi.setattr(
+                cli,
+                "scan_journals",
+                lambda *_a, **_kw: (_ for _ in ()).throw(
+                    OSError("cannot scan /tmp/My  Work/journals")
+                ),
+            )
+            mp_r104_wi.setattr(
+                cli,
+                "resolve_safe_home",
+                lambda *_a, **_kw: (_ for _ in ()).throw(
+                    ValueError("invalid home /tmp/My  Work/home")
+                ),
+            )
+            rc_mw_doc = cli.main(["doctor", "--adapter", "antigravity"])
+            cap_mw_doc = capsys.readouterr()
+        assert rc_mw_doc in (cli.EXIT_OK, cli.EXIT_PROBLEM), cap_mw_doc
+        assert "My  Work/worker.pid" in cap_mw_doc.out, cap_mw_doc.out
+        assert "My  Work/journals" in cap_mw_doc.out, cap_mw_doc.out
+        assert "My  Work/home" in cap_mw_doc.out, cap_mw_doc.out
+
+        # R104-COD-N2: text-mode pact doctor stdout/stderr survives strict ASCII stream with U+FFFD.
+        ascii_doc_buf = io.BytesIO()
+        ascii_doc_stream = io.TextIOWrapper(ascii_doc_buf, encoding="ascii", errors="strict")
+        with monkeypatch.context() as mp_r104_ascii:
+            mp_r104_ascii.setenv("ANTIGRAVITY_CONFIG_DIR", str(r88_agy))
+            mp_r104_ascii.setattr(sys, "stdout", ascii_doc_stream)
+            mp_r104_ascii.setattr(
+                cli,
+                "resolve_safe_home",
+                lambda *_a, **_kw: (_ for _ in ()).throw(
+                    ValueError("invalid home /tmp/bad\ud800/home — café")
+                ),
+            )
+            rc_ascii_doc = cli.main(["doctor", "--adapter", "antigravity"])
+        ascii_doc_stream.flush()
+        assert rc_ascii_doc in (cli.EXIT_OK, cli.EXIT_PROBLEM)
+        ascii_doc_text = ascii_doc_buf.getvalue().decode("ascii")
+        assert "pact-harness doctor" in ascii_doc_text and "bad?/home" in ascii_doc_text, ascii_doc_text
+
+        ascii_err_buf = io.BytesIO()
+        ascii_err_stream = io.TextIOWrapper(ascii_err_buf, encoding="ascii", errors="strict")
+        with monkeypatch.context() as mp_r104_ascii_err:
+            mp_r104_ascii_err.setattr(sys, "stderr", ascii_err_stream)
+            cli._safe_print("early \ufffd — err", file=sys.stderr)
+        ascii_err_stream.flush()
+        assert "early ? ? err" in ascii_err_buf.getvalue().decode("ascii")
+
         # 3) R102-SEC-S2: _github_readiness sanitizes "command" across all non-None shutil.which arms.
         bad_gh_cmd = "/tmp/bad\x1b[31m\u202e/gh\x1b[0m"
         for probe_res, reach_res, expected_state in (
@@ -3133,6 +3265,7 @@ def test_cli_serve_idle_timeout_validation_and_forwarding(
     ) -> None:
         recorded.append((socket_path, plugin_root, idle_timeout_s))
 
+    orig_serve = warm_mod.serve
     monkeypatch.setattr(warm_mod, "serve", fake_serve)
     sock = tmp_path / "warm.sock"
 
@@ -3245,6 +3378,19 @@ def test_cli_serve_idle_timeout_validation_and_forwarding(
             assert "--plugin-root" in err_evt_pr, (bad_pr, err_evt_pr)
         assert len(recorded_sr) == 2
 
+    # COLD-R104-N2 / R104-COD-S2: `pact serve --socket ".../My  Work Bad/w.sock"` with mode 0755
+    # preserves consecutive ASCII spaces ("My  Work Bad") in stderr diagnostic text.
+    mw_bad_dir = tmp_path / "My  Work Bad"
+    mw_bad_dir.mkdir(mode=0o755)
+    mw_bad_dir.chmod(0o755)
+    capsys.readouterr()
+    with monkeypatch.context() as mp_mw_serve:
+        mp_mw_serve.setattr(warm_mod, "serve", orig_serve)
+        rc_mw_serve = cli.main(["serve", "--socket", str(mw_bad_dir / "w.sock")])
+        err_mw_serve = capsys.readouterr().err
+    assert rc_mw_serve == cli.EXIT_PROBLEM, err_mw_serve
+    assert "My  Work Bad" in err_mw_serve, err_mw_serve
+
 
 def test_cli_install_antigravity_preflight_rejects_symlink_state_root_and_bad_flags_before_venv(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -3339,6 +3485,60 @@ def test_cli_install_antigravity_preflight_rejects_symlink_state_root_and_bad_fl
     assert code_env_sym == cli.EXIT_PROBLEM
     assert not (clean_state / "venv").exists()
     capsys.readouterr()
+
+    # R104-SEC-M2: global install CLI preflight rejects surrogate HOME when neither
+    # --antigravity-home nor ANTIGRAVITY_CONFIG_DIR is set (or ANTIGRAVITY_CONFIG_DIR is
+    # whitespace-only), even when --state-root is supplied, with sanitized stderr and zero writes.
+    bad_sur_home = os.fsdecode(b"/tmp/bad\x80")
+    for agy_env_val in (None, "   "):
+        with monkeypatch.context() as mp_sur_home:
+            if agy_env_val is None:
+                mp_sur_home.delenv("ANTIGRAVITY_CONFIG_DIR", raising=False)
+            else:
+                mp_sur_home.setenv("ANTIGRAVITY_CONFIG_DIR", agy_env_val)
+            mp_sur_home.setenv("HOME", bad_sur_home)
+            code_sur_home = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--state-root",
+                    str(clean_state),
+                    "--no-skills",
+                    "--venv",
+                    "--json",
+                ]
+            )
+            cap_sur_home = capsys.readouterr()
+        assert code_sur_home == cli.EXIT_PROBLEM, (agy_env_val, cap_sur_home)
+        assert "Traceback" not in cap_sur_home.err, (agy_env_val, cap_sur_home.err)
+        assert "HOME must not contain lone UTF-16 surrogate characters" in cap_sur_home.err, (
+            agy_env_val,
+            cap_sur_home.err,
+        )
+        assert "\ufffd" in cap_sur_home.err, (agy_env_val, cap_sur_home.err)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in cap_sur_home.out + cap_sur_home.err)
+        assert not (clean_state / "venv").exists()
+
+    # R104-COD-S1 defensive ValueError catch in _cmd_install_antigravity
+    from pact_harness import cli_antigravity as _cli_ag_r104_ve
+    from pact_harness.install import antigravity as _inst_ag_r104_ve
+
+    with monkeypatch.context() as mp_r104_ve:
+        mp_r104_ve.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_home))
+        mp_r104_ve.setattr(
+            _inst_ag_r104_ve,
+            "install_antigravity",
+            lambda *_a, **_kw: (_ for _ in ()).throw(ValueError("bad \ud800 value")),
+        )
+        rc_ve = cli.main(
+            ["install", "antigravity", "--antigravity-home", str(agy_home), "--no-skills"]
+        )
+        cap_ve = capsys.readouterr()
+    assert rc_ve == cli.EXIT_PROBLEM, cap_ve
+    assert "bad \ufffd value" in cap_ve.err, cap_ve.err
+    assert "\ud800" not in cap_ve.err
+    assert _cli_ag_r104_ve._cmd_install_antigravity is cli._cmd_install_antigravity
+
     monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_home))
 
     # R4-C5: --scope workspace --target ../bad --venv and symlinked --target --venv
@@ -6910,13 +7110,53 @@ def test_r29_s3_doctor_validates_hooks_json_handlers_and_shell_syntax(
                 cap_mt,
             )
             assert "antigravity_mcp_env_unsafe:" in cap_mt.out, (env_case, cap_mt.out)
+
+        # R104 N2 / M20-04g: mcp_config.json `command` carrying JSON-escaped "\uD800"
+        # produces clean surrogate finding (and direct _validate_antigravity_mcp_command check).
+        mcp_cmd_raw = (
+            json.dumps(base_mcp_doc).replace(
+                json.dumps(sys.executable), '"/tmp/p\\uD800/python3"'
+            )
+            + "\n"
+        )
+        mcp_path_r103.write_text(mcp_cmd_raw, encoding="utf-8")
+        rc_mcj = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_mcj = capsys.readouterr()
+        assert rc_mcj == cli.EXIT_PROBLEM, cap_mcj
+        assert "Traceback" not in cap_mcj.err, cap_mcj.err
+        assert "\\ud800" not in cap_mcj.out.lower(), cap_mcj.out
+        doc_mcj = json.loads(cap_mcj.out)
+        _assert_no_raw_surrogates_in_json(doc_mcj, "mcp_cmd_json")
+        assert any(
+            err.startswith("antigravity_mcp_command_invalid:")
+            and "lone UTF-16 surrogate" in err
+            for err in doc_mcj["errors"]
+        ), doc_mcj["errors"]
+
+        rc_mct = cli.main(["doctor", "--adapter", "antigravity"])
+        cap_mct = capsys.readouterr()
+        assert rc_mct == cli.EXIT_PROBLEM, cap_mct
+        assert "Traceback" not in cap_mct.err, cap_mct.err
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in cap_mct.out + cap_mct.err)
+        assert "lone UTF-16 surrogate" in cap_mct.out, cap_mct.out
+
+        res_cmd_none, err_cmd_sur = _cli_ag_r103._validate_antigravity_mcp_command(
+            "/tmp/p\ud800/python3", host_path=None
+        )
+        assert res_cmd_none is None and err_cmd_sur is not None
+        assert "lone UTF-16 surrogate" in err_cmd_sur and "\ud800" not in err_cmd_sur
     finally:
         if mcp_path_r103.exists():
             mcp_path_r103.unlink()
 
+    shim_cmd_json_base = json.dumps(str(shim_path))[1:-1]
     for hook_case, raw_cmd_json in (
         ("direct_shim_d800", '"/tmp/p\\uD800/scripts/pact-hook.py --event SessionStart"'),
         ("py_shim_d800", '"python3 /tmp/p\\uD800/scripts/pact-hook.py --event SessionStart"'),
+        (
+            "matching_shim_dcff",
+            f'"{shim_cmd_json_base} --event SessionStart --state-root /tmp/s\\uDCFF"',
+        ),
     ):
         tweaked_h = json.loads(orig_hooks_text)
         tweaked_h["pact-harness"]["SessionStart"] = [
@@ -6930,11 +7170,16 @@ def test_r29_s3_doctor_validates_hooks_json_handlers_and_shell_syntax(
         cap_hj = capsys.readouterr()
         assert rc_hj == cli.EXIT_PROBLEM, (hook_case, cap_hj)
         assert "Traceback" not in cap_hj.err, (hook_case, cap_hj.err)
-        assert "\\ud800" not in cap_hj.out.lower(), (hook_case, cap_hj.out)
+        assert "\\ud800" not in cap_hj.out.lower() and "\\udcff" not in cap_hj.out.lower(), (
+            hook_case,
+            cap_hj.out,
+        )
         doc_hj = json.loads(cap_hj.out)
         _assert_no_raw_surrogates_in_json(doc_hj, f"hooks_json:{hook_case}")
         assert any(
-            err.startswith("antigravity_hooks_invalid:") and "SessionStart" in err
+            err.startswith("antigravity_hooks_invalid:")
+            and "SessionStart" in err
+            and "lone UTF-16 surrogate" in err
             for err in doc_hj["errors"]
         ), (hook_case, doc_hj["errors"])
 
@@ -6947,6 +7192,43 @@ def test_r29_s3_doctor_validates_hooks_json_handlers_and_shell_syntax(
             cap_ht,
         )
         assert "antigravity_hooks_invalid:" in cap_ht.out, (hook_case, cap_ht.out)
+
+    # R104 N4 / M20-04-JOINT-hooks: directly exercise matching shim token on
+    # _validate_antigravity_flat_hook_handler (:1898) and _validate_hook_shim_command (:1751/1790/1804).
+    assert (
+        _cli_ag_r103._validate_hook_shim_command(
+            f"{shim_path} --event SessionStart", plugin_dir
+        )
+        is None
+    )
+    flat_sur_err = _cli_ag_r103._validate_antigravity_flat_hook_handler(
+        {
+            "type": "command",
+            "command": f"{shim_path} --event SessionStart --state-root /tmp/s\udcff",
+        },
+        plugin_dir,
+        event_name="SessionStart",
+    )
+    assert flat_sur_err == "handler command must not contain lone UTF-16 surrogate characters", flat_sur_err
+    assert (
+        _cli_ag_r103._validate_hook_shim_command(
+            "./scripts/pact-hook.py --event SessionStart", plugin_dir
+        )
+        is None
+    )
+    for direct_sur_cmd, expect_fffd in (
+        (f"{shim_path} --event SessionStart --state-root /tmp/s\udcff", False),
+        (f"{shim_path} --event SessionStart\udcff", False),
+        (f"{shim_path} --event=SessionStart\udcff", False),
+        ("./scripts/pact-hook.py --event SessionStart --state-root /tmp/s\udcff", True),
+        ("./scripts/pact-hook.py --event SessionStart\udcff", True),
+        ("./scripts/pact-hook.py --event=SessionStart\udcff", True),
+    ):
+        shim_sur_err = _cli_ag_r103._validate_hook_shim_command(direct_sur_cmd, plugin_dir)
+        assert shim_sur_err is not None, direct_sur_cmd
+        if expect_fffd:
+            assert "\ufffd" in shim_sur_err, (direct_sur_cmd, shim_sur_err)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in shim_sur_err), shim_sur_err
 
     # Direct unit checks for defense-in-depth (OSError, ValueError) catches on
     # _is_plugin_hook_shim_token and _validate_antigravity_mcp_env.

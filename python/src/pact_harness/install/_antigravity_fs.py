@@ -125,7 +125,7 @@ def _safe_home(
         return resolve_safe_home(env=env, home=home)
     except (OSError, RuntimeError, ValueError) as exc:
         raise AntigravityInstallError(
-            f"cannot expand home directory in {field_name}: {exc}{hint}"
+            f"cannot expand home directory in {field_name}: {_sanitize_note_text(exc)}{hint}"
         ) from exc
 
 
@@ -139,16 +139,21 @@ def _safe_expanduser(
 ) -> Path:
     """Expand ``~`` strictly via ``paths.expand_tilde_path_strict`` without escaping ``$HOME`` (R51-B-S1/R52-C-S1/R54-C-S1)."""
     raw_text = os.fspath(raw_value)
+    if isinstance(raw_text, str) and _has_lone_surrogate(raw_text):
+        raise AntigravityInstallError(
+            f"{field_name} must not contain lone UTF-16 surrogate characters: "
+            f"{_sanitize_note_text(raw_text)}{hint}"
+        )
     try:
         return expand_tilde_path_strict(raw_value, env=env, home=home)
     except ValueError as exc:
         raise AntigravityInstallError(
             f"cannot expand home directory in {field_name}: "
-            f"unexpandable home prefix {raw_text!r}{hint}"
+            f"unexpandable home prefix {_sanitize_note_text(raw_text)!r}{hint}"
         ) from exc
     except (OSError, RuntimeError) as exc:
         raise AntigravityInstallError(
-            f"cannot expand home directory in {field_name}: {exc}{hint}"
+            f"cannot expand home directory in {field_name}: {_sanitize_note_text(exc)}{hint}"
         ) from exc
 
 
@@ -169,6 +174,11 @@ def resolve_antigravity_home(
     override = ""
     if raw_override:
         _assert_no_unsafe_path_control(raw_override, "ANTIGRAVITY_CONFIG_DIR")
+        if _has_lone_surrogate(raw_override):
+            raise AntigravityInstallError(
+                "ANTIGRAVITY_CONFIG_DIR must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_note_text(raw_override)}"
+            )
         if any(ch != " " and ch.isspace() for ch in raw_override):
             raise AntigravityInstallError(
                 f"ANTIGRAVITY_CONFIG_DIR must not contain non-ASCII-space whitespace: {raw_override!r}"
@@ -186,9 +196,14 @@ def resolve_antigravity_home(
             candidate = resolve_safe_home(env=env, home=home)
         except (OSError, RuntimeError, ValueError) as exc:
             raise AntigravityInstallError(
-                f"cannot expand home directory in home: {exc}"
+                f"cannot expand home directory in home: {_sanitize_note_text(exc)}"
             ) from exc
         _assert_no_unsafe_path_control(candidate, "home")
+        if _has_lone_surrogate(str(candidate)):
+            raise AntigravityInstallError(
+                "home must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_note_text(candidate)}"
+            )
         if any(ch != " " and ch.isspace() for ch in str(candidate)):
             raise AntigravityInstallError(
                 f"home must not contain non-ASCII-space whitespace: {str(candidate)!r}"
@@ -206,6 +221,11 @@ def resolve_antigravity_home(
             override, "ANTIGRAVITY_CONFIG_DIR", env=env, home=home
         )
         _assert_no_unsafe_path_control(str(expanded_override), "ANTIGRAVITY_CONFIG_DIR")
+        if _has_lone_surrogate(str(expanded_override)):
+            raise AntigravityInstallError(
+                "ANTIGRAVITY_CONFIG_DIR must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_note_text(expanded_override)}"
+            )
         if any(ch != " " and ch.isspace() for ch in str(expanded_override)):
             raise AntigravityInstallError(
                 f"ANTIGRAVITY_CONFIG_DIR must not contain non-ASCII-space whitespace: {override!r}"
@@ -231,6 +251,11 @@ def _resolve_base_and_destination(
     if scope == "global":
         if antigravity_home is not None:
             raw_home = _assert_no_unsafe_path_control(antigravity_home, "antigravity_home")
+            if _has_lone_surrogate(raw_home):
+                raise AntigravityInstallError(
+                    "antigravity_home must not contain lone UTF-16 surrogate characters: "
+                    f"{_sanitize_note_text(raw_home)}"
+                )
             if any(ch != " " and ch.isspace() for ch in raw_home):
                 raise AntigravityInstallError(
                     f"antigravity_home must not contain non-ASCII-space whitespace: {raw_home!r}"
@@ -244,6 +269,11 @@ def _resolve_base_and_destination(
             _assert_no_parent_traversal(raw_home, "antigravity_home")
             base = _safe_expanduser(raw_home, "antigravity_home", env=env, home=home)
             _assert_no_unsafe_path_control(str(base), "antigravity_home")
+            if _has_lone_surrogate(str(base)):
+                raise AntigravityInstallError(
+                    "antigravity_home must not contain lone UTF-16 surrogate characters: "
+                    f"{_sanitize_note_text(base)}"
+                )
             if any(ch != " " and ch.isspace() for ch in str(base)):
                 raise AntigravityInstallError(
                     f"antigravity_home must not contain non-ASCII-space whitespace: {raw_home!r}"
@@ -255,6 +285,11 @@ def _resolve_base_and_destination(
         return base, base / "plugins" / PLUGIN_NAME, rel_parts
     if target is not None:
         raw_target = _assert_no_unsafe_path_control(target, "target")
+        if _has_lone_surrogate(raw_target):
+            raise AntigravityInstallError(
+                "target must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_note_text(raw_target)}"
+            )
         if any(ch != " " and ch.isspace() for ch in raw_target):
             raise AntigravityInstallError(
                 f"target must not contain non-ASCII-space whitespace: {raw_target!r}"
@@ -268,6 +303,11 @@ def _resolve_base_and_destination(
         _assert_no_parent_traversal(raw_target, "target")
         workspace = _safe_expanduser(raw_target, "target", env=env, home=home)
         _assert_no_unsafe_path_control(str(workspace), "target")
+        if _has_lone_surrogate(str(workspace)):
+            raise AntigravityInstallError(
+                "target must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_note_text(workspace)}"
+            )
         if any(ch != " " and ch.isspace() for ch in str(workspace)):
             raise AntigravityInstallError(
                 f"target must not contain non-ASCII-space whitespace: {raw_target!r}"

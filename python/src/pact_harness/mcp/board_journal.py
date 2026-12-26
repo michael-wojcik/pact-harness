@@ -7,6 +7,7 @@ Summary: Builds canonical session-journal event records and appends pending
 Used by: pact_harness.mcp.board (task_created_event, agent_handoff_event,
          flush_pending, session_directory, VALID_NAMESPACES, _scrub_json_surrogates),
          pact_harness.mcp.board_legacy (_scrub_json_surrogates, VALID_NAMESPACES),
+         pact_harness.mcp.board_tools (_scrub_json_surrogates),
          pact_harness.mcp.server (_scrub_json_surrogates).
 """
 

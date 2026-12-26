@@ -144,6 +144,26 @@ _HARNESS_HELP_FLAGS = frozenset({"-h", "--help", "-V", "--version"})
 _SCHEMA_DIR = Path(__file__).resolve().parent / "contract" / "schema"
 
 
+def _safe_print(line: str, *, file: Any = None) -> None:
+    """Print ``line`` without crashing on strict-ASCII streams (R104-COD-N2)."""
+    try:
+        if file is None:
+            print(line)
+        else:
+            print(line, file=file)
+    except UnicodeEncodeError:
+        stream = sys.stdout if file is None else file
+        encoding = getattr(stream, "encoding", None) or "ascii"
+        try:
+            safe_line = line.encode(encoding, errors="replace").decode(encoding, errors="replace")
+        except LookupError:
+            safe_line = line.encode("ascii", errors="replace").decode("ascii")
+        if file is None:
+            print(safe_line)
+        else:
+            print(safe_line, file=file)
+
+
 def capabilities_for(adapter: str) -> CapabilitySet:
     """The capabilities an adapter declares, or nothing when it is not shipped."""
     try:
@@ -625,8 +645,8 @@ def _journal_report(state_root: Path) -> dict[str, object]:
         # A wholesale scan failure is a REPORTED condition, never a silent zero:
         # the summary entry and the strict flag both key on scanned=False, and the
         # bounded, single-line error text is carried so the failure is diagnosable.
-        detail = _forge_display_text(str(exc), bound=240)
-        error = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+        detail = _sanitize_diagnostic_text(str(exc), bound=240)
+        error = f"{type(exc).__name__}: {detail}" if detail.strip() else type(exc).__name__
         return {
             "root": _sanitize_path_display(str(root), bound=512),
             "journals": 0,
@@ -1446,7 +1466,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 invalid_state_root_display = ""
                 invalid_state_root_source = "default"
                 invalid_state_root_err = (
-                    f"invalid_state_root: cannot resolve state root: {_forge_display_text(str(exc))}"
+                    f"invalid_state_root: cannot resolve state root: {_sanitize_diagnostic_text(str(exc))}"
                 )
 
     if invalid_state_root_err is not None or effective_state is None:
@@ -1471,7 +1491,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 early_payload["antigravity_plugin"] = None
             print(json.dumps(early_payload, indent=2, sort_keys=True))
         else:
-            print(f"pact: {early_errors[-1]}", file=sys.stderr)
+            _safe_print(f"pact: {early_errors[-1]}", file=sys.stderr)
         return EXIT_PROBLEM
 
     effective_state_root = effective_state.path
@@ -1601,7 +1621,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         except (OSError, RuntimeError, ValueError, TreeUnstableError) as exc:
             # An unreadable tree is a finding, never a crash: the identity is
             # exactly what cannot be trusted, and the doctor must say so.
-            safe_exc = _forge_display_text(str(exc), bound=240)
+            safe_exc = _sanitize_diagnostic_text(str(exc), bound=240)
             worker_identity_payload["unreadable"] = safe_exc
             warnings.append(f"worker_identity_unreadable: {safe_exc}")
         else:
@@ -2045,7 +2065,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         doctor_home = resolve_safe_home()
     except (OSError, RuntimeError, ValueError) as exc:
         doctor_home = None
-        doctor_home_err = _forge_display_text(str(exc))
+        doctor_home_err = _sanitize_diagnostic_text(str(exc))
 
     if doctor_home is None:
         memory_display: str | None = None
@@ -2060,7 +2080,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             memory_display = None
             notes.append(
                 "memory directory unavailable: cannot resolve home directory: "
-                f"{_forge_display_text(str(exc))}"
+                f"{_sanitize_diagnostic_text(str(exc))}"
             )
         else:
             memory_display = _sanitize_path_display(str(memory), bound=512)
@@ -2110,14 +2130,14 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             contract = _fallback_contract()
             contract_issues = []
             errors.append(
-                f"state_contract_error: {_forge_display_text(str(exc), bound=240)}"
+                f"state_contract_error: {_sanitize_diagnostic_text(str(exc), bound=240)}"
             )
         except (OSError, RuntimeError, ValueError) as exc:
             contract = _fallback_contract()
             contract_issues = []
             notes.append(
                 "state contract checks skipped: "
-                f"{_forge_display_text(str(exc), bound=240)}"
+                f"{_sanitize_diagnostic_text(str(exc), bound=240)}"
             )
     errors.extend(_sanitize_path_display(item, bound=512) for item in contract_issues)
 
@@ -2159,7 +2179,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             "command": "gh",
             "reason": (
                 "cannot resolve home directory: "
-                f"{_forge_display_text(doctor_home_err or 'invalid HOME', bound=240)}"
+                f"{_sanitize_diagnostic_text(doctor_home_err or 'invalid HOME', bound=240)}"
             ),
         }
     else:
@@ -2303,24 +2323,24 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
-        print(f"pact-harness doctor  {__version__} (contract v{CONTRACT_VERSION})")
+        _safe_print(f"pact-harness doctor  {__version__} (contract v{CONTRACT_VERSION})")
         label = adapter if implemented else f"{adapter} (not implemented in this build)"
-        print(f"adapter      : {label}")
-        print(f"tier         : {tier.value}")
+        _safe_print(f"adapter      : {label}")
+        _safe_print(f"tier         : {tier.value}")
         runtime = python.runtime
         if runtime:
             note = "" if runtime.certified else " (uncertified; upstream certifies 3.12)"
-            print(
+            _safe_print(
                 f"python       : {runtime.version_text} at "
                 f"{_sanitize_path_display(str(runtime.executable), bound=512)} "
                 f"via {runtime.source}{note}"
             )
         else:
-            print("python       : none resolved")
-        print(f"state root   : {state_root_payload['path']} ({effective_state.source})")
-        print(f"memory       : {memory_display or 'unavailable'} (upstream-pinned)")
-        print(f"compat root  : {compat_root_display}")
-        print(
+            _safe_print("python       : none resolved")
+        _safe_print(f"state root   : {state_root_payload['path']} ({effective_state.source})")
+        _safe_print(f"memory       : {memory_display or 'unavailable'} (upstream-pinned)")
+        _safe_print(f"compat root  : {compat_root_display}")
+        _safe_print(
             f"state contract: {contract['contract_artifact']} "
             f"({len(contract['state_contract'])} rows, "
             f"{len(compat_writes_display)} compat writes)"
@@ -2329,15 +2349,15 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         for row in contract["state_contract"]:
             owner_name = str(row["owner"])
             owners[owner_name] = owners.get(owner_name, 0) + 1
-        print("  owners       : " + ", ".join(f"{name} {count}" for name, count in sorted(owners.items())))
+        _safe_print("  owners       : " + ", ".join(f"{name} {count}" for name, count in sorted(owners.items())))
         for class_id, entry in compat_writes_display.items():
             target = f" -> {entry['target']}" if entry.get("target") else ""
-            print(f"  compat {class_id:13}: {entry['path']} ({entry['kind']}){target}")
+            _safe_print(f"  compat {class_id:13}: {entry['path']} ({entry['kind']}){target}")
         source_suffix = "" if source == "vendored" else f" ({source})"
         dirty_suffix = ", dirty" if plugin_dirty else ""
-        print(f"plugin root  : {plugin_root_display}{source_suffix}{dirty_suffix}")
+        _safe_print(f"plugin root  : {plugin_root_display}{source_suffix}{dirty_suffix}")
         if registry_payload:
-            print(
+            _safe_print(
                 "hook registry: "
                 f"{registry_payload['registrations']} registrations, "
                 f"{registry_payload['events']} events, "
@@ -2349,7 +2369,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 action = str(row.get("applies"))
                 counts[action] = counts.get(action, 0) + 1
             summary = ", ".join(f"{value} {name}" for name, value in sorted(counts.items()))
-            print(f"applicability: {summary}")
+            _safe_print(f"applicability: {summary}")
         if event_coverage_payload:
             reachable = event_coverage_payload["reachable"]
             registrations = event_coverage_payload["registrations"]
@@ -2374,15 +2394,15 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 if tool_count
                 else ""
             )
-            print(
+            _safe_print(
                 "event coverage: "
                 f"{reachable}/{registrations} registrations reachable, "
                 f"{declared_unsupported} declared unsupported{breakdown}"
             )
         if adapter == "dsh" and lifecycle is not None:
-            print(f"lifecycle    : {lifecycle['stop']}")
-            print(f"               {lifecycle['wake']}")
-            print(f"               {lifecycle['precompact']}; {lifecycle['compact']}")
+            _safe_print(f"lifecycle    : {lifecycle['stop']}")
+            _safe_print(f"               {lifecycle['wake']}")
+            _safe_print(f"               {lifecycle['precompact']}; {lifecycle['compact']}")
             ledger = payload["wake_ledger"]
             teams_text = ", ".join(
                 f"{entry['team'] or 'legacy'}={entry['unconfirmed_count']}"
@@ -2394,21 +2414,21 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 age = latest.get("age_seconds")
                 age_text = f"{age}s" if isinstance(age, int) else "unknown age"
                 per_team = f"; teams: {teams_text}" if teams_text else ""
-                print(
+                _safe_print(
                     f"wake ledger  : {ledger['path']} "
                     f"({len(ledger['ledgers'])} ledger(s), "
                     f"{ledger['unconfirmed_count']} unconfirmed, latest to={latest['to']} "
                     f"age={age_text}{per_team})"
                 )
             else:
-                print(
+                _safe_print(
                     f"wake ledger  : {ledger['path']} "
                     f"({len(ledger['ledgers'])} ledger(s), 0 unconfirmed)"
                 )
             stale = ledger["stale_unconfirmed"]
             if stale:
                 oldest = max(stale, key=lambda row: row.get("age_seconds") or 0)
-                print(
+                _safe_print(
                     f"wake stale   : {len(stale)} unconfirmed wake(s) older than "
                     f"{_WAKE_STALE_SECONDS}s — oldest to={oldest['to']} "
                     f"team={oldest.get('team') or 'legacy'} "
@@ -2416,20 +2436,20 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 )
             memory_counts = payload["agent_memory"]
             if isinstance(memory_counts, dict):
-                print(
+                _safe_print(
                     f"agent memory : {payload['agent_memory_root']} "
                     f"({memory_counts['agents']} agent(s), {memory_counts['with_memory_index']} with MEMORY.md)"
                 )
             else:
-                print("agent memory : unavailable (cannot resolve home directory)")
+                _safe_print("agent memory : unavailable (cannot resolve home directory)")
             if mirror_payload is not None:
-                print(
+                _safe_print(
                     f"task mirror  : {_sanitize_path_display(str(mirror_payload['path']), bound=512)} "
                     f"(root {mirror_payload['root']}, {len(mirror_payload['teams'])} team dir(s))"
                 )
                 for team in mirror_payload["teams"]:
                     if team["state"] != "directory":
-                        print(
+                        _safe_print(
                             f"  team {_sanitize_diagnostic_text(str(team['name']), bound=240)}: "
                             f"{team['state']}"
                         )
@@ -2437,7 +2457,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         if isinstance(journal_text, dict):
             unreadable_rows = journal_text["unreadable"]
             unreadable_count = len(unreadable_rows) if isinstance(unreadable_rows, list) else 0
-            scan_error = _forge_display_text(
+            scan_error = _sanitize_diagnostic_text(
                 str(journal_text.get("scan_error") or "").strip(), bound=240
             )
             if journal_text["scanned"]:
@@ -2446,7 +2466,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 scan_suffix = f"; scan failed: {scan_error}"
             else:
                 scan_suffix = "; scan failed"
-            print(
+            _safe_print(
                 "journal      : "
                 f"{_sanitize_path_display(str(journal_text['root']), bound=512)} "
                 f"({journal_text['journals']} journal(s), "
@@ -2458,7 +2478,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         if tool_catalog_payload:
             catalog_summary = tool_catalog_payload["summary"]
             if isinstance(catalog_summary, dict):
-                print(
+                _safe_print(
                     "tool catalog : "
                     f"{catalog_summary['declared']} declared "
                     f"({catalog_summary['observed']} observed), "
@@ -2474,7 +2494,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                         for row in alias_rows
                         if isinstance(row, dict)
                     )
-                    print(
+                    _safe_print(
                         "tool aliases : "
                         f"{len(alias_rows)} declared ({alias_names or 'none'}); "
                         "static export agreement only, live validation unavailable"
@@ -2490,7 +2510,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 if adapter == "antigravity" and raw_source == "profile"
                 else raw_source
             )
-            print(
+            _safe_print(
                 "gate matrix : "
                 f"{len(gate_rows) if isinstance(gate_rows, list) else 0} controls "
                 f"({gate_count} gates + {policy_count} policies), "
@@ -2508,7 +2528,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                         if isinstance(evidence, list)
                         else ""
                     )
-                    print(
+                    _safe_print(
                         f"  {str(row.get('gate', '')):28} {str(row.get('mode', '')):7} "
                         f"parity {str(row.get('parity', '')):8} {evidence_text}"
                     )
@@ -2530,7 +2550,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                         f"{profile.get('profile')} @ {profile.get('dshVersion')}, "
                         f"{profile.get('captureScope')} capture"
                     )
-                print(
+                _safe_print(
                     "claim matrix : "
                     f"{claim_summary['rows']} rows "
                     f"({claim_summary['claimed']} claimed, "
@@ -2543,14 +2563,14 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 for row in claim_rows:
                     if not isinstance(row, dict):
                         continue
-                    print(
+                    _safe_print(
                         f"  {str(row.get('capability', '')):28} "
                         f"{str(row.get('rung', ''))} "
                         f"{str(row.get('evidenceClass', ''))} "
                         f"{str(row.get('status', ''))}"
                     )
         if modules_payload:
-            print(f"hook modules : {len(modules_payload)}")
+            _safe_print(f"hook modules : {len(modules_payload)}")
             if activation_payload is not None:
                 if activation_payload:
                     mode_text = _forge_display_text(
@@ -2559,15 +2579,15 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     at_text = _forge_display_text(
                         str(activation_payload.get("activatedAt")), bound=80
                     )
-                    print(f"activation   : mode {mode_text} at {at_text}")
+                    _safe_print(f"activation   : mode {mode_text} at {at_text}")
                 else:
-                    print("activation   : recorded (no allowlisted fields)")
+                    _safe_print("activation   : recorded (no allowlisted fields)")
             elif activation_error:
-                print(
-                    f"activation   : error ({_forge_display_text(activation_error, bound=240)})"
+                _safe_print(
+                    f"activation   : error ({_sanitize_diagnostic_text(activation_error, bound=240)})"
                 )
             else:
-                print("activation   : none recorded for this adapter")
+                _safe_print("activation   : none recorded for this adapter")
         if antigravity_plugin_payload is not None:
             plugin_dir_text = _sanitize_path_display(
                 str(antigravity_plugin_payload.get("plugin_dir", "")), bound=240
@@ -2595,36 +2615,36 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     if other_link_count > 0
                     else ""
                 )
-                print(
+                _safe_print(
                     "antigravity  : "
                     f"{plugin_dir_text} "
                     f"(installed, {hooks_count} hooks, mcp {mcp_state}, "
                     f"{link_count} skill symlink(s){extra_links_text})"
                 )
             else:
-                print(f"antigravity  : {plugin_dir_text} (not installed)")
+                _safe_print(f"antigravity  : {plugin_dir_text} (not installed)")
         if kimi_code_payload is not None:
             activation = kimi_code_payload.get("activation", {})
             coverage = kimi_code_payload.get("coverage", {})
             tools = kimi_code_payload.get("tool_claims", {})
-            print(
+            _safe_print(
                 "kimi install : "
                 f"{kimi_code_payload.get('plugin_root')} "
                 f"(mode {kimi_code_payload.get('mode', 'unknown')}, "
                 f"active {activation.get('enabled', False) if isinstance(activation, dict) else False})"
             )
             if isinstance(coverage, dict):
-                print(
+                _safe_print(
                     "kimi hooks   : "
                     f"{coverage.get('registrations', 0)} registrations on "
                     f"{len(coverage.get('events', []))} events"
                 )
             if isinstance(tools, dict) and tools:
-                print(f"kimi MCP     : {len(tools.get('tools', []))} tools, healthy {tools.get('ok', False)}")
+                _safe_print(f"kimi MCP     : {len(tools.get('tools', []))} tools, healthy {tools.get('ok', False)}")
             for limitation in kimi_code_payload.get("host_limitations", []):
-                print(f"host limit   : {limitation}")
+                _safe_print(f"host limit   : {limitation}")
         if bundles_payload is not None:
-            print(
+            _safe_print(
                 "bundles      : "
                 f"plugin market {_bundle_state(bundles_payload.get('plugin_market'))}; "
                 f"plugin manager {_bundle_state(bundles_payload.get('plugin_manager'))} "
@@ -2633,27 +2653,27 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         if vendor_payload:
             describe = vendor_payload.get("describe") or "no exact tag"
             suffix = "" if vendor_payload.get("at_pin") else ", not at pin"
-            print(
+            _safe_print(
                 "vendor       : "
                 f"{(vendor_payload.get('commit') or 'unknown')[:12]} ({describe}){suffix}"
             )
-        print(
+        _safe_print(
             "contract     : "
             + ("event.v1 + directive.v1 OK" if not schema_problems else "schema problems (see errors)")
         )
-        print(
+        _safe_print(
             "transport    : cold"
             + ("; warm available" if warm_supported() else "; warm unavailable on this platform")
         )
-        print(f"github       : {github['state']} ({github['reason']})")
+        _safe_print(f"github       : {github['state']} ({github['reason']})")
         if forge is not None:
-            print(f"forge        : {forge['display']}")
-        print(
+            _safe_print(f"forge        : {forge['display']}")
+        _safe_print(
             f"checks       : {len(errors)} error(s), {len(warnings)} warning(s), {len(notes)} note(s)"
         )
         for label_kind, items in (("error", errors), ("warning", warnings), ("note", notes)):
             for item in items:
-                print(f"  {label_kind}: {_sanitize_path_display(str(item), bound=2048)}")
+                _safe_print(f"  {label_kind}: {_sanitize_path_display(str(item), bound=2048)}")
 
     return EXIT_PROBLEM if errors else EXIT_OK
 
@@ -2744,14 +2764,14 @@ def _cmd_install(args: argparse.Namespace) -> int:
                 venv_state = resolve_state_root(adapter=args.platform).path
             except (OSError, RuntimeError, ValueError) as exc:
                 print(
-                    f"pact: cannot resolve state root: {_forge_display_text(str(exc))}",
+                    f"pact: cannot resolve state root: {_sanitize_diagnostic_text(str(exc))}",
                     file=sys.stderr,
                 )
                 return EXIT_PROBLEM
         try:
             venv = ensure_venv(venv_root(state_root=venv_state))
         except (VenvError, OSError, RuntimeError, ValueError) as exc:
-            print(f"pact: {_forge_display_text(str(exc))}", file=sys.stderr)
+            print(f"pact: {_sanitize_diagnostic_text(str(exc))}", file=sys.stderr)
             return EXIT_PROBLEM
         state_word = "created" if venv.created else "reused"
         line = f"venv {state_word}: {venv.path} ({venv.python_version or 'unknown'})"
@@ -3663,7 +3683,7 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
         target_resolved = target.resolve()
     except (OSError, RuntimeError, ValueError) as exc:
         print(
-            f"pact: cannot resolve migrate-state path: {_forge_display_text(str(exc), bound=1024)}",
+            f"pact: cannot resolve migrate-state path: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
             file=sys.stderr,
         )
         return EXIT_PROBLEM
@@ -3722,7 +3742,7 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
             if not fallback_link:
                 print(
                     "pact: MIGRATE_STATE_LINK_FAILED: cannot resolve existing compat link: "
-                    f"{_forge_display_text(str(exc), bound=1024)}",
+                    f"{_sanitize_diagnostic_text(str(exc), bound=1024)}",
                     file=sys.stderr,
                 )
                 return EXIT_PROBLEM
@@ -3761,7 +3781,7 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
             except OSError:
                 pass
             print(
-                f"pact: MIGRATE_STATE_LINK_FAILED: {_forge_display_text(str(exc), bound=1024)}",
+                f"pact: MIGRATE_STATE_LINK_FAILED: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
                 file=sys.stderr,
             )
             return EXIT_PROBLEM
@@ -4220,7 +4240,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         else:
             serve(args.socket, plugin_root, idle_timeout_s=idle_timeout)
     except (WarmTransportError, PrivateDirError, PermissionError, OSError) as exc:
-        print(f"pact: {_forge_display_text(str(exc), bound=1024)}", file=sys.stderr)
+        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     return EXIT_OK
 

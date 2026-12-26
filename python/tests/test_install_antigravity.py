@@ -555,11 +555,17 @@ def test_workspace_install_and_uninstall_leaves_vendored_skills_intact(tmp_path:
     )
     (res_ansi.plugin_dir / "\x1b[32m").write_text("ctrl\n", encoding="utf-8")
     sur_skill_created = False
+    sur_skill_dir = skills_ansi / os.fsdecode(b"bad\xffsur-skill")
     try:
-        (skills_ansi / os.fsdecode(b"bad\xffsur-skill")).mkdir()
+        sur_skill_dir.mkdir()
         sur_skill_created = True
     except OSError:
-        pass
+        if sys.platform.startswith("linux"):
+            raise
+    if sur_skill_created:
+        # R104-SEC-M2 invariant: reinstall preserves OS surrogateescape user-owned skills untouched.
+        reinst_ansi = install_antigravity(source, scope="workspace", target=ws_ansi)
+        assert sur_skill_dir.is_dir(), reinst_ansi.notes
 
     removed_ansi = uninstall_antigravity(scope="workspace", target=ws_ansi)
     assert removed_ansi.removed is True
@@ -3621,6 +3627,8 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
         ("enforce_warmSocket_d800", '{"mode":"enforce","warmSocket":"/tmp/w\\uD800/s.sock"}\n'),
         ("off_warmSocket_d800", '{"mode":"off","enforceGates":[],"warmSocket":"/tmp/w\\uD800/s.sock"}\n'),
         ("off_stateRoot_dcff", '{"mode":"off","enforceGates":[],"stateRoot":"/tmp/s\\uDCFF"}\n'),
+        ("off_python_d800", '{"mode":"off","enforceGates":[],"python":"/tmp/p\\uD800/python3"}\n'),
+        ("off_python_dcff", '{"mode":"off","enforceGates":[],"python":"/tmp/p\\uDCFF/python3"}\n'),
     ):
         config_path.write_text(raw_cfg_json, encoding="utf-8")
         rc_r103, out_r103, err_r103 = _invoke("PreToolUse")
@@ -3642,6 +3650,8 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
         ("--plugin-root", "/tmp/p\ud800"),
         ("--warm-socket", "/tmp/w\ud800/s.sock"),
         ("--state-root", "/tmp/s\udcff"),
+        ("--python", "/tmp/p\ud800/python3"),
+        ("--python", "/tmp/p\udcff/python3"),
     ):
         cli_out_buf = io.StringIO()
         cli_err_buf = io.StringIO()
@@ -3722,6 +3732,110 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
             patch_target,
             doc_fb,
         )
+
+    # 13) R104 mutant kills & regressions (B3/M20-01k, M3/M20-01j, M4/M20-01i, R104-COD-N1):
+    # (a) B3 / M20-01k: surrogateescape directory path (direct AND via ancestor symlink so
+    #     config_path.parent is non-symlink while resolve().parent contains \udcff) fails closed.
+    cfg_sur_dir = tmp_path / os.fsdecode(b"cfg-\xff")
+    cfg_sur_sub = cfg_sur_dir / "sub"
+    cfg_sur_link = tmp_path / "cfg-sym-r104"
+    try:
+        cfg_sur_sub.mkdir(parents=True)
+        (cfg_sur_dir / CONFIG_NAME).write_text(
+            json.dumps({"mode": "off", "enforceGates": []}) + "\n", encoding="utf-8"
+        )
+        (cfg_sur_sub / CONFIG_NAME).write_text(
+            json.dumps({"mode": "off", "enforceGates": []}) + "\n", encoding="utf-8"
+        )
+        cfg_sur_link.symlink_to(cfg_sur_dir, target_is_directory=True)
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+    else:
+        assert shim_mod._stdlib_pretooluse_enforced(cfg_sur_dir / CONFIG_NAME) is True
+        assert shim_mod._stdlib_pretooluse_enforced(cfg_sur_link / "sub" / CONFIG_NAME) is True
+        assert shim_mod._safe_expand_config_path(str(cfg_sur_link / "sub" / CONFIG_NAME)) is None
+
+    # (b) M3 / M20-01j: _resolve_safe_home() and _expand_tilde_strict() reject lone surrogates
+    #     in ambient HOME, Path.home(), raw tilde paths, and post-expanduser results.
+    with mock.patch.dict(os.environ, {"HOME": "/tmp/h\udcff"}):
+        with pytest.raises(ValueError, match="surrogate"):
+            shim_mod._resolve_safe_home()
+        with pytest.raises(ValueError, match="surrogate"):
+            shim_mod._expand_tilde_strict("~/state")
+    with pytest.raises(ValueError, match="surrogate"):
+        shim_mod._expand_tilde_strict("/tmp/s\udcff")
+    with (
+        mock.patch.dict(os.environ, {}, clear=False),
+        mock.patch.object(Path, "home", return_value=Path("/tmp/h\udcff")),
+    ):
+        os.environ.pop("HOME", None)
+        with pytest.raises(ValueError, match="surrogate"):
+            shim_mod._resolve_safe_home()
+    orig_shim_expanduser = Path.expanduser
+
+    def _surrogate_expanduser(self: Path) -> Path:
+        if str(self) == "~tricky/state":
+            return Path("/tmp/h\udcff/state")
+        return orig_shim_expanduser(self)
+
+    with mock.patch.object(Path, "expanduser", _surrogate_expanduser):
+        with pytest.raises(ValueError):
+            shim_mod._expand_tilde_strict("~tricky/state")
+
+    # (c) M4 / M20-01i: _valid_python_setting() catches UnicodeEncodeError from os.access / os.path.lexists.
+    with mock.patch.object(
+        shim_mod.os,
+        "access",
+        side_effect=UnicodeEncodeError("utf-8", "x", 0, 1, "surrogates not allowed"),
+    ):
+        assert shim_mod._valid_python_setting(sys.executable) is False
+    with mock.patch.object(
+        shim_mod.os.path,
+        "lexists",
+        side_effect=UnicodeEncodeError("utf-8", "x", 0, 1, "surrogates not allowed"),
+    ):
+        assert shim_mod._valid_python_setting(sys.executable) is False
+
+    # (d) R104-COD-N1: BrokenPipeError on sys.stderr.write (both primary write and ASCII fallback)
+    #     must NEVER abort fail-closed PreToolUse deny JSON emission on stdout.
+    config_path.write_text(json.dumps({"mode": "enforce"}) + "\n", encoding="utf-8")
+
+    class _BrokenStderr:
+        def __init__(self, *, fail_first_with_unicode: bool = False) -> None:
+            self._calls = 0
+            self._fail_first_with_unicode = fail_first_with_unicode
+
+        def write(self, _text: str) -> int:
+            self._calls += 1
+            if self._fail_first_with_unicode and self._calls == 1:
+                raise UnicodeEncodeError("ascii", "x", 0, 1, "ordinal not in range(128)")
+            raise BrokenPipeError("broken stderr pipe")
+
+    for fail_unicode_first in (False, True):
+        bp_out_buf = io.StringIO()
+        with (
+            mock.patch.object(
+                sys,
+                "argv",
+                ["pact-hook.py", "--config", str(config_path), "--event", "PreToolUse"],
+            ),
+            mock.patch.object(sys, "stdout", bp_out_buf),
+            mock.patch.object(
+                sys,
+                "stderr",
+                _BrokenStderr(fail_first_with_unicode=fail_unicode_first),
+            ),
+            mock.patch(
+                "pact_harness.adapters.antigravity_bridge.run_cli_hook",
+                side_effect=ImportError("broken import r104"),
+            ),
+        ):
+            rc_bp = shim_mod.main()
+        assert rc_bp == 0, fail_unicode_first
+        doc_bp = json.loads(bp_out_buf.getvalue().strip())
+        assert doc_bp["decision"] == "deny", (fail_unicode_first, doc_bp)
+        assert doc_bp["reason"].startswith("PACT harness unavailable:"), (fail_unicode_first, doc_bp)
 
 
 def test_f07_workspace_install_is_portable_with_no_machine_local_paths(tmp_path: Path) -> None:
@@ -6408,6 +6522,10 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert "or set PYTHONPATH / PACT_PLUGIN_ROOT" not in ws_checkout_notes[0]
 
     # (a) rules/AGENTS.md documents PACT_PLUGIN_ROOT next to CLAUDE_CONFIG_DIR and stays <= MAX_RULE_BYTES
+    expected_export_snippet = (
+        'PACT_PLUGIN_ROOT="$(python3 -c \'from pact_harness.paths import resolve_plugin_root; '
+        'p = resolve_plugin_root(); assert p; print(p)\')" && export PACT_PLUGIN_ROOT'
+    )
     ws_rules = ws_res.rules_path.read_text(encoding="utf-8")
     assert len(ws_rules.encode("utf-8")) <= MAX_RULE_BYTES
     assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' in ws_rules
@@ -6416,6 +6534,7 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert "PACT plugin: ... (root: <path>)" in ws_rules
     assert "Plugin root:" not in ws_rules
     assert "resolve_plugin_root()" in ws_rules
+    assert expected_export_snippet in ws_rules
     # R47-C-N1: workspace diagnostics direct operators to `agy plugin validate --strict .agents/plugins/pact`
     assert "agy plugin validate --strict .agents/plugins/pact" in ws_rules
     assert "global install and session activation record" in ws_rules
@@ -6435,8 +6554,9 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert "PACT plugin: ... (root: <path>)" in prune_skill_md
     assert "Plugin root:" not in prune_skill_md
     assert "resolve_plugin_root()" in prune_skill_md
+    assert expected_export_snippet in prune_skill_md
 
-    # R56-C-N1: docs/platforms/antigravity.md also matches the live SessionStart line
+    # R56-C-N1 + COLD-R104-N1: docs/platforms/antigravity.md matches live SessionStart line & export snippet verbatim
     harness_root = paths.find_harness_root()
     assert harness_root is not None
     agy_doc = (harness_root / "docs" / "platforms" / "antigravity.md").read_text(
@@ -6444,6 +6564,7 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     )
     assert "PACT plugin: ... (root: <path>)" in agy_doc
     assert "Plugin root:" not in agy_doc
+    assert expected_export_snippet in agy_doc
 
     # COLD-R85-S1: Bundled hooks/**/*.py (excluding hooks/hooks.json) rewrite to
     # .agents/plugins/pact/hooks/... on workspace installs (and <installed_plugin_dir>/hooks/...
@@ -6484,6 +6605,7 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
         )
         assert "${PACT_PLUGIN_ROOT}/scripts/review_scratch.py" in inline_md, inline_note_cmd
         assert "Portable workspace note" in inline_md, inline_note_cmd
+        assert expected_export_snippet in inline_md, inline_note_cmd
 
     # Standalone `{plugin_root}/hooks` (e.g. sys.path.insert in pact-wrap-up) rewrites to bundled hooks dir
     ws_wrap_up_full = (
@@ -10859,6 +10981,165 @@ def test_r22_s1_resolve_antigravity_home_lazy_and_validates_home_and_expansion(
         mp.setattr(Path, "expanduser", _fake_expanduser)
         with pytest.raises(AntigravityInstallError, match="parent-traversal"):
             resolve_antigravity_home(env={"ANTIGRAVITY_CONFIG_DIR": "~tricky/cfg"})
+
+    # 4) R104-SEC-M2 / R104-COD-S1: lone surrogates rejected cleanly with sanitized
+    #    AntigravityInstallError across resolve_antigravity_home, _resolve_base_and_destination,
+    #    preflight_install_destination, and install_antigravity (zero raw surrogates leaked).
+    from unittest import mock as _mock_r104_fs
+    from pact_harness.install._antigravity_fs import _resolve_base_and_destination
+
+    sur_path_d800 = "/tmp/\ud800/plugin"
+    sur_path_dcff = "/tmp/\udcff/plugin"
+    for sur_val in (sur_path_d800, sur_path_dcff):
+        with pytest.raises(AntigravityInstallError) as exc_env:
+            resolve_antigravity_home(env={"ANTIGRAVITY_CONFIG_DIR": sur_val})
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(exc_env.value))
+        assert "\ufffd" in str(exc_env.value)
+
+        with pytest.raises(AntigravityInstallError) as exc_home_env:
+            resolve_antigravity_home(env={"HOME": sur_val})
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(exc_home_env.value))
+        assert "\ufffd" in str(exc_home_env.value)
+
+        with pytest.raises(AntigravityInstallError) as exc_home_arg:
+            resolve_antigravity_home(env={}, home=Path(sur_val))
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(exc_home_arg.value))
+        assert "\ufffd" in str(exc_home_arg.value)
+
+        with pytest.raises(AntigravityInstallError) as exc_agy:
+            _resolve_base_and_destination(scope="global", antigravity_home=sur_val)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(exc_agy.value))
+        assert "\ufffd" in str(exc_agy.value)
+
+        with pytest.raises(AntigravityInstallError) as exc_tgt:
+            _resolve_base_and_destination(scope="workspace", target=sur_val)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(exc_tgt.value))
+        assert "\ufffd" in str(exc_tgt.value)
+
+    # Post-expansion lone surrogate rejection on ANTIGRAVITY_CONFIG_DIR, antigravity_home, target
+    def _sur_post_expanduser(self: Path) -> Path:
+        if str(self).startswith("~suruser/"):
+            return Path("/tmp/exp-\ud800/cfg")
+        return orig_expanduser(self)
+
+    with monkeypatch.context() as mp_sur_exp:
+        mp_sur_exp.setattr(Path, "expanduser", _sur_post_expanduser)
+        with pytest.raises(AntigravityInstallError) as exc_env_post:
+            resolve_antigravity_home(env={"ANTIGRAVITY_CONFIG_DIR": "~suruser/cfg"})
+        assert "\ud800" not in str(exc_env_post.value) and "\ufffd" in str(exc_env_post.value)
+
+        with pytest.raises(AntigravityInstallError) as exc_agy_post:
+            _resolve_base_and_destination(scope="global", antigravity_home="~suruser/cfg")
+        assert "\ud800" not in str(exc_agy_post.value) and "\ufffd" in str(exc_agy_post.value)
+
+        with pytest.raises(AntigravityInstallError) as exc_tgt_post:
+            _resolve_base_and_destination(scope="workspace", target="~suruser/ws")
+        assert "\ud800" not in str(exc_tgt_post.value) and "\ufffd" in str(exc_tgt_post.value)
+
+        # Also via tilde expansion with surrogate HOME
+        with pytest.raises(AntigravityInstallError) as exc_agy_tilde:
+            _resolve_base_and_destination(
+                scope="global", antigravity_home="~/cfg", env={"HOME": sur_path_d800}
+            )
+        assert "\ud800" not in str(exc_agy_tilde.value) and "\ufffd" in str(exc_agy_tilde.value)
+
+        with pytest.raises(AntigravityInstallError) as exc_tgt_tilde:
+            _resolve_base_and_destination(
+                scope="workspace", target="~/ws", env={"HOME": sur_path_d800}
+            )
+        assert "\ud800" not in str(exc_tgt_tilde.value) and "\ufffd" in str(exc_tgt_tilde.value)
+
+    # Direct install_antigravity and preflight_install_destination with surrogate plugin_root
+    # (pre-expansion, post-expansion, resolved symlink target, and is_dir/resolve ValueError).
+    clean_agy_r104 = tmp_path / "clean-agy-r104"
+    with pytest.raises(AntigravityInstallError) as exc_inst_pr:
+        install_antigravity(Path("/tmp/\ud800/plugin"), scope="global", antigravity_home=clean_agy_r104)
+    assert "\ud800" not in str(exc_inst_pr.value) and "\ufffd" in str(exc_inst_pr.value)
+    assert not clean_agy_r104.exists()
+
+    with pytest.raises(AntigravityInstallError) as exc_pref_pr:
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=clean_agy_r104,
+            plugin_root="/tmp/\ud800/plugin",
+        )
+    assert "\ud800" not in str(exc_pref_pr.value) and "\ufffd" in str(exc_pref_pr.value)
+
+    with pytest.raises(AntigravityInstallError) as exc_inst_tilde_pr:
+        install_antigravity(
+            "~/plugin",
+            scope="global",
+            antigravity_home=clean_agy_r104,
+            env={"HOME": "/tmp/\ud800/home"},
+        )
+    assert "\ud800" not in str(exc_inst_tilde_pr.value) and "\ufffd" in str(exc_inst_tilde_pr.value)
+
+    with pytest.raises(AntigravityInstallError) as exc_pref_tilde_pr:
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=clean_agy_r104,
+            plugin_root="~/plugin",
+            env={"HOME": "/tmp/\ud800/home"},
+        )
+    assert "\ud800" not in str(exc_pref_tilde_pr.value) and "\ufffd" in str(exc_pref_tilde_pr.value)
+
+    sur_pr_target = tmp_path / os.fsdecode(b"plug-target-\xff")
+    sur_pr_link = tmp_path / "plug-link-r104"
+    try:
+        sur_pr_target.mkdir()
+        sur_pr_link.symlink_to(sur_pr_target, target_is_directory=True)
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+    else:
+        with pytest.raises(AntigravityInstallError) as exc_inst_res_pr:
+            install_antigravity(sur_pr_link, scope="global", antigravity_home=clean_agy_r104)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(exc_inst_res_pr.value))
+        assert "\ufffd" in str(exc_inst_res_pr.value)
+
+        with pytest.raises(AntigravityInstallError) as exc_pref_res_pr:
+            preflight_install_destination(
+                scope="global",
+                antigravity_home=clean_agy_r104,
+                plugin_root=sur_pr_link,
+            )
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(exc_pref_res_pr.value))
+        assert "\ufffd" in str(exc_pref_res_pr.value)
+
+    real_plug_dir = tmp_path / "real-plug-r104"
+    real_plug_dir.mkdir()
+    orig_is_dir = Path.is_dir
+    orig_resolve = Path.resolve
+
+    def _boom_is_dir(self: Path) -> bool:
+        if self == real_plug_dir:
+            raise UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed")
+        return orig_is_dir(self)
+
+    def _boom_resolve(self: Path, strict: bool = False) -> Path:
+        if self == real_plug_dir:
+            raise UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed")
+        return orig_resolve(self, strict=strict)
+
+    with _mock_r104_fs.patch.object(Path, "is_dir", _boom_is_dir):
+        with pytest.raises(AntigravityInstallError) as exc_isdir_inst:
+            install_antigravity(real_plug_dir, scope="global", antigravity_home=clean_agy_r104)
+        assert "\ud800" not in str(exc_isdir_inst.value)
+        with pytest.raises(AntigravityInstallError) as exc_isdir_pref:
+            preflight_install_destination(
+                scope="global", antigravity_home=clean_agy_r104, plugin_root=real_plug_dir
+            )
+        assert "\ud800" not in str(exc_isdir_pref.value)
+
+    with _mock_r104_fs.patch.object(Path, "resolve", _boom_resolve):
+        with pytest.raises(AntigravityInstallError) as exc_res_inst:
+            install_antigravity(real_plug_dir, scope="global", antigravity_home=clean_agy_r104)
+        assert "\ud800" not in str(exc_res_inst.value)
+        with pytest.raises(AntigravityInstallError) as exc_res_pref:
+            preflight_install_destination(
+                scope="global", antigravity_home=clean_agy_r104, plugin_root=real_plug_dir
+            )
+        assert "\ud800" not in str(exc_res_pref.value)
 
 
 def test_r22_s2_install_antigravity_preflights_env_paths_before_venv_and_without_venv(
