@@ -2544,6 +2544,53 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
         assert ser_lines[1]["id"] == 108
         assert len(ser_lines[1]["result"]["tools"]) == 19
 
+    # COLD-R112-S1: >4300-digit integer JSON-RPC line returns -32700 parse error
+    # and serve() continues serving subsequent valid requests.
+    huge_int_stream = io.StringIO(
+        '{"jsonrpc":"2.0","id":'
+        + ("9" * 5000)
+        + ',"method":"ping"}\n'
+        + '{"jsonrpc":"2.0","id":1,"method":"ping"}\n'
+        + "{malformed-json\n"
+        + '{"jsonrpc":"2.0","id":2,"method":"ping"}\n'
+    )
+    huge_int_out = io.StringIO()
+    assert ag_server.serve(stdin=huge_int_stream, stdout=huge_int_out) == 0
+    huge_int_lines = [json.loads(line) for line in huge_int_out.getvalue().splitlines()]
+    assert len(huge_int_lines) == 4
+    assert huge_int_lines[0]["id"] is None
+    assert huge_int_lines[0]["error"]["code"] == -32700
+    assert huge_int_lines[0]["error"]["message"].startswith("Parse error: ")
+    assert "maximum nesting depth exceeded" not in huge_int_lines[0]["error"]["message"]
+    assert huge_int_lines[1] == {"jsonrpc": "2.0", "id": 1, "result": {}}
+    assert huge_int_lines[2]["id"] is None
+    assert huge_int_lines[2]["error"]["code"] == -32700
+    assert huge_int_lines[2]["error"]["message"].startswith("Parse error: ")
+    assert huge_int_lines[3] == {"jsonrpc": "2.0", "id": 2, "result": {}}
+
+    real_json_loads = server_mod.json.loads
+
+    def _empty_value_error_once(text: str) -> Any:
+        if "empty-val-err" in text:
+            raise ValueError("")
+        return real_json_loads(text)
+
+    with monkeypatch.context() as mp_valerr:
+        mp_valerr.setattr(server_mod.json, "loads", _empty_value_error_once)
+        ve_stream = io.StringIO(
+            '{"jsonrpc":"2.0","id":"empty-val-err","method":"ping"}\n'
+            + '{"jsonrpc":"2.0","id":3,"method":"ping"}\n'
+        )
+        ve_out = io.StringIO()
+        assert ag_server.serve(stdin=ve_stream, stdout=ve_out) == 0
+        ve_lines = [json.loads(line) for line in ve_out.getvalue().splitlines()]
+        assert len(ve_lines) == 2
+        assert ve_lines[0]["error"] == {
+            "code": -32700,
+            "message": "Parse error: invalid JSON value",
+        }
+        assert ve_lines[1] == {"jsonrpc": "2.0", "id": 3, "result": {}}
+
 
 def test_live_antigravity_bridge_drains_board_and_acks_strictly_after_stdout_flush(
     tmp_path: Path,
@@ -2943,7 +2990,10 @@ def test_shared_lock_dir_refuses_symlink(tmp_path: Path, namespace: str) -> None
     assert list(outside.iterdir()) == []
 
 
-def test_bridge_adoption_refuses_0644_config_json_and_accepts_0600(tmp_path: Path) -> None:
+def test_bridge_adoption_refuses_0644_config_json_and_accepts_0600(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """COLD-N11: 0644 bridge config.json fails closed with unsafe_state; 0600 adopts cleanly."""
     project = tmp_path / "project-config-mode"
     project.mkdir()
@@ -3090,6 +3140,258 @@ def test_bridge_adoption_refuses_0644_config_json_and_accepts_0600(tmp_path: Pat
         assert stat.S_IMODE((sgid_sess / "session-journal.jsonl").stat().st_mode) == 0o600
     finally:
         os.close(j_sgid_fd)
+
+    # COLD-R112-S3: 4301-digit integers across all 8 MCP board/journal/legacy JSON parsers
+    # map cleanly to malformed_state / legacy_root_unowned / OSError (never raw ValueError or board_io_error).
+    big_int = "9" * 4301
+
+    # 1) board.py: state.json
+    sr_big_state = tmp_path / "r112-big-state"
+    b_big_state = Board(sr_big_state, namespace="antigravity")
+    b_big_state.create_team(project, "sid-big-state", "team-big-state")
+    big_state_json = sr_big_state / "antigravity" / "board" / "projects" / project_id / "state.json"
+    big_state_json.write_text('{"v": ' + big_int + "}\n", encoding="utf-8")
+    big_state_json.chmod(0o600)
+    with pytest.raises(BoardError) as exc_big_state:
+        b_big_state.create_team(project, "sid-big-state-2", "team-big-state-2")
+    assert exc_big_state.value.code == "malformed_state"
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sid-big-state-3", "team": "team-big-state-3"},
+            ToolOptions(adapter_id="antigravity", state_root=sr_big_state),
+        ),
+        "malformed_state",
+    )
+
+    # 2) board_journal.py: session-journal.jsonl
+    j_big_dir = tmp_path / "r112-big-journal"
+    j_big_dir.mkdir(mode=0o700)
+    j_big_dir.chmod(0o700)
+    j_big_sess = j_big_dir / "sessions" / board_journal.session_component("sid-big-j")
+    j_big_sess.mkdir(parents=True, mode=0o700)
+    (j_big_dir / "sessions").chmod(0o700)
+    j_big_sess.chmod(0o700)
+    j_big_file = j_big_sess / "session-journal.jsonl"
+    j_big_file.write_text('{"event_id": ' + big_int + "}\n", encoding="utf-8")
+    j_big_file.chmod(0o600)
+    j_big_fd = os.open(j_big_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        with pytest.raises(OSError, match="journal contains malformed JSON"):
+            board_journal.flush_pending(
+                j_big_fd,
+                {"pending_journal": [{"session_id": "sid-big-j", "event_id": "evt-big-j"}]},
+            )
+    finally:
+        os.close(j_big_fd)
+
+    # 3) board_legacy.py: _preflight_ownership_readonly (antigravity/legacy-project.json)
+    sr_big_marker = tmp_path / "r112-big-marker"
+    (sr_big_marker / "antigravity").mkdir(parents=True, mode=0o700)
+    (sr_big_marker / "antigravity").chmod(0o700)
+    marker_big = sr_big_marker / "antigravity" / "legacy-project.json"
+    marker_big.write_text('{"v": ' + big_int + "}\n", encoding="utf-8")
+    marker_big.chmod(0o600)
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sid-big-m", "team": "team-big-m"},
+            ToolOptions(adapter_id="antigravity", state_root=sr_big_marker),
+        ),
+        "malformed_state",
+    )
+
+    # 4) board_legacy.py: _read_marker (direct call after opening control_fd)
+    txn_marker = LegacyTransaction(
+        sr_big_marker,
+        {"project": {"id": project_id, "canonical_path": str(project.resolve())}, "teams": {}},
+        namespace="antigravity",
+    )
+    txn_marker.control_fd = os.open(
+        sr_big_marker / "antigravity", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    )
+    try:
+        with pytest.raises(BoardError) as exc_read_marker:
+            txn_marker._read_marker()
+        assert exc_read_marker.value.code == "malformed_state"
+    finally:
+        os.close(txn_marker.control_fd)
+        txn_marker.control_fd = -1
+
+    # 5) board_legacy.py: _assert_no_peer_namespace_binding (kimi-code/legacy-project.json)
+    sr_big_peer = tmp_path / "r112-big-peer"
+    (sr_big_peer / "kimi-code").mkdir(parents=True, mode=0o700)
+    (sr_big_peer / "kimi-code").chmod(0o700)
+    peer_big = sr_big_peer / "kimi-code" / "legacy-project.json"
+    peer_big.write_text('{"v": ' + big_int + "}\n", encoding="utf-8")
+    peer_big.chmod(0o600)
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sid-big-peer", "team": "team-big-peer"},
+            ToolOptions(adapter_id="antigravity", state_root=sr_big_peer),
+        ),
+        "malformed_state",
+    )
+
+    # 6) board_legacy.py: _assert_antigravity_bridge_inboxes (teams/<team>/inboxes/lead.json)
+    sr_big_inbox = tmp_path / "r112-big-inbox"
+    _write_bridge_team(
+        sr_big_inbox, "session-big-inb", session_id="sid-big-inb", mirrored_by="antigravity-bridge", cwd=project
+    )
+    big_inb_file = sr_big_inbox / "teams" / "session-big-inb" / "inboxes" / "team-lead.json"
+    big_inb_file.write_text('{"messages": [], "big": ' + big_int + "}\n", encoding="utf-8")
+    big_inb_file.chmod(0o600)
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sid-big-inb", "team": "session-big-inb"},
+            ToolOptions(adapter_id="antigravity", state_root=sr_big_inbox),
+        ),
+        "legacy_root_unowned",
+    )
+
+    # 7) board_legacy.py: _assert_antigravity_bridge_team (teams/<team>/config.json)
+    sr_big_cfg = tmp_path / "r112-big-cfg"
+    big_cfg_file = _write_bridge_team(
+        sr_big_cfg, "session-big-cfg", session_id="sid-big-cfg", mirrored_by="antigravity-bridge", cwd=project
+    )
+    big_cfg_file.write_text(
+        '{"mirroredBy": "antigravity-bridge", "name": "session-big-cfg", "big": ' + big_int + "}\n",
+        encoding="utf-8",
+    )
+    big_cfg_file.chmod(0o600)
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sid-big-cfg", "team": "session-big-cfg"},
+            ToolOptions(adapter_id="antigravity", state_root=sr_big_cfg),
+        ),
+        "legacy_root_unowned",
+    )
+
+    # 8) board_legacy.py: _validate_existing (teams/<team>/config.json in bound legacy root)
+    sr_big_existing = tmp_path / "r112-big-existing"
+    b_big_existing = Board(sr_big_existing, namespace="antigravity")
+    created_big_existing = b_big_existing.create_team(project, "sid-big-ex", "team-big-ex")
+    ex_cfg = sr_big_existing / "teams" / "team-big-ex" / "config.json"
+    ex_cfg.write_text('{"leadSessionId": "sid-big-ex", "big": ' + big_int + "}\n", encoding="utf-8")
+    ex_cfg.chmod(0o600)
+    _error(
+        call_board_tool(
+            "pact_member_add",
+            {
+                "project_dir": str(project),
+                "session_id": "sid-big-ex",
+                "team": "team-big-ex",
+                "actor": {"role": "lead", "name": "team-lead", "token": created_big_existing["token"]},
+                "name": "worker-big",
+                "agent_type": "pact-backend-coder",
+            },
+            ToolOptions(adapter_id="antigravity", state_root=sr_big_existing),
+        ),
+        "malformed_state",
+    )
+
+    # R112-SEC-L2: POSIX st_uid == os.geteuid() ownership parity across board.py,
+    # board_journal.py, and board_legacy.py (fail closed with unsafe_state / OSError).
+    if os.name == "posix" and hasattr(os, "geteuid"):
+        real_fstat = os.fstat
+        foreign_uid = os.geteuid() + 1
+
+        def _make_foreign_fstat(target_path: Path) -> Any:
+            target_st = target_path.stat()
+            target_key = (target_st.st_dev, target_st.st_ino)
+
+            def _wrapped_fstat(fd: int) -> os.stat_result:
+                res = real_fstat(fd)
+                if (res.st_dev, res.st_ino) == target_key:
+                    fields = list(res)
+                    fields[stat.ST_UID] = foreign_uid
+                    return os.stat_result(fields)
+                return res
+
+            return _wrapped_fstat
+
+        # board.py: foreign board dir, board project dir, state.json, and state.lock
+        for target in (
+            state_root / "antigravity" / "board",
+            board_proj_dir,
+            state_json,
+            board_proj_dir / "state.lock",
+        ):
+            with monkeypatch.context() as mp_uid:
+                mp_uid.setattr(os, "fstat", _make_foreign_fstat(target))
+                with pytest.raises(BoardError) as exc_uid:
+                    Board(state_root, namespace="antigravity").create_team(
+                        project, "sid-uid-fail", "team-uid-fail"
+                    )
+                assert exc_uid.value.code == "unsafe_state", target
+                assert "must be owned by the current user" in str(exc_uid.value), target
+
+        # board_journal.py: foreign sessions/ dir, session subdir, and session-journal.jsonl
+        j_uid_dir = tmp_path / "r112-uid-journal"
+        j_uid_dir.mkdir(mode=0o700)
+        j_uid_dir.chmod(0o700)
+        j_uid_fd = os.open(j_uid_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            board_journal.flush_pending(
+                j_uid_fd,
+                {"pending_journal": [{"session_id": "sid-uid-j", "event_id": "evt-uid-0"}]},
+            )
+            j_uid_sessions = j_uid_dir / "sessions"
+            j_uid_sess = j_uid_sessions / board_journal.session_component("sid-uid-j")
+            j_uid_file = j_uid_sess / "session-journal.jsonl"
+            for j_target in (j_uid_sessions, j_uid_sess, j_uid_file):
+                with monkeypatch.context() as mp_juid:
+                    mp_juid.setattr(os, "fstat", _make_foreign_fstat(j_target))
+                    with pytest.raises(OSError, match="must be owned by the current user"):
+                        board_journal.flush_pending(
+                            j_uid_fd,
+                            {"pending_journal": [{"session_id": "sid-uid-j", "event_id": "evt-uid-1"}]},
+                        )
+            # Positive control: current user owns all journal paths -> flush succeeds
+            board_journal.flush_pending(
+                j_uid_fd,
+                {"pending_journal": [{"session_id": "sid-uid-j", "event_id": "evt-uid-ok"}]},
+            )
+        finally:
+            os.close(j_uid_fd)
+
+        # board_legacy.py sibling helpers: _open_shared_lock_directory, _open_directory (teams/),
+        # _check_regular (legacy-project.json & legacy.lock), _assert_antigravity_bridge_team,
+        # and _assert_antigravity_bridge_inboxes.
+        for leg_target in (
+            state_root / "pact-harness",
+            state_root / "teams",
+            state_root / "antigravity" / "legacy-project.json",
+            state_root / "antigravity" / "legacy.lock",
+        ):
+            with monkeypatch.context() as mp_luid:
+                mp_luid.setattr(os, "fstat", _make_foreign_fstat(leg_target))
+                with pytest.raises(BoardError) as exc_luid:
+                    Board(state_root, namespace="antigravity").create_team(
+                        project, "sid-luid-fail", "team-luid-fail"
+                    )
+                assert exc_luid.value.code == "unsafe_state", leg_target
+                assert "must be owned by the current user" in str(exc_luid.value), leg_target
+
+        sr_uid_bridge = tmp_path / "r112-uid-bridge"
+        _write_bridge_team(
+            sr_uid_bridge, "session-uid-br", session_id="sid-uid-br", mirrored_by="antigravity-bridge", cwd=project
+        )
+        for br_target in (
+            sr_uid_bridge / "teams" / "session-uid-br",
+            sr_uid_bridge / "teams" / "session-uid-br" / "inboxes",
+        ):
+            with monkeypatch.context() as mp_buid:
+                mp_buid.setattr(os, "fstat", _make_foreign_fstat(br_target))
+                with pytest.raises(BoardError) as exc_buid:
+                    Board(sr_uid_bridge, namespace="antigravity").create_team(
+                        project, "sid-other-br", "session-other-br"
+                    )
+                assert exc_buid.value.code == "unsafe_state", br_target
+                assert "must be owned by the current user" in str(exc_buid.value), br_target
 
 
 @pytest.mark.parametrize("namespace", ["kimi-code", "antigravity"])

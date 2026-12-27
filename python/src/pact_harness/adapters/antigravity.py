@@ -2033,7 +2033,7 @@ def _prepare_simulation_target(
         return None
     safe_target = _safe_path_text(target)
     try:
-        is_sym = target.is_symlink() or _has_symlink_ancestor(
+        is_sym = _is_symlink_strict_path(target) or _has_symlink_ancestor(
             target, base_dir, extra_base_dirs=extra_base_dirs
         )
     except (OSError, ValueError) as exc:
@@ -2407,6 +2407,13 @@ def _is_trusted_os_mount_symlink(path: Path) -> bool:
         return False
 
 
+def _is_symlink_strict_path(path: Path) -> bool:
+    """Delegate to ``paths.is_symlink_strict`` without modifying locked header imports."""
+    from ..paths import is_symlink_strict
+
+    return is_symlink_strict(path)
+
+
 def _has_untrusted_symlink_at_or_above(
     anchor: Path, raw_roots: Sequence[Path]
 ) -> bool:
@@ -2416,7 +2423,7 @@ def _has_untrusted_symlink_at_or_above(
     current = Path(anchor.anchor)
     for part in anchor.parts[1:]:
         current = current / part
-        if not current.is_symlink():
+        if not _is_symlink_strict_path(current):
             continue
         if any(current == root or current in root.parents for root in raw_roots):
             continue
@@ -2434,7 +2441,7 @@ def _any_symlink_below(anchor: Path, target: Path) -> bool:
     current = anchor
     for part in rel.parts:
         current = current / part
-        if current.is_symlink():
+        if _is_symlink_strict_path(current):
             return True
     return False
 
@@ -2451,7 +2458,7 @@ def _walk_strict_from_root(target: Path) -> bool:
         current = current / part
         if _is_root_owned_os_root_symlink(current):
             continue
-        if current.is_symlink():
+        if _is_symlink_strict_path(current):
             return True
     return False
 

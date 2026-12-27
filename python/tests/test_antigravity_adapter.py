@@ -21018,6 +21018,322 @@ def test_r66_r67_r68_symlink_loop_resolve_nul_identity_and_trailing_space_warm(
             except OSError:
                 pass
 
+    # Cycle 112 regressions & Round r112 mutation kills:
+    # COLD-R112-B1, COLD-R112-S2, COLD-R112-N1, R112-TEST-S1, R112-TEST-N2,
+    # R112-SEC-L3, R112-SEC-N2, and proactive decode/conformance 4301-digit sweeps.
+    from pact_harness import cli as _cli_r112
+    from pact_harness.adapters import _antigravity_config as _ag_cfg_r112
+    from pact_harness.adapters import _antigravity_state as _ag_state_r112
+    from pact_harness.adapters import _antigravity_warm as _ag_warm_r112
+    from pact_harness.adapters import antigravity as _ag_mod_r112
+    from pact_harness.conformance import gates as _gates_r112
+    from pact_harness.install import _antigravity_hook_shim as _shim_r112
+    from pact_harness.mcp import board as _board_r112
+    from pact_harness.runtime import decode as _decode_r112
+
+    r112_dir = r66_loop_root / "r112-remediation"
+    r112_dir.mkdir(mode=0o700)
+    r112_chmod_restore: list[Path] = []
+    try:
+        big_int_4301 = "9" * 4301
+        r112_sr = r112_dir / "state-root"
+        r112_sr.mkdir(mode=0o700)
+        os.chmod(r112_sr, 0o700)
+        r112_cfg_path = r112_dir / "pact-config.json"
+        r112_cfg_path.write_text(
+            json.dumps(
+                {
+                    "mode": "shadow",
+                    "defaultRole": "lead",
+                    "stateRoot": str(r112_sr),
+                    "warmWorker": False,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        os.chmod(r112_cfg_path, 0o600)
+
+        # (1) COLD-R112-B1: >4300-digit integer PreToolUse payload fails closed with deny + exit 0
+        #     across run_cli_hook (--event and no---event), pact antigravity hook, and no---event shim.
+        r112_huge_pretool = f'{{"hookEventName":"PreToolUse","n":{big_int_4301}}}\n'
+        for r112_argv in (
+            ["--event", "PreToolUse", "--config", str(r112_cfg_path)],
+            ["--config", str(r112_cfg_path)],
+        ):
+            r112_out = io.StringIO()
+            r112_err = io.StringIO()
+            rc_huge = bridge_mod.run_cli_hook(
+                r112_argv,
+                stdin=io.StringIO(r112_huge_pretool),
+                stdout=r112_out,
+                stderr=r112_err,
+            )
+            assert rc_huge == 0, (r112_argv, rc_huge, r112_err.getvalue())
+            doc_huge = json.loads(r112_out.getvalue())
+            assert doc_huge.get("decision") == "deny", (r112_argv, doc_huge)
+
+        cli_out = io.StringIO()
+        cli_err = io.StringIO()
+        with (
+            _mock_r111.patch.object(sys, "stdin", io.StringIO(r112_huge_pretool)),
+            _mock_r111.patch.object(sys, "stdout", cli_out),
+            _mock_r111.patch.object(sys, "stderr", cli_err),
+        ):
+            rc_cli_huge = _cli_r112.main(
+                ["antigravity", "hook", "--event", "PreToolUse", "--config", str(r112_cfg_path)]
+            )
+        assert rc_cli_huge == 0, (rc_cli_huge, cli_err.getvalue())
+        assert json.loads(cli_out.getvalue()).get("decision") == "deny"
+
+        shim_src = Path(_shim_r112.__file__).resolve()
+        shim_env = dict(os.environ)
+        shim_env["PYTHONPATH"] = str(Path(bridge_mod.__file__).resolve().parents[2])
+        shim_proc = subprocess.run(
+            [sys.executable, str(shim_src), "--config", str(r112_cfg_path)],
+            input=r112_huge_pretool,
+            capture_output=True,
+            text=True,
+            env=shim_env,
+            timeout=15,
+        )
+        assert shim_proc.returncode == 0, (shim_proc.returncode, shim_proc.stderr)
+        assert json.loads(shim_proc.stdout).get("decision") == "deny", shim_proc.stdout
+
+        # (2) COLD-R112-S2: 4301-digit JSONL line in antigravity-pending-<session>.jsonl is skipped
+        #     without bricking valid pending steps or MCP board drain; PreInvocation/PostInvocation
+        #     also catch ValueError from _drain_pending_steps_with_ack as defense in depth.
+        r112_s2_sr = r112_dir / "s2-state"
+        r112_s2_sr.mkdir(mode=0o700)
+        os.chmod(r112_s2_sr, 0o700)
+        r112_s2_proj = r112_dir / "s2-proj"
+        r112_s2_proj.mkdir(mode=0o700)
+        r112_s2_sid = "c1120001-1111-4111-8111-000000000001"
+        r112_s2_valid_step = {"systemMessage": {"systemMessage": "c112-valid-pending"}}
+        bridge_mod.enqueue_pending_steps(r112_s2_sr, r112_s2_sid, [r112_s2_valid_step])
+        r112_pending_file = _ag_state_r112.pending_queue_path(r112_s2_sr, r112_s2_sid)
+        existing_pending = r112_pending_file.read_text(encoding="utf-8")
+        r112_pending_file.write_text(
+            f'{{"systemMessage":{{"systemMessage":"skip","n":{big_int_4301}}}}}\n'
+            + existing_pending,
+            encoding="utf-8",
+        )
+        os.chmod(r112_pending_file, 0o600)
+
+        r112_board = _board_r112.Board(r112_s2_sr, namespace="antigravity")
+        r112_team_res = r112_board.create_team(
+            project_dir=str(r112_s2_proj),
+            session_id=r112_s2_sid,
+            team=f"session-{r112_s2_sid[:8]}",
+        )
+        r112_lead_ctx = {
+            "project_dir": str(r112_s2_proj),
+            "session_id": r112_s2_sid,
+            "team": r112_team_res["team"]["name"],
+            "actor": {"role": "lead", "name": "team-lead", "token": r112_team_res["token"]},
+        }
+        r112_mem_res = r112_board.add_member(
+            r112_lead_ctx, name="coder-peer", agent_type="pact-backend-coder"
+        )
+        r112_coder_ctx = {
+            "project_dir": str(r112_s2_proj),
+            "session_id": r112_s2_sid,
+            "team": r112_team_res["team"]["name"],
+            "actor": {"role": "teammate", "name": "coder-peer", "token": r112_mem_res["token"]},
+        }
+        r112_board.send_message(
+            r112_coder_ctx, to="team-lead", message="c112-board-msg-survived"
+        )
+        r112_s2_cfg = BridgeConfig(
+            mode="shadow",
+            default_role="lead",
+            state_root=r112_s2_sr,
+            warm_worker=False,
+        )
+        r112_s2_err = io.StringIO()
+        r112_s2_res = handle_hook_payload(
+            {
+                "hookEventName": "PreInvocation",
+                "conversationId": r112_s2_sid,
+                "rootConversationId": r112_s2_sid,
+                "cwd": str(r112_s2_proj),
+                "workspacePaths": [str(r112_s2_proj)],
+                "invocationNum": 1,
+                "lastUserInput": "continue",
+            },
+            r112_s2_cfg,
+            evaluator=lambda _ev: (),
+            stderr=r112_s2_err,
+        )
+        r112_s2_msgs = [
+            step.get("systemMessage", {}).get("systemMessage", "")
+            for step in r112_s2_res.get("injectSteps", [])
+        ]
+        assert any("c112-valid-pending" in m for m in r112_s2_msgs), r112_s2_msgs
+        assert any("c112-board-msg-survived" in m for m in r112_s2_msgs), r112_s2_msgs
+
+        # Defense-in-depth ValueError catch at PreInvocation (1465) and PostInvocation (1604)
+        for hook_ev_name in ("PreInvocation", "PostInvocation"):
+            r112_board.send_message(
+                r112_coder_ctx, to="team-lead", message=f"c112-defense-{hook_ev_name}"
+            )
+            def_err = io.StringIO()
+            with _mock_r111.patch.object(
+                bridge_mod,
+                "_drain_pending_steps_with_ack",
+                side_effect=ValueError("synthetic-pending-valerr"),
+            ):
+                def_res = handle_hook_payload(
+                    {
+                        "hookEventName": hook_ev_name,
+                        "conversationId": r112_s2_sid,
+                        "rootConversationId": r112_s2_sid,
+                        "cwd": str(r112_s2_proj),
+                        "workspacePaths": [str(r112_s2_proj)],
+                        "invocationNum": 1,
+                        "lastUserInput": "continue",
+                    },
+                    r112_s2_cfg,
+                    evaluator=lambda _ev: (),
+                    stderr=def_err,
+                )
+            assert "pact-antigravity: pending queue error:" in def_err.getvalue(), (
+                hook_ev_name,
+                def_err.getvalue(),
+            )
+            def_msgs = [
+                step.get("systemMessage", {}).get("systemMessage", "")
+                for step in def_res.get("injectSteps", [])
+            ]
+            assert any(f"c112-defense-{hook_ev_name}" in m for m in def_msgs), (
+                hook_ev_name,
+                def_msgs,
+            )
+
+        # (3) COLD-R112-N1: >4300-digit integer in pact-config.json retains "invalid JSON in" wrapper.
+        r112_bad_cfg = r112_dir / "huge-int-config.json"
+        r112_bad_cfg.write_text(f'{{"mode":"shadow","n":{big_int_4301}}}\n', encoding="utf-8")
+        os.chmod(r112_bad_cfg, 0o600)
+        with pytest.raises(ValueError, match="invalid JSON in "):
+            bridge_mod.load_bridge_config(r112_bad_cfg)
+
+        # (4) R112-TEST-S1: NUL-byte state_root exercises ValueError arm in _drain_board_messages.
+        nul_drain_err = io.StringIO()
+        nul_steps, nul_ack = bridge_mod._drain_board_messages(
+            Path("/tmp/r112\x00bad"),
+            project_dir=str(r112_s2_proj),
+            board_session_id=r112_s2_sid,
+            role="lead",
+            agent_type="pact-orchestrator",
+            agent_name="team-lead",
+            stderr=nul_drain_err,
+        )
+        assert (nul_steps, nul_ack) == ([], None)
+        assert "pact-antigravity: board drain skipped:" in nul_drain_err.getvalue()
+
+        # (5) R112-TEST-N2: _open_read_regular_safe wraps is_symlink_strict errors as ValueError.
+        with pytest.raises(ValueError, match="invalid file path "):
+            _ag_cfg_r112._open_read_regular_safe(r66_loop_a / "cfg.json")
+
+        # (6) R112-SEC-L3: Py3.14-simulated ELOOP/EACCES probes on _antigravity_state._read_json_safe,
+        #     _antigravity_team._path_chain_has_symlink, and adapters/antigravity.py lines 2036/2419/2437/2454.
+        r112_locked_dir = r112_dir / "locked-000"
+        (r112_locked_dir / "sub").mkdir(parents=True)
+        (r112_locked_dir / "sub" / "CLAUDE.md").write_text("# locked\n", encoding="utf-8")
+        (r112_locked_dir / "state.json").write_text('{"ok":true}\n', encoding="utf-8")
+        r112_sym_json = r112_dir / "sym-state.json"
+        r112_sym_json.symlink_to(r112_cfg_path)
+        os.chmod(r112_locked_dir, 0o000)
+        r112_chmod_restore.append(r112_locked_dir)
+
+        with (
+            _mock_r111.patch.object(Path, "is_symlink", lambda self: False),
+            _mock_r111.patch.object(Path, "exists", lambda self: False),
+        ):
+            assert _ag_state_r112._read_json_safe(r112_dir / "missing.json") is None
+            with pytest.raises(UnsafeStatePathError):
+                _ag_state_r112._read_json_safe(r112_sym_json)
+            with pytest.raises(UnsafeStatePathError):
+                _ag_state_r112._read_json_safe(r66_loop_a / "state.json")
+            assert _ag_team_r111._path_chain_has_symlink(r112_dir, "missing", "x") is False
+            assert _ag_team_r111._path_chain_has_symlink(r112_dir, "sym-state.json") is True
+            assert _ag_team_r111._path_chain_has_symlink(r66_loop_a, "child") is True
+
+            # adapters/antigravity.py lines 2036, 2419, 2437, 2454 fail closed on symlink & ELOOP
+            with pytest.raises(_ag_mod_r112.ClaudeMdSimulationError):
+                _ag_mod_r112._prepare_simulation_target(
+                    str(r66_loop_a / "CLAUDE.md"),
+                    base_dir=str(r112_dir),
+                    extra_base_dirs=(),
+                    raise_on_symlink=True,
+                    strict=True,
+                )
+            assert _ag_mod_r112._has_untrusted_symlink_at_or_above(r66_loop_a / "sub", ()) is True
+            with pytest.raises(OSError) as ag_eloop_above:
+                _ag_mod_r112._has_untrusted_symlink_at_or_above(
+                    r66_loop_a / "sub", (r66_loop_a,)
+                )
+            assert ag_eloop_above.value.errno == errno.ELOOP
+            assert _ag_mod_r112._any_symlink_below(r66_loop_root, r66_loop_a / "sub") is True
+            with pytest.raises(OSError) as ag_eloop_below:
+                _ag_mod_r112._any_symlink_below(r66_loop_a, r66_loop_a / "sub")
+            assert ag_eloop_below.value.errno == errno.ELOOP
+            assert _ag_mod_r112._walk_strict_from_root(r66_loop_a / "sub") is True
+
+            if os.geteuid() != 0:
+                with pytest.raises(UnsafeStatePathError):
+                    _ag_state_r112._read_json_safe(r112_locked_dir / "state.json")
+                assert (
+                    _ag_team_r111._path_chain_has_symlink(r112_dir, "locked-000", "state.json")
+                    is True
+                )
+                with pytest.raises(ValueError, match="invalid file path "):
+                    _ag_cfg_r112._open_read_regular_safe(r112_locked_dir / "state.json")
+                with pytest.raises(_ag_mod_r112.ClaudeMdSimulationError):
+                    _ag_mod_r112._prepare_simulation_target(
+                        str(r112_locked_dir / "sub" / "CLAUDE.md"),
+                        base_dir=str(r112_dir),
+                        extra_base_dirs=(),
+                        raise_on_symlink=True,
+                        strict=True,
+                    )
+                with pytest.raises(PermissionError):
+                    _ag_mod_r112._has_untrusted_symlink_at_or_above(
+                        r112_locked_dir / "sub", ()
+                    )
+                with pytest.raises(PermissionError):
+                    _ag_mod_r112._any_symlink_below(r112_dir, r112_locked_dir / "sub")
+                with pytest.raises(PermissionError):
+                    _ag_mod_r112._walk_strict_from_root(r112_locked_dir / "sub")
+
+        # (7) R112-SEC-N2: _antigravity_warm._plugin_roots_match rejects ELOOP via resolve_reject_eloop.
+        r112_ok_root = r112_dir / "ok-plugin"
+        r112_ok_root.mkdir(mode=0o700)
+        assert _ag_warm_r112._plugin_roots_match(str(r112_ok_root), r112_ok_root) is True
+        assert _ag_warm_r112._plugin_roots_match(str(r66_loop_a / "p"), r112_ok_root) is False
+        assert _ag_warm_r112._plugin_roots_match(str(r112_ok_root), r66_loop_a / "p") is False
+        r112_bypass_link = r112_dir / "bypass-loop"
+        r112_bypass_link.symlink_to(
+            r66_loop_root / "missing" / ".." / "a" / ".." / "r112-remediation" / "ok-plugin"
+        )
+        assert _ag_warm_r112._plugin_roots_match(str(r112_bypass_link), r112_ok_root) is False
+
+        # (8) Proactive 4301-digit integer sweep in runtime.decode._parse and conformance.gates.load_matrix.
+        parsed_huge, ok_huge = _decode_r112._parse(
+            f'{{"n":{big_int_4301}}}'.encode("utf-8")
+        )
+        assert parsed_huge is None and ok_huge is False
+        r112_huge_matrix = r112_dir / "huge-matrix.json"
+        r112_huge_matrix.write_text(f'{{"schemaVersion":{big_int_4301}}}\n', encoding="utf-8")
+        with pytest.raises(_gates_r112.GateMatrixError, match="gate matrix unreadable:"):
+            _gates_r112.load_matrix(r112_huge_matrix)
+    finally:
+        for locked_p in r112_chmod_restore:
+            try:
+                os.chmod(locked_p, 0o700)
+            except OSError:
+                pass
+
     # (1) _is_same_session_antigravity_board_team returns None cleanly on symlink-loop cwd
     #     AND on symlink-loop canonical_path in legacy-project.json.
     assert (

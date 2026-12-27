@@ -149,6 +149,44 @@ def test_malformed_registry_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(RegistryError, match="no command string"):
         HookRegistry.from_plugin_root(tmp_path)
 
+    # R112-SEC-N4: hooks.json timeout must be a finite number in (0, MAX_HOOK_TIMEOUT_S].
+    from pact_harness.runtime.registry import MAX_HOOK_TIMEOUT_S
+
+    (tmp_path / "hooks" / "ok.py").write_text("print('{}')\n", encoding="utf-8")
+    for raw_bad_timeout in ("0", "-1", "-0.5", "3600.1", "999999", "NaN", "Infinity", "true", '"10"', "1" + "0" * 400):
+        target.write_text(
+            '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command",'
+            '"command":"${CLAUDE_PLUGIN_ROOT}/hooks/ok.py",'
+            f'"timeout":{raw_bad_timeout}'
+            "}]}]}}",
+            encoding="utf-8",
+        )
+        with pytest.raises(RegistryError, match="timeout"):
+            HookRegistry.from_plugin_root(tmp_path)
+    for ok_timeout in (600, MAX_HOOK_TIMEOUT_S):
+        target.write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "PreToolUse": [
+                            {
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": "${CLAUDE_PLUGIN_ROOT}/hooks/ok.py",
+                                        "timeout": ok_timeout,
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        loaded = HookRegistry.from_plugin_root(tmp_path)
+        assert loaded.registrations[0].timeout_s == float(ok_timeout)
+
 
 def test_kimi_adapter_is_registered_and_lazy_loadable() -> None:
     assert "kimi-code" in available_adapters()

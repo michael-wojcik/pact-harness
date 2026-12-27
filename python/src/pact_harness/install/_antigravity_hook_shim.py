@@ -31,7 +31,6 @@ import sys
 import time
 from pathlib import Path
 
-_EMBEDDED_CHECKOUT_SRC: str | None = None
 _CHECKOUT_SRC = None
 _DEFAULT_ENFORCE_GATES = ('git_commit_check',)
 _MATRIX_GATE_IDS = ('merge_guard_pre', 'git_commit_check', 'bootstrap_gate', 'wait_filler_gate', 'dispatch_gate', 'worktree_guard', 'pin_staleness_gate', 'pin_caps_gate', 'task_claim_gate', 'handoff_ordering_gate', 'stop_background_gate', 'validate_handoff', 'acceptance_stall_launcher')
@@ -231,7 +230,7 @@ def _resolve_reject_eloop(candidate: Path) -> Path:
 
 
 def _is_symlink_strict(path: Path) -> bool:
-    """Return True if ``path`` is a symlink, propagating ``ELOOP``/``EACCES`` on Python 3.14+."""
+    """Return True if ``path`` is a symlink, propagating ``ELOOP``/``EACCES`` across Python 3.12-3.14+."""
     if path.is_symlink():
         return True
     try:

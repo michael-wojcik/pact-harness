@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shlex
+import stat
 from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Sequence
 
@@ -40,10 +41,12 @@ from ._antigravity_fs import (
     _ensure_real_dir,
     _file_mode_or_default,
     _is_owned_skill_link,
+    _lstat_or_none,
     _prune_stale_tracked_files,
     _read_regular_file_bytes,
     _resolve_contained_asset,
     _safe_resolve_within,
+    _stat_is_dir_strict,
     _validate_safe_entry_name,
     _vendored_skill_full_ref_name,
     _write_text_nofollow,
@@ -324,10 +327,7 @@ def _render_hooks_json(
     }
 
 
-_SHIM_CHECKOUT_SENTINEL = (
-    "_EMBEDDED_CHECKOUT_SRC: str | None = None\n"
-    "_CHECKOUT_SRC = None\n"
-)
+_SHIM_CHECKOUT_SENTINEL = "_CHECKOUT_SRC = None\n"
 
 
 def _render_hook_shim(checkout_src: Path | None) -> str:
@@ -362,7 +362,6 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
     src_literal = repr(str(checkout_src))
     return template.replace(
         _SHIM_CHECKOUT_SENTINEL,
-        f"_EMBEDDED_CHECKOUT_SRC: str | None = {src_literal}\n"
         f"_CHECKOUT_SRC = {src_literal}\n",
         1,
     )
@@ -2187,7 +2186,8 @@ def _retarget_split_skill_anchors(
                 previous_source_roots=previous_source_roots,
                 allow_existing_regular_file=allow_existing_vend,
             )
-            if refs_dir.is_symlink():
+            refs_st = _lstat_or_none(refs_dir, "vendored skill references directory", action="modify")
+            if refs_st is not None and stat.S_ISLNK(refs_st.st_mode):
                 if _is_owned_skill_link(refs_dir, previous_source_roots):
                     refs_dir.unlink()
                 else:
@@ -2197,7 +2197,8 @@ def _retarget_split_skill_anchors(
             _ensure_real_dir(refs_dir)
             os.chmod(refs_dir, 0o755)
             full_dest = refs_dir / full_ref_name
-            if full_dest.is_symlink():
+            full_st = _lstat_or_none(full_dest, "vendored skill full reference", action="modify")
+            if full_st is not None and stat.S_ISLNK(full_st.st_mode):
                 if _is_owned_skill_link(full_dest, previous_source_roots):
                     full_dest.unlink()
                 else:
@@ -2632,7 +2633,8 @@ def _install_wrapped_vendored_skill(
     _ensure_real_dir(dest_skill_dir)
     os.chmod(dest_skill_dir, 0o755)
     refs_dir = dest_skill_dir / "references"
-    if refs_dir.is_symlink():
+    refs_st = _lstat_or_none(refs_dir, "vendored skill references directory", action="modify")
+    if refs_st is not None and stat.S_ISLNK(refs_st.st_mode):
         if _is_owned_skill_link(refs_dir, previous_source_roots):
             refs_dir.unlink()
         else:
@@ -2654,9 +2656,10 @@ def _install_wrapped_vendored_skill(
 
     source_refs_dir = source_skill_dir / "references"
     copied_ref_top_names: set[str] = set()
-    if source_refs_dir.is_symlink():
+    src_refs_st = _lstat_or_none(source_refs_dir, "vendored skill references directory")
+    if src_refs_st is not None and stat.S_ISLNK(src_refs_st.st_mode):
         resolved_refs = _resolve_contained_asset(source_refs_dir, source_skill_dir)
-        if resolved_refs.is_dir():
+        if _stat_is_dir_strict(resolved_refs, "vendored skill references directory"):
             ref_files = _copy_skill_tree(
                 resolved_refs,
                 refs_dir,
@@ -2668,7 +2671,7 @@ def _install_wrapped_vendored_skill(
             for rel_file in ref_files:
                 written_files.append(f"references/{rel_file}")
                 copied_ref_top_names.add(rel_file.split("/", 1)[0])
-    elif source_refs_dir.is_dir():
+    elif src_refs_st is not None and stat.S_ISDIR(src_refs_st.st_mode):
         ref_files = _copy_skill_tree(
             source_refs_dir,
             refs_dir,
@@ -2682,7 +2685,8 @@ def _install_wrapped_vendored_skill(
             copied_ref_top_names.add(rel_file.split("/", 1)[0])
 
     full_dest = refs_dir / full_ref_name
-    if full_dest.is_symlink():
+    full_dest_st = _lstat_or_none(full_dest, "vendored skill full reference", action="modify")
+    if full_dest_st is not None and stat.S_ISLNK(full_dest_st.st_mode):
         if _is_owned_skill_link(full_dest, previous_source_roots):
             full_dest.unlink()
         else:

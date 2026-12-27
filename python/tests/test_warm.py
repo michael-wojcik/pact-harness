@@ -2486,6 +2486,177 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
         assert ok_reply.get("launch_error") is None, ok_reply
         assert _b64_r111.b64decode(ok_reply["stdout"]) == b"r111-ok\n", ok_reply
         assert seen_forked_scripts == [h1_canon], seen_forked_scripts
+
+        # R112-TEST-S2: _resolve_script_inside uses strict=True so missing/.. collapse is refused.
+        h1_missing_collapse = h1_plugin / "no_such_dir_r112" / ".." / "ok.py"
+        assert warm._resolve_script_inside(h1_missing_collapse, h1_plugin) is None
+        assert warm._inside(h1_missing_collapse, h1_plugin) is False
+
+        # R112-TEST-N1: _handle uses repr() for non-str raw_script and raw str for str raw_script.
+        non_str_path_obj = Path("/outside/not_str_obj.py")
+        non_str_refused = warm._handle({"script": non_str_path_obj}, h1_plugin)
+        assert (
+            non_str_refused["launch_error"]
+            == f"script is outside the plugin root: {non_str_path_obj!r}"
+        )
+        str_refused = warm._handle({"script": "/outside/not_in_root.py"}, h1_plugin)
+        assert (
+            str_refused["launch_error"]
+            == "script is outside the plugin root: /outside/not_in_root.py"
+        )
+
+        # R112-SEC-M1: run_forked() validates timeout_s pre-pipe/pre-fork (0 pipes, 0 forks, 0 FD leak),
+        # _handle() rejects invalid wire stdin/env/timeout_s, serve() rejects NaN/Infinity/-Infinity
+        # via parse_constant, and post-fork errors close all parent FDs and SIGKILL+reap child PID.
+        import select as _select_r112
+
+        def _fd_count_r112() -> int | None:
+            proc_fd = Path("/proc/self/fd")
+            return len(os.listdir(proc_fd)) if proc_fd.is_dir() else None
+
+        fds_before_bad_timeout = _fd_count_r112()
+        pipe_calls_r112: list[int] = []
+        fork_calls_r112: list[int] = []
+        real_pipe_r112 = os.pipe
+        real_fork_r112 = os.fork
+
+        def _spy_pipe_r112() -> tuple[int, int]:
+            pipe_calls_r112.append(1)
+            return real_pipe_r112()
+
+        def _spy_fork_r112() -> int:
+            fork_calls_r112.append(1)
+            return real_fork_r112()
+
+        with monkeypatch.context() as mp_r112_pre:
+            mp_r112_pre.setattr(os, "pipe", _spy_pipe_r112)
+            mp_r112_pre.setattr(os, "fork", _spy_fork_r112)
+            for bad_timeout in (
+                "bad",
+                True,
+                False,
+                0,
+                -1,
+                -0.01,
+                float("nan"),
+                float("inf"),
+                float("-inf"),
+                10**400,
+                warm.MAX_HOOK_TIMEOUT_S + 1.0,
+            ):
+                r_bad_t = warm.run_forked(h1_ok, b"", env={}, timeout_s=bad_timeout)  # type: ignore[arg-type]
+                assert r_bad_t["exit"] is None, (bad_timeout, r_bad_t)
+                assert r_bad_t["timed_out"] is False, (bad_timeout, r_bad_t)
+                assert "invalid timeout_s:" in str(r_bad_t.get("launch_error", "")), (
+                    bad_timeout,
+                    r_bad_t,
+                )
+                h_bad_t = warm._handle(
+                    {"script": str(h1_ok), "timeout_s": bad_timeout}, h1_plugin
+                )
+                assert h_bad_t["exit"] is None and "invalid timeout_s:" in str(
+                    h_bad_t.get("launch_error", "")
+                ), (bad_timeout, h_bad_t)
+                wt_bad_t = WarmTransport(short_root / "never-opened.sock").run(
+                    h1_ok, b"", env={}, python=sys.executable, timeout_s=bad_timeout  # type: ignore[arg-type]
+                )
+                assert wt_bad_t.exit is None and "invalid timeout_s:" in str(
+                    wt_bad_t.launch_error or ""
+                ), (bad_timeout, wt_bad_t)
+        assert pipe_calls_r112 == [] and fork_calls_r112 == []
+        if fds_before_bad_timeout is not None:
+            assert _fd_count_r112() == fds_before_bad_timeout
+
+        # Invalid wire stdin / env types in _handle return clean launch_error without crashing.
+        for bad_req, expected_err in (
+            ({"script": str(h1_ok), "stdin": 123}, "invalid stdin:"),
+            ({"script": str(h1_ok), "stdin": "!!!not-base64!!!"}, "invalid stdin base64:"),
+            ({"script": str(h1_ok), "env": ["not", "a", "mapping"]}, "invalid env:"),
+        ):
+            h_bad_wire = warm._handle(bad_req, h1_plugin)
+            assert h_bad_wire["exit"] is None
+            assert expected_err in str(h_bad_wire.get("launch_error", "")), (bad_req, h_bad_wire)
+
+        # Post-fork exception in run_forked() closes all parent pipe FDs and SIGKILLs+reaps child.
+        h1_sleeper = h1_plugin / "r112_sleeper.py"
+        h1_sleeper.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+        spawned_pids_r112: list[int] = []
+
+        def _capture_fork_r112() -> int:
+            child_pid = real_fork_r112()
+            if child_pid > 0:
+                spawned_pids_r112.append(child_pid)
+            return child_pid
+
+        def _boom_select_r112(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("r112-boom-select")
+
+        fds_before_post_fork = _fd_count_r112()
+        with monkeypatch.context() as mp_r112_post:
+            mp_r112_post.setattr(os, "fork", _capture_fork_r112)
+            mp_r112_post.setattr(_select_r112, "select", _boom_select_r112)
+            with pytest.raises(RuntimeError, match="r112-boom-select"):
+                warm.run_forked(h1_sleeper, b"hello", env={}, timeout_s=5.0)
+        assert len(spawned_pids_r112) == 1
+        with pytest.raises(ChildProcessError):
+            os.waitpid(spawned_pids_r112[0], os.WNOHANG)
+        if fds_before_post_fork is not None:
+            assert _fd_count_r112() == fds_before_post_fork
+
+        # warm.serve() rejects non-finite JSON constants (NaN/Infinity/-Infinity) and keeps serving.
+        r112_sock = short_root / "r112-nan.sock"
+        r112_srv_err: list[BaseException] = []
+
+        def _run_r112_srv() -> None:
+            try:
+                warm.serve(r112_sock, tree_root, idle_timeout_s=2.0)
+            except BaseException as exc:  # noqa: BLE001
+                r112_srv_err.append(exc)
+
+        r112_srv_thread = threading.Thread(target=_run_r112_srv, daemon=True)
+        r112_srv_thread.start()
+        try:
+            r112_dl = time.monotonic() + 5.0
+            while time.monotonic() < r112_dl:
+                if r112_sock.exists() and identity_record_path(r112_sock).exists():
+                    break
+                time.sleep(0.01)
+            assert r112_sock.exists(), r112_srv_err
+            for bad_const_raw in (
+                b'{"type":"ping","timeout_s":NaN}\n',
+                b'{"type":"ping","timeout_s":Infinity}\n',
+                b'{"type":"ping","timeout_s":-Infinity}\n',
+            ):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cli_s:
+                    cli_s.settimeout(2.0)
+                    cli_s.connect(str(r112_sock))
+                    cli_s.sendall(bad_const_raw)
+                    parsed_reply = _read_jsonl_frame(cli_s)
+                assert "non-finite JSON constant" in str(
+                    parsed_reply.get("launch_error", "")
+                ), (bad_const_raw, parsed_reply)
+            # Worker stays alive and answers subsequent valid ping cleanly.
+            ok_ping = WarmTransport(r112_sock)._roundtrip({"type": "ping"}, timeout_s=2.0)
+            assert ok_ping.get("status") == "ok", ok_ping
+        finally:
+            r112_srv_thread.join(timeout=5.0)
+        assert not r112_srv_err, r112_srv_err
+
+        # Proactive ValueError (>4300-digit integer JSON) handling in WarmTransport.evaluate & .run.
+        huge_int_val_err = ValueError("Exceeds the limit (4300 digits) for integer string conversion")
+        tr_r112 = WarmTransport(short_root / "r112-valerr.sock")
+        with monkeypatch.context() as mp_r112_val:
+            mp_r112_val.setattr(
+                WarmTransport,
+                "_roundtrip",
+                lambda self, payload, timeout_s: (_ for _ in ()).throw(huge_int_val_err),
+            )
+            ev_val_err = tr_r112.evaluate({"kind": "tool.pre"})
+            assert ev_val_err["status"] == "error"
+            assert "warm worker unreachable:" in ev_val_err["error"]
+            run_val_err = tr_r112.run(h1_ok, b"", env={}, python=sys.executable)
+            assert run_val_err.exit is None
+            assert "warm worker unreachable:" in (run_val_err.launch_error or "")
         gc.collect()
 
 

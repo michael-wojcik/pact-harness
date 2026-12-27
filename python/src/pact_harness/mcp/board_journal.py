@@ -5,8 +5,10 @@ Summary: Builds canonical session-journal event records and appends pending
          journal entries safely under ``<state_root>/<namespace>/board/projects/``
          using dir_fd/O_NOFOLLOW containment and event_id deduplication.
 Used by: pact_harness.mcp.board (task_created_event, agent_handoff_event,
-         flush_pending, session_directory, VALID_NAMESPACES, _scrub_json_surrogates),
-         pact_harness.mcp.board_legacy (_scrub_json_surrogates, VALID_NAMESPACES),
+         flush_pending, session_directory, VALID_NAMESPACES, _is_foreign_owner,
+         _scrub_json_surrogates),
+         pact_harness.mcp.board_legacy (_is_foreign_owner,
+         _scrub_json_surrogates, VALID_NAMESPACES),
          pact_harness.mcp.board_tools (_scrub_json_surrogates),
          pact_harness.mcp.server (_scrub_json_surrogates).
 """
@@ -128,6 +130,11 @@ def _file_flags(extra: int) -> int:
     return extra | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
 
 
+def _is_foreign_owner(info: os.stat_result) -> bool:
+    """Return True on POSIX when ``info.st_uid`` does not match the effective UID."""
+    return os.name == "posix" and hasattr(os, "geteuid") and info.st_uid != os.geteuid()
+
+
 def _open_session_directory(project_fd: int, session_id: str) -> int:
     created_sessions = False
     try:
@@ -141,10 +148,14 @@ def _open_session_directory(project_fd: int, session_id: str) -> int:
         raise OSError("journal sessions directory must be a real non-symlink directory") from exc
     try:
         info = os.fstat(sessions_fd)
-        if created_sessions and stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) != DIR_MODE:
+        if not stat.S_ISDIR(info.st_mode):
+            raise OSError("journal sessions directory permissions must be 0700")
+        if _is_foreign_owner(info):
+            raise OSError("journal sessions directory must be owned by the current user")
+        if created_sessions and stat.S_IMODE(info.st_mode) != DIR_MODE:
             os.fchmod(sessions_fd, DIR_MODE)
             info = os.fstat(sessions_fd)
-        if not stat.S_ISDIR(info.st_mode) or (
+        if (
             stat.S_IMODE(info.st_mode) != DIR_MODE
             if created_sessions
             else bool(stat.S_IMODE(info.st_mode) & 0o7077)
@@ -163,14 +174,14 @@ def _open_session_directory(project_fd: int, session_id: str) -> int:
             raise OSError("journal session directory must be a real non-symlink directory") from exc
         try:
             info = os.fstat(session_fd)
-            if (
-                created_session
-                and stat.S_ISDIR(info.st_mode)
-                and stat.S_IMODE(info.st_mode) != DIR_MODE
-            ):
+            if not stat.S_ISDIR(info.st_mode):
+                raise OSError("journal session directory permissions must be 0700")
+            if _is_foreign_owner(info):
+                raise OSError("journal session directory must be owned by the current user")
+            if created_session and stat.S_IMODE(info.st_mode) != DIR_MODE:
                 os.fchmod(session_fd, DIR_MODE)
                 info = os.fstat(session_fd)
-            if not stat.S_ISDIR(info.st_mode) or (
+            if (
                 stat.S_IMODE(info.st_mode) != DIR_MODE
                 if created_session
                 else bool(stat.S_IMODE(info.st_mode) & 0o7077)
@@ -200,7 +211,7 @@ def _read_event_ids(fd: int) -> set[str]:
             continue
         try:
             event = json.loads(line)
-        except (json.JSONDecodeError, RecursionError) as exc:
+        except (ValueError, RecursionError) as exc:
             raise OSError("journal contains malformed JSON") from exc
         if not isinstance(event, dict):
             raise OSError("journal entries must be objects")
@@ -218,7 +229,11 @@ def _append_events(session_fd: int, events: list[Mapping[str, Any]]) -> None:
         raise OSError("session journal must be a regular non-symlink file") from exc
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o7077:
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("session journal permissions must be 0600")
+        if _is_foreign_owner(info):
+            raise OSError("session journal must be owned by the current user")
+        if stat.S_IMODE(info.st_mode) & 0o7077:
             raise OSError("session journal permissions must be 0600")
         fcntl.flock(fd, fcntl.LOCK_EX)
         try:

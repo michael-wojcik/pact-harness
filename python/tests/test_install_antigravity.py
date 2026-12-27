@@ -5742,6 +5742,10 @@ def test_r4_c9_shim_has_no_dead_helpers_and_gate_validator_ssot() -> None:
         if isinstance(node, ast.Assign)
         for target in node.targets
         if isinstance(target, ast.Name)
+    } | {
+        node.target.id
+        for node in tree.body
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
     }
     loaded_names = {
         node.id
@@ -7512,6 +7516,385 @@ def test_r41_c_s1_preserved_config_rejects_trailing_space_symlinks_relative_stat
                     )
         finally:
             os.chmod(r111_cmd_refs, 0o755)
+
+    # R112-SEC-M2 (subsuming R112-ARCH-N2 & R112-COD-S1): fail-closed os.lstat preflight across
+    # nested destination subtrees (protocols/sub, skills/<name>, skills/<name>/references, agents,
+    # hooks, skills), optional source subtrees (protocols, reference, hooks/sub, agents, commands,
+    # .claude-plugin, skills, skills/<name>, skills/<name>/references), and symmetric
+    # _audit_wrapped_skill_target(is_command=False/True) under Py3.12 & Py3.14-simulated mocks
+    # with ZERO partial writes on disk.
+    r112_root = tmp_path / "r112-sec-m2"
+    r112_root.mkdir(mode=0o700)
+    r112_loop_a = r112_root / "loop_a"
+    r112_loop_b = r112_root / "loop_b"
+    r112_loop_a.symlink_to(r112_loop_b)
+    r112_loop_b.symlink_to(r112_loop_a)
+
+    # Build a self-contained synthetic plugin source tree with optional subtrees
+    r112_src = r112_root / "src-plugin"
+    (r112_src / "hooks" / "sub").mkdir(parents=True)
+    (r112_src / "hooks" / "hooks.json").write_text('{"hooks":{}}\n', encoding="utf-8")
+    (r112_src / "hooks" / "sub" / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (r112_src / ".claude-plugin").mkdir(parents=True)
+    (r112_src / ".claude-plugin" / "plugin.json").write_text(
+        '{"name":"pact","version":"1.0.0"}\n', encoding="utf-8"
+    )
+    (r112_src / "agents").mkdir(parents=True)
+    (r112_src / "agents" / "pact-orchestrator.md").write_text(
+        "---\nname: pact-orchestrator\ndescription: Orch\n---\nBody\n", encoding="utf-8"
+    )
+    (r112_src / "commands").mkdir(parents=True)
+    (r112_src / "commands" / "demo.md").write_text(
+        "---\nname: demo\ndescription: Demo cmd\n---\nRun demo\n", encoding="utf-8"
+    )
+    (r112_src / "protocols" / "sub").mkdir(parents=True)
+    (r112_src / "protocols" / "sub" / "proto.md").write_text("# Proto\n", encoding="utf-8")
+    (r112_src / "reference").mkdir(parents=True)
+    (r112_src / "reference" / "ref.md").write_text("# Ref\n", encoding="utf-8")
+    (r112_src / "skills" / "demo-skill" / "references").mkdir(parents=True)
+    (r112_src / "skills" / "demo-skill" / "SKILL.md").write_text(
+        "---\nname: demo-skill\ndescription: Demo skill\n---\n" + ("word " * 6000) + "\n",
+        encoding="utf-8",
+    )
+    (r112_src / "skills" / "demo-skill" / "references" / "extra.md").write_text(
+        "# Extra\n", encoding="utf-8"
+    )
+
+    r112_agy = r112_root / "agy-home"
+    r112_inst = install_antigravity(
+        r112_src,
+        scope="global",
+        antigravity_home=r112_agy,
+        include_mcp=False,
+        include_skills=True,
+        mode="shadow",
+    )
+    r112_dest = r112_inst.plugin_dir
+    r112_manifest = r112_dest / MANIFEST_NAME
+    r112_orig_manifest = r112_manifest.read_bytes()
+    r112_orig_cfg = r112_inst.config_path.read_bytes()
+    assert (r112_dest / "protocols" / "sub" / "proto.md").is_file()
+    assert (r112_dest / "skills" / "demo-skill" / "references" / "full.md").is_file()
+
+    _orig_is_sym_r112 = Path.is_symlink
+    _orig_exists_r112 = Path.exists
+    _orig_is_dir_r112 = Path.is_dir
+    _orig_is_file_r112 = Path.is_file
+
+    def _py314_under_r112_false(orig_fn):
+        def _wrapped(self: Path) -> bool:
+            try:
+                if self == r112_root or self.is_relative_to(r112_root):
+                    return False
+            except ValueError:
+                pass
+            return orig_fn(self)
+
+        return _wrapped
+
+    # (d) _audit_wrapped_skill_target(is_command=False & True) symmetric fail-closed on
+    #     skill_dir ELOOP/EACCES and references ELOOP/EACCES/foreign symlink/non-dir under Py3.14 mocks.
+    r112_ws_dir = r112_root / "wrapped-sym-unit"
+    r112_ws_dir.mkdir(mode=0o700)
+    r112_ws_foreign_target = r112_root / "foreign-target"
+    r112_ws_foreign_target.mkdir(mode=0o700)
+    r112_ws_owned_root = r112_root / "owned-root"
+    (r112_ws_owned_root / "skills" / "s1" / "references").mkdir(parents=True)
+    r112_ws_locked = r112_root / "ws-locked-000"
+    (r112_ws_locked / "s1" / "references").mkdir(parents=True)
+    r112_ws_refs_locked = r112_root / "ws-refs-locked"
+    (r112_ws_refs_locked / "references").mkdir(parents=True)
+    r112_ws_refs_eloop = r112_root / "ws-refs-eloop"
+    r112_ws_refs_eloop.mkdir(mode=0o700)
+    (r112_ws_refs_eloop / "references").symlink_to(r112_loop_a)
+    r112_ws_refs_file = r112_root / "ws-refs-file"
+    r112_ws_refs_file.mkdir(mode=0o700)
+    (r112_ws_refs_file / "references").write_text("not-a-dir\n", encoding="utf-8")
+    r112_ws_refs_foreign = r112_root / "ws-refs-foreign"
+    r112_ws_refs_foreign.mkdir(mode=0o700)
+    (r112_ws_refs_foreign / "references").symlink_to(
+        r112_ws_foreign_target, target_is_directory=True
+    )
+    r112_ws_refs_owned = r112_root / "ws-refs-owned"
+    r112_ws_refs_owned.mkdir(mode=0o700)
+    (r112_ws_refs_owned / "references").symlink_to(
+        r112_ws_owned_root / "skills" / "s1" / "references", target_is_directory=True
+    )
+    os.chmod(r112_ws_locked, 0o000)
+    os.chmod(r112_ws_refs_locked / "references", 0o000)
+    try:
+        with (
+            _mock_r111.patch.object(Path, "is_symlink", return_value=False),
+            _mock_r111.patch.object(Path, "exists", return_value=False),
+            _mock_r111.patch.object(Path, "is_dir", return_value=False),
+            _mock_r111.patch.object(Path, "is_file", return_value=False),
+        ):
+            for is_cmd_flag in (False, True):
+                with pytest.raises(AntigravityInstallError, match="is invalid"):
+                    _ag_fs_r111._audit_wrapped_skill_target(
+                        r112_loop_a / "skill",
+                        full_ref_name="full.md",
+                        is_command=is_cmd_flag,
+                        previous_source_roots=(),
+                        allow_existing_regular_file=True,
+                    )
+                with pytest.raises(AntigravityInstallError, match="symlink"):
+                    _ag_fs_r111._audit_wrapped_skill_target(
+                        r112_ws_refs_eloop,
+                        full_ref_name="full.md",
+                        is_command=is_cmd_flag,
+                        previous_source_roots=(),
+                        allow_existing_regular_file=True,
+                    )
+                with pytest.raises(AntigravityInstallError, match="symlink"):
+                    _ag_fs_r111._audit_wrapped_skill_target(
+                        r112_ws_refs_foreign,
+                        full_ref_name="full.md",
+                        is_command=is_cmd_flag,
+                        previous_source_roots=(r112_ws_owned_root,),
+                        allow_existing_regular_file=True,
+                    )
+                with pytest.raises(AntigravityInstallError, match="exists and is not a directory"):
+                    _ag_fs_r111._audit_wrapped_skill_target(
+                        r112_ws_refs_file,
+                        full_ref_name="full.md",
+                        is_command=is_cmd_flag,
+                        previous_source_roots=(),
+                        allow_existing_regular_file=True,
+                    )
+                if os.geteuid() != 0:
+                    with pytest.raises(AntigravityInstallError, match="is invalid"):
+                        _ag_fs_r111._audit_wrapped_skill_target(
+                            r112_ws_locked / "s1",
+                            full_ref_name="full.md",
+                            is_command=is_cmd_flag,
+                            previous_source_roots=(),
+                            allow_existing_regular_file=True,
+                        )
+                    with pytest.raises(AntigravityInstallError, match="is invalid"):
+                        _ag_fs_r111._audit_wrapped_skill_target(
+                            r112_ws_refs_locked,
+                            full_ref_name="full.md",
+                            is_command=is_cmd_flag,
+                            previous_source_roots=(),
+                            allow_existing_regular_file=True,
+                        )
+            # Positive contrast: owned legacy references symlink allowed for vendored (is_command=False)
+            _ag_fs_r111._audit_wrapped_skill_target(
+                r112_ws_refs_owned,
+                full_ref_name="full.md",
+                is_command=False,
+                previous_source_roots=(r112_ws_owned_root,),
+                allow_existing_regular_file=True,
+            )
+            with pytest.raises(AntigravityInstallError, match="symlink"):
+                _ag_fs_r111._audit_wrapped_skill_target(
+                    r112_ws_refs_owned,
+                    full_ref_name="full.md",
+                    is_command=True,
+                    previous_source_roots=(r112_ws_owned_root,),
+                    allow_existing_regular_file=True,
+                )
+    finally:
+        os.chmod(r112_ws_locked, 0o700)
+        os.chmod(r112_ws_refs_locked / "references", 0o700)
+
+    # (e) Destination nested subtrees chmod 0000 & ELOOP fail closed in preflight_install_destination
+    #     and install_antigravity with ZERO partial writes (both naturally and under Py3.14 mocks).
+    r112_dest_eloop_targets = (
+        ("protocols_sub_eloop", r112_dest / "protocols" / "sub"),
+        ("skill_dir_eloop", r112_dest / "skills" / "demo-skill"),
+        ("skill_refs_eloop", r112_dest / "skills" / "demo-skill" / "references"),
+    )
+    for r112_el_label, r112_el_path in r112_dest_eloop_targets:
+        r112_backup = r112_root / f"bak-{r112_el_label}"
+        r112_el_path.rename(r112_backup)
+        r112_el_path.symlink_to(r112_loop_a)
+        try:
+            for r112_sim314 in (False, True):
+                ctx = (
+                    _mock_r111.patch.object(Path, "is_symlink", _py314_under_r112_false(_orig_is_sym_r112))
+                    if r112_sim314
+                    else _mock_r111.MagicMock()
+                )
+                if r112_sim314:
+                    with (
+                        _mock_r111.patch.object(Path, "is_symlink", _py314_under_r112_false(_orig_is_sym_r112)),
+                        _mock_r111.patch.object(Path, "exists", _py314_under_r112_false(_orig_exists_r112)),
+                        _mock_r111.patch.object(Path, "is_dir", _py314_under_r112_false(_orig_is_dir_r112)),
+                        _mock_r111.patch.object(Path, "is_file", _py314_under_r112_false(_orig_is_file_r112)),
+                    ):
+                        if r112_el_label == "skill_dir_eloop":
+                            # Top-level foreign symlink at skills/demo-skill is skipped by R8-B1;
+                            # nested ELOOP under an owned dir is refused below.
+                            assert _ag_fs_r111._is_owned_skill_link(r112_el_path, (r112_src,)) is False
+                        else:
+                            with pytest.raises(AntigravityInstallError):
+                                preflight_install_destination(
+                                    scope="global",
+                                    antigravity_home=r112_agy,
+                                    plugin_root=r112_src,
+                                    include_mcp=False,
+                                    include_skills=True,
+                                    mode="enforce",
+                                )
+                            with pytest.raises(AntigravityInstallError):
+                                install_antigravity(
+                                    r112_src,
+                                    scope="global",
+                                    antigravity_home=r112_agy,
+                                    include_mcp=False,
+                                    include_skills=True,
+                                    mode="enforce",
+                                )
+                else:
+                    del ctx
+                    if r112_el_label != "skill_dir_eloop":
+                        with pytest.raises(AntigravityInstallError):
+                            preflight_install_destination(
+                                scope="global",
+                                antigravity_home=r112_agy,
+                                plugin_root=r112_src,
+                                include_mcp=False,
+                                include_skills=True,
+                                mode="enforce",
+                            )
+            assert r112_manifest.read_bytes() == r112_orig_manifest, r112_el_label
+            assert r112_inst.config_path.read_bytes() == r112_orig_cfg, r112_el_label
+        finally:
+            r112_el_path.unlink()
+            r112_backup.rename(r112_el_path)
+
+    if os.geteuid() != 0:
+        for r112_lock_label, r112_lock_path in (
+            ("protocols_sub", r112_dest / "protocols" / "sub"),
+            ("skill_dir", r112_dest / "skills" / "demo-skill"),
+            ("skill_refs", r112_dest / "skills" / "demo-skill" / "references"),
+            ("agents_dir", r112_dest / "agents"),
+            ("hooks_dir", r112_dest / "hooks"),
+            ("skills_dir", r112_dest / "skills"),
+        ):
+            os.chmod(r112_lock_path, 0o000)
+            try:
+                with pytest.raises(AntigravityInstallError):
+                    preflight_install_destination(
+                        scope="global",
+                        antigravity_home=r112_agy,
+                        plugin_root=r112_src,
+                        include_mcp=False,
+                        include_skills=True,
+                        mode="enforce",
+                    )
+                with (
+                    _mock_r111.patch.object(Path, "is_symlink", _py314_under_r112_false(_orig_is_sym_r112)),
+                    _mock_r111.patch.object(Path, "exists", _py314_under_r112_false(_orig_exists_r112)),
+                    _mock_r111.patch.object(Path, "is_dir", _py314_under_r112_false(_orig_is_dir_r112)),
+                    _mock_r111.patch.object(Path, "is_file", _py314_under_r112_false(_orig_is_file_r112)),
+                ):
+                    with pytest.raises(AntigravityInstallError):
+                        preflight_install_destination(
+                            scope="global",
+                            antigravity_home=r112_agy,
+                            plugin_root=r112_src,
+                            include_mcp=False,
+                            include_skills=True,
+                            mode="enforce",
+                        )
+                    with pytest.raises(AntigravityInstallError):
+                        install_antigravity(
+                            r112_src,
+                            scope="global",
+                            antigravity_home=r112_agy,
+                            include_mcp=False,
+                            include_skills=True,
+                            mode="enforce",
+                        )
+            finally:
+                os.chmod(r112_lock_path, 0o755)
+            assert r112_manifest.read_bytes() == r112_orig_manifest, r112_lock_label
+            assert r112_inst.config_path.read_bytes() == r112_orig_cfg, r112_lock_label
+
+        # Empty chmod 0000 destination subdir with no tracked entries still fails closed via _assert_dir_searchable
+        r112_empty_locked = r111_dest / "hooks"
+        r112_empty_locked.mkdir(exist_ok=True)
+        os.chmod(r112_empty_locked, 0o000)
+        try:
+            with pytest.raises(AntigravityInstallError, match="is invalid"):
+                preflight_install_destination(scope="global", antigravity_home=r111_agy)
+        finally:
+            os.chmod(r112_empty_locked, 0o755)
+            r112_empty_locked.rmdir()
+
+        # (f) Optional source subtrees chmod 0000 & ELOOP fail closed in preflight_install_destination
+        #     with ZERO writes on a fresh destination (both naturally and under Py3.14 mocks).
+        r112_fresh_agy = r112_root / "agy-fresh-src-fail"
+        for r112_src_label, r112_src_path in (
+            ("src_protocols", r112_src / "protocols"),
+            ("src_reference", r112_src / "reference"),
+            ("src_hooks_sub", r112_src / "hooks" / "sub"),
+            ("src_agents", r112_src / "agents"),
+            ("src_commands", r112_src / "commands"),
+            ("src_claude_plugin", r112_src / ".claude-plugin"),
+            ("src_skills", r112_src / "skills"),
+            ("src_skill_item", r112_src / "skills" / "demo-skill"),
+            ("src_skill_refs", r112_src / "skills" / "demo-skill" / "references"),
+        ):
+            os.chmod(r112_src_path, 0o000)
+            try:
+                with pytest.raises(AntigravityInstallError):
+                    preflight_install_destination(
+                        scope="global",
+                        antigravity_home=r112_fresh_agy,
+                        plugin_root=r112_src,
+                        include_mcp=False,
+                        include_skills=True,
+                    )
+                with (
+                    _mock_r111.patch.object(Path, "is_symlink", _py314_under_r112_false(_orig_is_sym_r112)),
+                    _mock_r111.patch.object(Path, "exists", _py314_under_r112_false(_orig_exists_r112)),
+                    _mock_r111.patch.object(Path, "is_dir", _py314_under_r112_false(_orig_is_dir_r112)),
+                    _mock_r111.patch.object(Path, "is_file", _py314_under_r112_false(_orig_is_file_r112)),
+                ):
+                    with pytest.raises(AntigravityInstallError):
+                        preflight_install_destination(
+                            scope="global",
+                            antigravity_home=r112_fresh_agy,
+                            plugin_root=r112_src,
+                            include_mcp=False,
+                            include_skills=True,
+                        )
+            finally:
+                os.chmod(r112_src_path, 0o755)
+            assert not r112_fresh_agy.exists(), r112_src_label
+
+    # Optional source subtree ELOOP fails closed under Py3.14 mocks too
+    for r112_src_el_label, r112_src_el_path in (
+        ("src_protocols_eloop", r112_src / "protocols"),
+        ("src_skill_item_eloop", r112_src / "skills" / "demo-skill"),
+        ("src_skill_refs_eloop", r112_src / "skills" / "demo-skill" / "references"),
+    ):
+        r112_src_bak = r112_root / f"bak-{r112_src_el_label}"
+        r112_src_el_path.rename(r112_src_bak)
+        r112_src_el_path.symlink_to(r112_loop_a)
+        try:
+            with (
+                _mock_r111.patch.object(Path, "is_symlink", _py314_under_r112_false(_orig_is_sym_r112)),
+                _mock_r111.patch.object(Path, "exists", _py314_under_r112_false(_orig_exists_r112)),
+                _mock_r111.patch.object(Path, "is_dir", _py314_under_r112_false(_orig_is_dir_r112)),
+                _mock_r111.patch.object(Path, "is_file", _py314_under_r112_false(_orig_is_file_r112)),
+            ):
+                with pytest.raises(AntigravityInstallError):
+                    preflight_install_destination(
+                        scope="global",
+                        antigravity_home=r112_root / "agy-fresh-eloop-fail",
+                        plugin_root=r112_src,
+                        include_mcp=False,
+                        include_skills=True,
+                    )
+        finally:
+            r112_src_el_path.unlink()
+            r112_src_bak.rename(r112_src_el_path)
+        assert not (r112_root / "agy-fresh-eloop-fail").exists(), r112_src_el_label
 
 
 def test_r11_s1_enforce_mode_prunes_shadowed_and_off_gates_from_enforce_gates(
@@ -10140,16 +10523,50 @@ def test_r81_cold_s3_standalone_hook_shim_file_stdlib_ast_and_sentinel(
     shim_file = Path(agy_mod.__file__).with_name("_antigravity_hook_shim.py")
     assert shim_file.is_file()
     raw_template = shim_file.read_text(encoding="utf-8")
-    sentinel = "_EMBEDDED_CHECKOUT_SRC: str | None = None\n_CHECKOUT_SRC = None\n"
+    sentinel = "_CHECKOUT_SRC = None\n"
     assert raw_template.count(sentinel) == 1
+    assert "_EMBEDDED_CHECKOUT_SRC" not in raw_template
 
     rendered_none = _render_hook_shim(None)
     assert rendered_none == raw_template
     assert "_CHECKOUT_SRC = None" in rendered_none
+    assert "_EMBEDDED_CHECKOUT_SRC" not in rendered_none
 
     rendered_src = _render_hook_shim(Path("/opt/pact-src"))
-    assert "_EMBEDDED_CHECKOUT_SRC: str | None = '/opt/pact-src'" in rendered_src
+    assert "_EMBEDDED_CHECKOUT_SRC" not in rendered_src
     assert "_CHECKOUT_SRC = '/opt/pact-src'" in rendered_src
+
+    # R112-ARCH-N1 / R112-COD-N2: shim _is_symlink_strict docstring and
+    # _realpath_allow_missing_fallback body remain byte-identical to paths.py.
+    import pact_harness.paths as _paths_mod
+
+    paths_src = Path(_paths_mod.__file__).read_text(encoding="utf-8")
+    paths_tree = ast.parse(paths_src, filename="paths.py")
+    shim_tree = ast.parse(raw_template, filename="_antigravity_hook_shim.py")
+    paths_is_sym_node = next(
+        n for n in paths_tree.body if isinstance(n, ast.FunctionDef) and n.name == "is_symlink_strict"
+    )
+    shim_is_sym_node = next(
+        n for n in shim_tree.body if isinstance(n, ast.FunctionDef) and n.name == "_is_symlink_strict"
+    )
+    assert ast.get_docstring(shim_is_sym_node) == ast.get_docstring(paths_is_sym_node)
+    assert (
+        ast.get_docstring(shim_is_sym_node)
+        == "Return True if ``path`` is a symlink, propagating ``ELOOP``/``EACCES`` across Python 3.12-3.14+."
+    )
+    paths_fallback_node = next(
+        n
+        for n in paths_tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_realpath_allow_missing_fallback"
+    )
+    shim_fallback_node = next(
+        n
+        for n in shim_tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_realpath_allow_missing_fallback"
+    )
+    assert ast.get_source_segment(raw_template, shim_fallback_node) == ast.get_source_segment(
+        paths_src, paths_fallback_node
+    )
 
     stdlib = sys.stdlib_module_names
     for label, source_text in (

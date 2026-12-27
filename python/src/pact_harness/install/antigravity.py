@@ -81,6 +81,13 @@ from ._antigravity_fs import (
     _validate_safe_entry_name as _validate_safe_entry_name,
     _validate_safe_asset_name as _validate_safe_asset_name,
     _resolve_contained_asset as _resolve_contained_asset,
+    _lstat_mode as _lstat_mode,
+    _lstat_or_none as _lstat_or_none,
+    _assert_dir_searchable as _assert_dir_searchable,
+    _is_real_dir_strict as _is_real_dir_strict,
+    _is_real_file_strict as _is_real_file_strict,
+    _stat_is_dir_strict as _stat_is_dir_strict,
+    _iterdir_strict as _iterdir_strict,
     _is_owned_skill_link as _is_owned_skill_link,
     _is_owned_wrapped_vendored_dir as _is_owned_wrapped_vendored_dir,
     _assert_not_symlink as _assert_not_symlink,
@@ -469,19 +476,25 @@ assert_no_dot_segments = _assert_no_dot_segments
 
 def _detect_checkout_src() -> Path | None:
     """Detect the checkout's ``python/src`` directory so shims work outside a venv."""
+    def _is_init_file(root: Path) -> bool:
+        try:
+            return stat.S_ISREG(os.stat(root / "pact_harness" / "__init__.py").st_mode)
+        except (OSError, ValueError):
+            return False
+
     harness_root = find_harness_root()
     if harness_root is not None:
         try:
             candidate = (harness_root / "python" / "src").resolve()
         except (OSError, RuntimeError):
             candidate = None
-        if candidate is not None and (candidate / "pact_harness" / "__init__.py").is_file():
+        if candidate is not None and _is_init_file(candidate):
             return candidate
     try:
         package_src = Path(__file__).resolve().parents[2]
     except (OSError, RuntimeError, IndexError):
         return None
-    if package_src.name == "src" and (package_src / "pact_harness" / "__init__.py").is_file():
+    if package_src.name == "src" and _is_init_file(package_src):
         return package_src
     return None
 
@@ -494,27 +507,46 @@ def _source_dir_has_files(
     reject_source_symlinks: bool = False,
 ) -> bool:
     """Return True when ``source_dir`` has at least one copyable regular file matching ``file_filter``."""
-    if not (source_dir.is_symlink() or source_dir.is_dir()):
+    src_st = _lstat_or_none(source_dir, "source directory")
+    if src_st is None:
         return False
-    if reject_source_symlinks and source_dir.is_symlink():
+    if stat.S_ISLNK(src_st.st_mode):
+        if reject_source_symlinks:
+            return False
+    elif not stat.S_ISDIR(src_st.st_mode):
         return False
     resolved_src = _resolve_contained_asset(source_dir, containment_root)
-    if not resolved_src.is_dir():
+    if not _stat_is_dir_strict(resolved_src, "source directory"):
         return False
-    root_st = os.stat(resolved_src)
+    try:
+        root_st = os.stat(resolved_src)
+    except (OSError, ValueError) as exc:
+        raise AntigravityInstallError(
+            f"cannot stat source directory {source_dir}: {exc}"
+        ) from exc
     visited: set[tuple[int, int]] = {(root_st.st_dev, root_st.st_ino)}
 
     def _scan(cur_dir: Path, rel_prefix: str) -> bool:
-        for child in sorted(cur_dir.iterdir(), key=lambda entry: entry.name):
+        for child in _iterdir_strict(cur_dir, "source directory"):
             if _is_ignored_vendored_entry(child.name):
                 continue
             child_rel = f"{rel_prefix}/{child.name}" if rel_prefix else child.name
-            child_lstat = os.lstat(child)
+            try:
+                child_lstat = os.lstat(child)
+            except (OSError, ValueError) as exc:
+                raise AntigravityInstallError(
+                    f"cannot inspect vendored entry {child}: {exc}"
+                ) from exc
             if stat.S_ISLNK(child_lstat.st_mode):
                 if reject_source_symlinks:
                     continue
                 target = _resolve_contained_asset(child, containment_root)
-                target_st = os.stat(target)
+                try:
+                    target_st = os.stat(target)
+                except (OSError, ValueError) as exc:
+                    raise AntigravityInstallError(
+                        f"cannot stat resolved symlink {child} -> {target}: {exc}"
+                    ) from exc
             else:
                 target = child
                 target_st = child_lstat
@@ -555,7 +587,7 @@ def _predict_wrapped_skills(
     Step 8c fixed-point ``#anchor`` retargeting (R78-Cold-S1).
     """
     skills_dir = destination / "skills"
-    if not skills_dir.is_dir() and not always_predict:
+    if not _is_real_dir_strict(skills_dir, "skills directory") and not always_predict:
         return {}
     portable_ws = scope == "workspace"
 
@@ -563,24 +595,26 @@ def _predict_wrapped_skills(
     has_existing_real_owned_dir = False
     for skill_name, resolved_skill_dir in skill_entries:
         dest_entry = skills_dir / skill_name
-        if dest_entry.is_symlink():
-            if not _is_owned_skill_link(dest_entry, previous_source_roots):
-                continue
-        elif dest_entry.exists():
-            if not dest_entry.is_dir():
-                continue
-            is_owned_dest = (
-                skill_name in previous_copied_vendored
-                or _is_owned_wrapped_vendored_dir(
-                    dest_entry,
-                    skill_name,
-                    previous_wrapped_vendored,
-                    previous_source_roots,
+        dest_st = _lstat_or_none(dest_entry, "vendored skill")
+        if dest_st is not None:
+            if stat.S_ISLNK(dest_st.st_mode):
+                if not _is_owned_skill_link(dest_entry, previous_source_roots):
+                    continue
+            else:
+                if not stat.S_ISDIR(dest_st.st_mode):
+                    continue
+                is_owned_dest = (
+                    skill_name in previous_copied_vendored
+                    or _is_owned_wrapped_vendored_dir(
+                        dest_entry,
+                        skill_name,
+                        previous_wrapped_vendored,
+                        previous_source_roots,
+                    )
                 )
-            )
-            if not is_owned_dest:
-                continue
-            has_existing_real_owned_dir = True
+                if not is_owned_dest:
+                    continue
+                has_existing_real_owned_dir = True
         owned_vendored_to_install.append((skill_name, resolved_skill_dir))
 
     owned_commands_to_install: list[tuple[str, Any]] = []
@@ -589,9 +623,10 @@ def _predict_wrapped_skills(
             cmd_name = _validate_safe_entry_name(command.name, "command skill")
             cmd_dir = skills_dir / cmd_name
             is_owned_cmd = cmd_name in previous_command_set
-            if not is_owned_cmd and (cmd_dir.is_symlink() or cmd_dir.exists()):
+            cmd_st = _lstat_or_none(cmd_dir, "command skill directory")
+            if not is_owned_cmd and cmd_st is not None:
                 continue
-            if cmd_dir.is_dir() and not cmd_dir.is_symlink():
+            if cmd_st is not None and stat.S_ISDIR(cmd_st.st_mode):
                 has_existing_real_owned_dir = True
             owned_commands_to_install.append((cmd_name, command))
 
@@ -862,11 +897,18 @@ def _preflight_nested_owned_entries(
     ) -> None:
         parts = rel_path.replace("\\", "/").split("/")
         current = root_dir
-        for part in parts:
+        last_idx = len(parts) - 1
+        for idx, part in enumerate(parts):
             safe_part = _validate_safe_asset_name(part, label)
             current = current / safe_part
-            _assert_not_symlink(current, label)
-            if not current.exists():
+            st = _lstat_or_none(current, label, action="modify")
+            if st is None:
+                break
+            if stat.S_ISLNK(st.st_mode):
+                raise AntigravityInstallError(
+                    f"{_sanitize_note_text(current)} is a symlink; refusing to modify a symlinked {label}"
+                )
+            if idx < last_idx and not stat.S_ISDIR(st.st_mode):
                 break
 
     def _audit_tracked_skill_rel_path(
@@ -884,19 +926,25 @@ def _preflight_nested_owned_entries(
         for idx, part in enumerate(parts):
             safe_part = _validate_safe_asset_name(part, label)
             current = current / safe_part
-            if current.is_symlink():
+            st = _lstat_or_none(current, label, action="modify")
+            if st is None:
+                return
+            if stat.S_ISLNK(st.st_mode):
                 if not _is_owned_skill_link(current, previous_source_roots):
-                    _assert_not_symlink(current, label)
+                    raise AntigravityInstallError(
+                        f"{_sanitize_note_text(current)} is a symlink; refusing to modify a symlinked {label}"
+                    )
                 return
             if idx < last_idx:
-                if refuse_type_collisions and current.exists() and not current.is_dir():
-                    raise AntigravityInstallError(
-                        f"{current} exists and is not a directory"
-                    )
-                if not current.exists():
+                if not stat.S_ISDIR(st.st_mode):
+                    if refuse_type_collisions:
+                        raise AntigravityInstallError(
+                            f"{current} exists and is not a directory"
+                        )
                     return
+                _assert_dir_searchable(current, label, action="modify")
             else:
-                if refuse_type_collisions and current.is_dir():
+                if refuse_type_collisions and stat.S_ISDIR(st.st_mode):
                     raise AntigravityInstallError(
                         f"{current} is a directory; refusing to overwrite {label}"
                     )
@@ -904,18 +952,26 @@ def _preflight_nested_owned_entries(
     def _audit_full_ref_entry(
         full_ref: Path, label: str, *, refuse_dir: bool
     ) -> None:
-        if full_ref.is_symlink():
-            if not _is_owned_skill_link(full_ref, previous_source_roots):
-                _assert_not_symlink(full_ref, label)
+        st = _lstat_or_none(full_ref, label, action="modify")
+        if st is None:
             return
-        if refuse_dir and full_ref.is_dir():
+        if stat.S_ISLNK(st.st_mode):
+            if not _is_owned_skill_link(full_ref, previous_source_roots):
+                raise AntigravityInstallError(
+                    f"{_sanitize_note_text(full_ref)} is a symlink; refusing to modify a symlinked {label}"
+                )
+            return
+        if refuse_dir and stat.S_ISDIR(st.st_mode):
             raise AntigravityInstallError(
                 f"{full_ref} is a directory; refusing to overwrite {label}"
             )
 
     if resolved_plugin_root is not None:
         source_protocols_dir = resolved_plugin_root / "protocols"
-        if source_protocols_dir.is_symlink() or source_protocols_dir.is_dir():
+        src_proto_st = _lstat_or_none(source_protocols_dir, "protocol source directory")
+        if src_proto_st is not None and (
+            stat.S_ISLNK(src_proto_st.st_mode) or stat.S_ISDIR(src_proto_st.st_mode)
+        ):
             _audit_source_tree_against_destination(
                 source_protocols_dir,
                 protocols_dir,
@@ -923,7 +979,7 @@ def _preflight_nested_owned_entries(
                 previous_source_roots=previous_source_roots,
                 label="protocol entry",
             )
-    if protocols_dir.is_dir():
+    if _is_real_dir_strict(protocols_dir, "protocols directory"):
         for prev_proto in sorted(set(previous_bundled_protocols)):
             _audit_relative_asset_no_symlink(
                 protocols_dir, prev_proto, "protocol entry"
@@ -931,7 +987,10 @@ def _preflight_nested_owned_entries(
 
     if resolved_plugin_root is not None:
         source_reference_dir = resolved_plugin_root / "reference"
-        if source_reference_dir.is_symlink() or source_reference_dir.is_dir():
+        src_ref_st = _lstat_or_none(source_reference_dir, "reference source directory")
+        if src_ref_st is not None and (
+            stat.S_ISLNK(src_ref_st.st_mode) or stat.S_ISDIR(src_ref_st.st_mode)
+        ):
             _audit_source_tree_against_destination(
                 source_reference_dir,
                 reference_dir,
@@ -939,7 +998,7 @@ def _preflight_nested_owned_entries(
                 previous_source_roots=previous_source_roots,
                 label="reference entry",
             )
-    if reference_dir.is_dir():
+    if _is_real_dir_strict(reference_dir, "reference directory"):
         for prev_ref in sorted(set(previous_bundled_references)):
             _audit_relative_asset_no_symlink(
                 reference_dir, prev_ref, "reference entry"
@@ -947,7 +1006,10 @@ def _preflight_nested_owned_entries(
 
     if include_skills and resolved_plugin_root is not None:
         source_hooks_dir = resolved_plugin_root / "hooks"
-        if source_hooks_dir.is_symlink() or source_hooks_dir.is_dir():
+        src_hooks_st = _lstat_or_none(source_hooks_dir, "hooks source directory")
+        if src_hooks_st is not None and (
+            stat.S_ISLNK(src_hooks_st.st_mode) or stat.S_ISDIR(src_hooks_st.st_mode)
+        ):
             _audit_source_tree_against_destination(
                 source_hooks_dir,
                 hooks_dir,
@@ -957,13 +1019,13 @@ def _preflight_nested_owned_entries(
                 file_filter=_is_python_rel_path,
                 reject_source_symlinks=True,
             )
-    if hooks_dir.is_dir():
+    if _is_real_dir_strict(hooks_dir, "hooks directory"):
         for prev_hook in sorted(set(previous_bundled_hooks)):
             _audit_relative_asset_no_symlink(
                 hooks_dir, prev_hook, "hook entry"
             )
 
-    if agents_dir.is_dir():
+    if _is_real_dir_strict(agents_dir, "agents directory"):
         checked_agents: set[str] = set()
         if playbook is not None:
             for persona in playbook.personas:
@@ -987,7 +1049,7 @@ def _preflight_nested_owned_entries(
         if playbook is not None
         else []
     )
-    if skills_dir.is_dir():
+    if _is_real_dir_strict(skills_dir, "skills directory"):
         preflight_command_names = (
             sorted(previous_command_set | set(compiled_command_names))
             if include_skills
@@ -996,32 +1058,48 @@ def _preflight_nested_owned_entries(
         for cmd_name in preflight_command_names:
             cmd_dir = skills_dir / cmd_name
             is_owned_cmd = cmd_name in previous_command_set
+            cmd_st = _lstat_or_none(cmd_dir, "command skill directory", action="modify")
             if include_skills:
                 # R8-B1: unowned pre-existing user entries under skills/<cmd_name>
                 # will be skipped intact (matching vendored skills); only audit
                 # installer-owned command skill directories we will write or prune.
-                if not is_owned_cmd and (cmd_dir.is_symlink() or cmd_dir.exists()):
+                if not is_owned_cmd and cmd_st is not None:
                     continue
-                _assert_absent_or_real_dir(cmd_dir, "command skill directory")
+                cmd_is_dir = _assert_absent_or_real_dir(cmd_dir, "command skill directory")
             else:
                 _assert_not_symlink(cmd_dir, "command skill directory")
-            if cmd_dir.is_dir():
+                cmd_is_dir = cmd_st is not None and stat.S_ISDIR(cmd_st.st_mode)
+                if cmd_is_dir:
+                    _assert_dir_searchable(cmd_dir, "command skill directory", action="modify")
+            if cmd_is_dir:
                 if include_skills:
                     _assert_absent_or_non_dir_file(cmd_dir / "SKILL.md", "command skill file")
                     cmd_refs = cmd_dir / "references"
-                    _assert_absent_or_real_dir(cmd_refs, "command skill references directory")
-                    if cmd_refs.is_dir():
+                    if _assert_absent_or_real_dir(
+                        cmd_refs, "command skill references directory"
+                    ):
                         _assert_absent_or_non_dir_file(
                             cmd_refs / "full.md", "command skill full reference"
                         )
                 else:
                     _assert_not_symlink(cmd_dir / "SKILL.md", "command skill file")
                     cmd_refs = cmd_dir / "references"
-                    _assert_not_symlink(cmd_refs, "command skill references directory")
-                    if cmd_refs.is_dir():
-                        _assert_not_symlink(
-                            cmd_refs / "full.md", "command skill full reference"
-                        )
+                    cmd_refs_st = _lstat_or_none(
+                        cmd_refs, "command skill references directory", action="modify"
+                    )
+                    if cmd_refs_st is not None:
+                        if stat.S_ISLNK(cmd_refs_st.st_mode):
+                            raise AntigravityInstallError(
+                                f"{_sanitize_note_text(cmd_refs)} is a symlink; "
+                                "refusing to modify a symlinked command skill references directory"
+                            )
+                        if stat.S_ISDIR(cmd_refs_st.st_mode):
+                            _assert_dir_searchable(
+                                cmd_refs, "command skill references directory", action="modify"
+                            )
+                            _assert_not_symlink(
+                                cmd_refs / "full.md", "command skill full reference"
+                            )
         for prev_wrapped_name in sorted(previous_wrapped_vendored):
             validated_wrapped = _validate_safe_entry_name(prev_wrapped_name, "vendored skill")
             wrapped_dir = skills_dir / validated_wrapped
@@ -1033,8 +1111,9 @@ def _preflight_nested_owned_entries(
                         wrapped_dir / "SKILL.md", "vendored skill wrapper"
                     )
                     wrapped_refs = wrapped_dir / "references"
-                    _assert_absent_or_real_dir(wrapped_refs, "vendored skill references")
-                    if wrapped_refs.is_dir():
+                    if _assert_absent_or_real_dir(
+                        wrapped_refs, "vendored skill references"
+                    ):
                         for full_ref_name in ("full.md", "full-skill.md"):
                             _audit_full_ref_entry(
                                 wrapped_refs / full_ref_name,
@@ -1044,19 +1123,32 @@ def _preflight_nested_owned_entries(
                 else:
                     _assert_not_symlink(wrapped_dir / "SKILL.md", "vendored skill wrapper")
                     wrapped_refs = wrapped_dir / "references"
-                    _assert_not_symlink(wrapped_refs, "vendored skill references")
-                    if wrapped_refs.is_dir():
-                        for full_ref_name in ("full.md", "full-skill.md"):
-                            _audit_full_ref_entry(
-                                wrapped_refs / full_ref_name,
-                                "vendored skill full reference",
-                                refuse_dir=False,
+                    wrapped_refs_st = _lstat_or_none(
+                        wrapped_refs, "vendored skill references", action="modify"
+                    )
+                    if wrapped_refs_st is not None:
+                        if stat.S_ISLNK(wrapped_refs_st.st_mode):
+                            raise AntigravityInstallError(
+                                f"{_sanitize_note_text(wrapped_refs)} is a symlink; "
+                                "refusing to modify a symlinked vendored skill references"
                             )
+                        if stat.S_ISDIR(wrapped_refs_st.st_mode):
+                            _assert_dir_searchable(
+                                wrapped_refs, "vendored skill references", action="modify"
+                            )
+                            for full_ref_name in ("full.md", "full-skill.md"):
+                                _audit_full_ref_entry(
+                                    wrapped_refs / full_ref_name,
+                                    "vendored skill full reference",
+                                    refuse_dir=False,
+                                )
         owned_files_map = previous_owned_skill_files or {}
         for prev_copied_name in sorted(previous_copied_vendored):
             validated_copied = _validate_safe_entry_name(prev_copied_name, "vendored skill")
             copied_dir = skills_dir / validated_copied
-            if copied_dir.is_dir() and not copied_dir.is_symlink():
+            copied_st = _lstat_or_none(copied_dir, "vendored skill directory", action="modify")
+            if copied_st is not None and stat.S_ISDIR(copied_st.st_mode):
+                _assert_dir_searchable(copied_dir, "vendored skill directory", action="modify")
                 if include_skills:
                     _assert_absent_or_non_dir_file(
                         copied_dir / "SKILL.md", "vendored skill file"
@@ -1066,10 +1158,27 @@ def _preflight_nested_owned_entries(
                 if validated_copied in previous_wrapped_vendored:
                     copied_refs = copied_dir / "references"
                     if include_skills:
-                        _assert_absent_or_real_dir(copied_refs, "vendored skill references")
+                        copied_refs_is_dir = _assert_absent_or_real_dir(
+                            copied_refs, "vendored skill references"
+                        )
                     else:
-                        _assert_not_symlink(copied_refs, "vendored skill references")
-                    if copied_refs.is_dir():
+                        copied_refs_st = _lstat_or_none(
+                            copied_refs, "vendored skill references", action="modify"
+                        )
+                        if copied_refs_st is not None and stat.S_ISLNK(copied_refs_st.st_mode):
+                            raise AntigravityInstallError(
+                                f"{_sanitize_note_text(copied_refs)} is a symlink; "
+                                "refusing to modify a symlinked vendored skill references"
+                            )
+                        copied_refs_is_dir = (
+                            copied_refs_st is not None
+                            and stat.S_ISDIR(copied_refs_st.st_mode)
+                        )
+                        if copied_refs_is_dir:
+                            _assert_dir_searchable(
+                                copied_refs, "vendored skill references", action="modify"
+                            )
+                    if copied_refs_is_dir:
                         for full_ref_name in ("full.md", "full-skill.md"):
                             _audit_full_ref_entry(
                                 copied_refs / full_ref_name,
@@ -1092,23 +1201,25 @@ def _preflight_nested_owned_entries(
         )
         for skill_name, resolved_skill_dir in skill_entries:
             dest_entry = skills_dir / skill_name
-            if dest_entry.is_symlink():
-                if not _is_owned_skill_link(dest_entry, previous_source_roots):
-                    continue
-            elif dest_entry.exists():
-                if not dest_entry.is_dir():
-                    continue
-                is_owned_dest = (
-                    skill_name in previous_copied_vendored
-                    or _is_owned_wrapped_vendored_dir(
-                        dest_entry,
-                        skill_name,
-                        previous_wrapped_vendored,
-                        previous_source_roots,
+            dest_st = _lstat_or_none(dest_entry, "vendored skill")
+            if dest_st is not None:
+                if stat.S_ISLNK(dest_st.st_mode):
+                    if not _is_owned_skill_link(dest_entry, previous_source_roots):
+                        continue
+                else:
+                    if not stat.S_ISDIR(dest_st.st_mode):
+                        continue
+                    is_owned_dest = (
+                        skill_name in previous_copied_vendored
+                        or _is_owned_wrapped_vendored_dir(
+                            dest_entry,
+                            skill_name,
+                            previous_wrapped_vendored,
+                            previous_source_roots,
+                        )
                     )
-                )
-                if not is_owned_dest:
-                    continue
+                    if not is_owned_dest:
+                        continue
             _audit_source_tree_against_destination(
                 resolved_skill_dir,
                 dest_entry,
@@ -1120,7 +1231,7 @@ def _preflight_nested_owned_entries(
         # R78-Cold-S1: audit synthesized wrapper targets (references/full*.md) before any
         # disk write for every owned skill predicted to wrap directly or after Step 8c
         # fixed-point anchor retargeting.
-        if skills_dir.is_dir():
+        if _is_real_dir_strict(skills_dir, "skills directory"):
             owned_files_map = previous_owned_skill_files or {}
             owned_wrapped_cmd_set = (
                 set(owned_previous_wrapped_commands)
@@ -1471,13 +1582,14 @@ def _preflight_rules_md_size(
                 previous_wrapped_vendored,
                 previous_source_roots,
             )
-            if dest_entry.is_symlink():
-                if _is_owned_skill_link(dest_entry, previous_source_roots):
-                    preflight_copied_vendored.append(skill_name)
-                else:
-                    preflight_skipped_count += 1
-            elif dest_entry.exists():
-                if not dest_entry.is_dir() or (
+            dest_st = _lstat_or_none(dest_entry, "vendored skill")
+            if dest_st is not None:
+                if stat.S_ISLNK(dest_st.st_mode):
+                    if _is_owned_skill_link(dest_entry, previous_source_roots):
+                        preflight_copied_vendored.append(skill_name)
+                    else:
+                        preflight_skipped_count += 1
+                elif not stat.S_ISDIR(dest_st.st_mode) or (
                     not is_tracked_copied and not is_legacy_wrapped
                 ):
                     preflight_skipped_count += 1
@@ -1489,7 +1601,8 @@ def _preflight_rules_md_size(
             cmd_name = _validate_safe_entry_name(command.name, "command skill")
             cmd_dir = skills_dir / cmd_name
             is_owned_cmd = cmd_name in previous_command_set
-            if not is_owned_cmd and (cmd_dir.is_symlink() or cmd_dir.exists()):
+            cmd_st = _lstat_or_none(cmd_dir, "command skill directory")
+            if not is_owned_cmd and cmd_st is not None:
                 preflight_skipped_count += 1
             else:
                 preflight_generated_commands.append(cmd_name)
@@ -1709,7 +1822,10 @@ def preflight_install_destination(
                 f"{_sanitize_note_text(source_text)}"
             )
         try:
-            source_is_dir = source.is_dir()
+            source_st = os.stat(source)
+            source_is_dir = stat.S_ISDIR(source_st.st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            source_is_dir = False
         except (OSError, RuntimeError, ValueError) as exc:
             raise AntigravityInstallError(
                 f"cannot inspect pluginRoot {_sanitize_note_text(source)}: {_sanitize_note_text(exc)}"
@@ -1761,9 +1877,11 @@ def preflight_install_destination(
     manifest_path = destination / MANIFEST_NAME
     _assert_not_symlink(manifest_path, "manifest")
     existing_manifest: dict[str, Any] | None = None
-    if manifest_path.exists():
+    if _lstat_or_none(manifest_path, "manifest") is not None:
         existing_manifest = _read_and_validate_manifest(manifest_path, expected_scope=scope)
-    elif destination.exists() and any(destination.iterdir()):
+    elif _is_real_dir_strict(destination, "destination") and _iterdir_strict(
+        destination, "destination"
+    ):
         raise AntigravityInstallError(
             f"{destination} is not empty and has no {MANIFEST_NAME}; "
             "refusing to overwrite a directory this installer does not own"
@@ -1841,7 +1959,11 @@ def preflight_install_destination(
     preserved_state_root: Path | None = None
     preserved_python_for_preflight: str | None = None
     default_enforce_gates = tuple(DEFAULT_ENFORCE_GATES)
-    preserved_global = scope == "global" and not reset and config_path.exists()
+    preserved_global = (
+        scope == "global"
+        and not reset
+        and _lstat_or_none(config_path, "config") is not None
+    )
     effective_mode = mode if mode is not None else str(DEFAULT_MODE)
     effective_enforce_gates = (
         normalized_enforce if normalized_enforce is not None else default_enforce_gates
@@ -2037,7 +2159,10 @@ def install_antigravity(
             f"{_sanitize_note_text(source_text)}"
         )
     try:
-        source_is_dir = source.is_dir()
+        source_st = os.stat(source)
+        source_is_dir = stat.S_ISDIR(source_st.st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        source_is_dir = False
     except (OSError, RuntimeError, ValueError) as exc:
         raise AntigravityInstallError(
             f"cannot inspect pluginRoot {_sanitize_note_text(source)}: {_sanitize_note_text(exc)}"
@@ -2115,11 +2240,13 @@ def install_antigravity(
     _assert_not_symlink(manifest_path, "manifest")
 
     existing_manifest: dict[str, Any] | None = None
-    if manifest_path.exists():
+    if _lstat_or_none(manifest_path, "manifest") is not None:
         existing_manifest = _read_and_validate_manifest(
             manifest_path, expected_scope=scope
         )
-    elif destination.exists() and any(destination.iterdir()):
+    elif _is_real_dir_strict(destination, "destination") and _iterdir_strict(
+        destination, "destination"
+    ):
         raise AntigravityInstallError(
             f"{destination} is not empty and has no {MANIFEST_NAME}; "
             "refusing to overwrite a directory this installer does not own"
@@ -2173,7 +2300,7 @@ def install_antigravity(
     # Refuse symlinked pact-config.json unconditionally — even on --reset or
     # when the symlink is dangling (where Path.exists() returns False).
     _assert_not_symlink(config_path, "config")
-    preserved = config_path.exists() and not reset
+    preserved = _lstat_or_none(config_path, "config") is not None and not reset
 
     effective_warm_socket: Path | None = None
     effective_warm_worker: bool = True
@@ -2487,12 +2614,12 @@ def install_antigravity(
         effective_checkout_src = detected_checkout_src
 
     fresh_install = existing_manifest is None
-    destination_existed_before = destination.exists()
+    dest_before_st = _lstat_or_none(destination, "destination")
+    destination_existed_before = dest_before_st is not None
     destination_was_empty = (
-        destination_existed_before
-        and destination.is_dir()
-        and not destination.is_symlink()
-        and not any(destination.iterdir())
+        dest_before_st is not None
+        and stat.S_ISDIR(dest_before_st.st_mode)
+        and not _iterdir_strict(destination, "destination")
     )
 
     destination = _ensure_contained_dirs(base, rel_parts)
@@ -2586,14 +2713,14 @@ def install_antigravity(
             )
         else:
             _assert_not_symlink(mcp_config_path, "MCP config")
-            if mcp_config_path.is_file():
+            if _is_real_file_strict(mcp_config_path, "MCP config"):
                 mcp_config_path.unlink()
             mcp_config_path = None
 
         # 6) Bundled protocols/ and reference/ (real files, zero symlinks, F-07)
         portable_ws = scope == "workspace"
         bundled_protocols: list[str] = []
-        if source_protocols_dir.is_dir():
+        if _stat_is_dir_strict(source_protocols_dir, "protocol source directory"):
             bundled_protocols = _copy_skill_tree(
                 source_protocols_dir,
                 protocols_dir,
@@ -2613,7 +2740,9 @@ def install_antigravity(
                 _prune_stale_tracked_files(
                     protocols_dir, previous_bundled_protocols, bundled_protocols
                 )
-        elif previous_bundled_protocols and protocols_dir.is_dir():
+        elif previous_bundled_protocols and _is_real_dir_strict(
+            protocols_dir, "protocols directory"
+        ):
             _remove_owned_copied_tree(
                 protocols_dir,
                 previous_bundled_protocols,
@@ -2622,7 +2751,7 @@ def install_antigravity(
             )
 
         bundled_references: list[str] = []
-        if source_reference_dir.is_dir():
+        if _stat_is_dir_strict(source_reference_dir, "reference source directory"):
             bundled_references = _copy_skill_tree(
                 source_reference_dir,
                 reference_dir,
@@ -2642,7 +2771,9 @@ def install_antigravity(
                 _prune_stale_tracked_files(
                     reference_dir, previous_bundled_references, bundled_references
                 )
-        elif previous_bundled_references and reference_dir.is_dir():
+        elif previous_bundled_references and _is_real_dir_strict(
+            reference_dir, "reference directory"
+        ):
             _remove_owned_copied_tree(
                 reference_dir,
                 previous_bundled_references,
@@ -2654,7 +2785,9 @@ def install_antigravity(
         # Copied skill scripts (e.g., skills/pact-memory/scripts/pact_session.py)
         # resolve <plugin_dir>/hooks on sys.path to import shared.* and pin_caps.
         bundled_hooks: list[str] = []
-        if include_skills and source_hooks_dir.is_dir():
+        if include_skills and _stat_is_dir_strict(
+            source_hooks_dir, "hooks source directory"
+        ):
             bundled_hooks = _copy_skill_tree(
                 source_hooks_dir,
                 hooks_dir,
@@ -2668,14 +2801,18 @@ def install_antigravity(
                     _prune_stale_tracked_files(
                         hooks_dir, previous_bundled_hooks, bundled_hooks
                     )
-            elif previous_bundled_hooks and hooks_dir.is_dir() and not hooks_dir.is_symlink():
+            elif previous_bundled_hooks and _is_real_dir_strict(
+                hooks_dir, "hooks directory"
+            ):
                 _remove_owned_copied_tree(
                     hooks_dir,
                     previous_bundled_hooks,
                     source_roots=previous_source_roots,
                     notes=notes,
                 )
-        elif previous_bundled_hooks and hooks_dir.is_dir() and not hooks_dir.is_symlink():
+        elif previous_bundled_hooks and _is_real_dir_strict(
+            hooks_dir, "hooks directory"
+        ):
             _remove_owned_copied_tree(
                 hooks_dir,
                 previous_bundled_hooks,
@@ -2740,7 +2877,7 @@ def install_antigravity(
             validated_agent = _validate_safe_entry_name(prev_agent, "agent")
             if validated_agent not in generated_agent_set:
                 stale_agent = agents_dir / f"{validated_agent}.md"
-                if stale_agent.is_file() and not stale_agent.is_symlink():
+                if _is_real_file_strict(stale_agent, "agent file"):
                     stale_agent.unlink()
 
         # 8) skills/ (zero symlinks: real copied vendored skills + compiled command skills)
@@ -2772,23 +2909,24 @@ def install_antigravity(
                     previous_source_roots,
                 )
 
-                if dest_entry.is_symlink():
-                    if _is_owned_skill_link(dest_entry, previous_source_roots):
-                        dest_entry.unlink()
-                    else:
-                        skipped_skills.append(skill_name)
-                        notes.append(
-                            f"{_sanitize_note_text(dest_entry)} is a link this installer does not own; left alone"
-                        )
-                        continue
-                elif dest_entry.exists():
-                    if not dest_entry.is_dir():
+                dest_st = _lstat_or_none(dest_entry, "vendored skill")
+                if dest_st is not None:
+                    if stat.S_ISLNK(dest_st.st_mode):
+                        if _is_owned_skill_link(dest_entry, previous_source_roots):
+                            dest_entry.unlink()
+                        else:
+                            skipped_skills.append(skill_name)
+                            notes.append(
+                                f"{_sanitize_note_text(dest_entry)} is a link this installer does not own; left alone"
+                            )
+                            continue
+                    elif not stat.S_ISDIR(dest_st.st_mode):
                         skipped_skills.append(skill_name)
                         notes.append(
                             f"{_sanitize_note_text(dest_entry)} already exists and is not a directory; left alone"
                         )
                         continue
-                    if not is_tracked_copied and not is_legacy_wrapped:
+                    elif not is_tracked_copied and not is_legacy_wrapped:
                         skipped_skills.append(skill_name)
                         notes.append(
                             f"{_sanitize_note_text(dest_entry)} already exists and is not owned by this installer; "
@@ -2908,14 +3046,15 @@ def install_antigravity(
                 current_command_names.add(cmd_name)
                 cmd_dir = skills_dir / cmd_name
                 is_owned_cmd = cmd_name in previous_command_set
-                if not is_owned_cmd and (cmd_dir.is_symlink() or cmd_dir.exists()):
+                cmd_st = _lstat_or_none(cmd_dir, "command skill directory")
+                if not is_owned_cmd and cmd_st is not None:
                     skipped_skills.append(cmd_name)
                     safe_cmd_dir = _sanitize_note_text(cmd_dir)
-                    if cmd_dir.is_symlink():
+                    if stat.S_ISLNK(cmd_st.st_mode):
                         notes.append(
                             f"{safe_cmd_dir} is a link this installer does not own; left alone"
                         )
-                    elif not cmd_dir.is_dir():
+                    elif not stat.S_ISDIR(cmd_st.st_mode):
                         notes.append(
                             f"{safe_cmd_dir} already exists and is not a directory; left alone"
                         )
@@ -2999,11 +3138,10 @@ def install_antigravity(
                     stale_refs = cmd_dir / "references"
                     if (
                         cmd_name in owned_previous_wrapped_commands
-                        and stale_refs.is_dir()
-                        and not stale_refs.is_symlink()
+                        and _is_real_dir_strict(stale_refs, "command skill references directory")
                     ):
                         stale_full = stale_refs / "full.md"
-                        if stale_full.is_file() and not stale_full.is_symlink():
+                        if _is_real_file_strict(stale_full, "command skill full reference"):
                             stale_full.unlink()
                         if not any(stale_refs.iterdir()):
                             stale_refs.rmdir()
@@ -3018,7 +3156,7 @@ def install_antigravity(
                         remove_full_ref=(prev_cmd in owned_previous_wrapped_commands),
                     )
         else:
-            if skills_dir.is_dir():
+            if _is_real_dir_strict(skills_dir, "skills directory"):
                 for entry in sorted(skills_dir.iterdir(), key=lambda p: p.name):
                     if _is_owned_skill_link(entry, previous_source_roots):
                         entry.unlink()
@@ -3183,13 +3321,15 @@ def install_antigravity(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n",
         )
     except BaseException:
-        if fresh_install and destination.is_dir() and not destination.is_symlink():
+        dest_rb_mode = _lstat_mode(destination)
+        if fresh_install and dest_rb_mode is not None and stat.S_ISDIR(dest_rb_mode):
             if not destination_existed_before:
                 shutil.rmtree(destination, ignore_errors=True)
             elif destination_was_empty:
                 for child in list(destination.iterdir()):
                     try:
-                        if child.is_symlink() or not child.is_dir():
+                        child_rb_mode = _lstat_mode(child)
+                        if child_rb_mode is None or not stat.S_ISDIR(child_rb_mode):
                             child.unlink()
                         else:
                             shutil.rmtree(child, ignore_errors=True)
@@ -3242,17 +3382,19 @@ def uninstall_antigravity(
     # BLK-06: verify ancestor symlink containment BEFORE any existence check or delete.
     destination = _assert_contained_destination(base, rel_parts, action="uninstall")
 
-    if not destination.exists():
+    dest_st = _lstat_or_none(destination, "destination", action="uninstall")
+    if dest_st is None:
         raise AntigravityInstallError(
             f"{destination} does not exist; nothing installed to remove"
         )
-    if not destination.is_dir():
+    if not stat.S_ISDIR(dest_st.st_mode):
         raise AntigravityInstallError(
             f"{destination} is not a directory; refusing to remove"
         )
 
     manifest_path = destination / MANIFEST_NAME
-    if manifest_path.is_symlink() or not manifest_path.is_file():
+    manifest_st = _lstat_or_none(manifest_path, "manifest", action="uninstall")
+    if manifest_st is None or stat.S_ISLNK(manifest_st.st_mode) or not stat.S_ISREG(manifest_st.st_mode):
         raise AntigravityInstallError(
             f"{destination} has no {MANIFEST_NAME}; "
             "refusing to remove a directory that is not ours"
@@ -3292,25 +3434,30 @@ def uninstall_antigravity(
     # Remove installer-owned root files (never follow symlinks).
     for root_file in ("plugin.json", "hooks.json", CONFIG_NAME, "mcp_config.json"):
         file_path = destination / root_file
-        if file_path.is_file() and not file_path.is_symlink():
+        file_mode = _lstat_mode(file_path)
+        if file_mode is not None and stat.S_ISREG(file_mode):
             file_path.unlink()
 
     # FUT-04: remove installer-owned assets (assets/logo.svg) while preserving user files.
     assets_dir = destination / "assets"
-    if assets_dir.is_dir() and not assets_dir.is_symlink():
+    assets_mode = _lstat_mode(assets_dir)
+    if assets_mode is not None and stat.S_ISDIR(assets_mode):
         for safe_asset in owned_asset_names:
             asset_file = assets_dir / safe_asset
-            if asset_file.is_file() and not asset_file.is_symlink():
+            asset_mode = _lstat_mode(asset_file)
+            if asset_mode is not None and stat.S_ISREG(asset_mode):
                 asset_file.unlink()
         if not any(assets_dir.iterdir()):
             assets_dir.rmdir()
 
     # Remove scripts/pact-hook.py (+ any runtime bytecode cache)
     scripts_dir = destination / "scripts"
-    if scripts_dir.is_dir() and not scripts_dir.is_symlink():
+    scripts_mode = _lstat_mode(scripts_dir)
+    if scripts_mode is not None and stat.S_ISDIR(scripts_mode):
         shim = scripts_dir / "pact-hook.py"
-        if not shim.is_symlink():
-            if shim.is_file():
+        shim_mode = _lstat_mode(shim)
+        if shim_mode is None or not stat.S_ISLNK(shim_mode):
+            if shim_mode is not None and stat.S_ISREG(shim_mode):
                 shim.unlink()
             _unlink_bytecode_for_py(shim)
         if not any(scripts_dir.iterdir()):
@@ -3318,31 +3465,37 @@ def uninstall_antigravity(
 
     # Remove rules/AGENTS.md
     rules_dir = destination / "rules"
-    if rules_dir.is_dir() and not rules_dir.is_symlink():
+    rules_mode = _lstat_mode(rules_dir)
+    if rules_mode is not None and stat.S_ISDIR(rules_mode):
         rules_file = rules_dir / "AGENTS.md"
-        if rules_file.is_file() and not rules_file.is_symlink():
+        rules_file_mode = _lstat_mode(rules_file)
+        if rules_file_mode is not None and stat.S_ISREG(rules_file_mode):
             rules_file.unlink()
         if not any(rules_dir.iterdir()):
             rules_dir.rmdir()
 
     # Remove owned agents/*.md
     agents_dir = destination / "agents"
-    if agents_dir.is_dir() and not agents_dir.is_symlink():
+    agents_mode = _lstat_mode(agents_dir)
+    if agents_mode is not None and stat.S_ISDIR(agents_mode):
         if has_agent_names_field:
             for safe_name in owned_agents:
                 agent_file = agents_dir / f"{safe_name}.md"
-                if agent_file.is_file() and not agent_file.is_symlink():
+                agent_mode = _lstat_mode(agent_file)
+                if agent_mode is not None and stat.S_ISREG(agent_mode):
                     agent_file.unlink()
         else:
             for agent_file in sorted(agents_dir.glob("*.md")):
-                if agent_file.is_file() and not agent_file.is_symlink():
+                agent_mode = _lstat_mode(agent_file)
+                if agent_mode is not None and stat.S_ISREG(agent_mode):
                     agent_file.unlink()
         if not any(agents_dir.iterdir()):
             agents_dir.rmdir()
 
     # Remove bundled protocols/ and reference/ while preserving user-added files.
     protocols_dir = destination / "protocols"
-    if owned_protocols and protocols_dir.is_dir() and not protocols_dir.is_symlink():
+    protocols_mode = _lstat_mode(protocols_dir) if owned_protocols else None
+    if owned_protocols and protocols_mode is not None and stat.S_ISDIR(protocols_mode):
         _remove_owned_copied_tree(
             protocols_dir,
             owned_protocols,
@@ -3350,7 +3503,8 @@ def uninstall_antigravity(
             notes=notes,
         )
     reference_dir = destination / "reference"
-    if owned_references and reference_dir.is_dir() and not reference_dir.is_symlink():
+    reference_mode = _lstat_mode(reference_dir) if owned_references else None
+    if owned_references and reference_mode is not None and stat.S_ISDIR(reference_mode):
         _remove_owned_copied_tree(
             reference_dir,
             owned_references,
@@ -3358,7 +3512,8 @@ def uninstall_antigravity(
             notes=notes,
         )
     hooks_dir = destination / "hooks"
-    if owned_hooks and hooks_dir.is_dir() and not hooks_dir.is_symlink():
+    hooks_mode = _lstat_mode(hooks_dir) if owned_hooks else None
+    if owned_hooks and hooks_mode is not None and stat.S_ISDIR(hooks_mode):
         _remove_owned_copied_tree(
             hooks_dir,
             owned_hooks,
@@ -3369,7 +3524,8 @@ def uninstall_antigravity(
     # MIN-04 & F-01: remove only installer-owned skills (copied + legacy links + wrapped + commands)
     # and preserve user-owned skills.
     skills_dir = destination / "skills"
-    if skills_dir.is_dir() and not skills_dir.is_symlink():
+    skills_mode = _lstat_mode(skills_dir)
+    if skills_mode is not None and stat.S_ISDIR(skills_mode):
         for entry in sorted(skills_dir.iterdir(), key=lambda p: p.name):
             if _is_owned_skill_link(entry, source_roots):
                 entry.unlink()

@@ -30,7 +30,7 @@ from typing import Any, Callable, Iterator, Mapping
 
 from ..runtime.decode import scrub_surrogates
 from . import board_journal
-from .board_journal import _scrub_json_surrogates
+from .board_journal import _is_foreign_owner, _scrub_json_surrogates
 
 FILE_MODE = 0o600
 DIR_MODE = 0o700
@@ -551,6 +551,8 @@ def _check_regular(fd: int, label: str) -> None:
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode):
         raise BoardError("unsafe_state", f"{label} must be a regular file")
+    if _is_foreign_owner(info):
+        raise BoardError("unsafe_state", f"{label} must be owned by the current user")
     if stat.S_IMODE(info.st_mode) & 0o7077:
         raise BoardError("unsafe_state", f"{label} permissions must be 0600")
 
@@ -592,6 +594,10 @@ def _project_directory(
                 info = os.fstat(next_fd)
                 if not stat.S_ISDIR(info.st_mode):
                     raise BoardError("unsafe_state", f"board component is not a directory: {part}")
+                if _is_foreign_owner(info):
+                    raise BoardError(
+                        "unsafe_state", f"board directory must be owned by the current user: {part}"
+                    )
                 if created_part and stat.S_IMODE(info.st_mode) != DIR_MODE:
                     try:
                         os.fchmod(next_fd, DIR_MODE)
@@ -642,7 +648,7 @@ def _read_state(
         raise BoardError("malformed_state", "board state exceeds the 32 MiB limit")
     try:
         decoded = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise BoardError("malformed_state", "board state is not valid UTF-8 JSON") from exc
     return _validate_state(decoded, canonical_path, project_id, namespace=namespace)
 

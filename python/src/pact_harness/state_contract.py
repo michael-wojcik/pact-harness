@@ -9,12 +9,15 @@ change reviewed with the table (P3 design section 1, rule b).
 from __future__ import annotations
 
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
 from .paths import (
-    _expanded as _expand_tilde,
+    _resolve_raw_env_override,
+    expand_tilde_path_strict,
+    is_symlink_strict,
     is_temp_root,
     resolve_backlog_dir,
     resolve_compat_root,
@@ -334,16 +337,22 @@ class Resolved:
 
 def _kind(path: Path) -> tuple[bool, str, str | None]:
     """Classify a path without following the final symlink for the kind."""
-    if path.is_symlink():
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False, "missing", None
+    except (OSError, ValueError):
+        return False, "unreadable", None
+    if stat.S_ISLNK(st.st_mode):
         try:
             return True, "symlink", str(_resolve_reject_eloop(path))
         except (OSError, RuntimeError, ValueError):
             return True, "symlink", None
-    if path.is_file():
+    if stat.S_ISREG(st.st_mode):
         return True, "file", None
-    if path.is_dir():
+    if stat.S_ISDIR(st.st_mode):
         return True, "directory", None
-    return False, "missing", None
+    return True, "other", None
 
 
 def resolved_compat_writes(
@@ -363,10 +372,15 @@ def resolved_compat_writes(
     resolved_home = resolve_safe_home(env=environ, home=home)
     base = Path.cwd() if cwd is None else Path(cwd)
     project = _project_dir(environ, base, resolved_home)
-    test_memory_text = (environ.get("PACT_TEST_MEMORY_DIR") or "").strip()
+    raw_test_memory = environ.get("PACT_TEST_MEMORY_DIR")
+    test_memory_text = (
+        _resolve_raw_env_override(raw_test_memory, "PACT_TEST_MEMORY_DIR")
+        if raw_test_memory is not None
+        else None
+    )
     memory_dir = (
-        _expand(test_memory_text, resolved_home)
-        if test_memory_text
+        expand_tilde_path_strict(test_memory_text, env=environ, home=resolved_home)
+        if test_memory_text is not None
         else resolve_memory_dir(home=resolved_home)
     )
     paths = {
@@ -387,12 +401,21 @@ def resolved_compat_writes(
 
 def _expand(value: str, home: Path) -> Path:
     """Expand ~ against the caller-supplied home, not the process environment."""
-    return _expand_tilde(value, home)
+    return expand_tilde_path_strict(value, home=home)
 
 
 def _project_dir(environ: Mapping[str, str], cwd: Path, home: Path) -> Path:
-    text = (environ.get("CLAUDE_PROJECT_DIR") or "").strip()
-    return _expand(text, home) if text else cwd
+    raw_project = environ.get("CLAUDE_PROJECT_DIR")
+    text = (
+        _resolve_raw_env_override(raw_project, "CLAUDE_PROJECT_DIR")
+        if raw_project is not None
+        else None
+    )
+    return (
+        expand_tilde_path_strict(text, env=environ, home=home)
+        if text is not None
+        else cwd
+    )
 
 
 def resolve_row(
@@ -538,54 +561,130 @@ def contract_problems(
     pinned = resolve_memory_dir(home=resolved_home) / "memory.db"
     # S2: a symlinked canonical path puts the store outside PACT_HOME while the
     # compat link still resolves, so equality alone would stay green.
-    if memory_dir.is_symlink():
+    memory_dir_unreadable = False
+    try:
+        memory_dir_is_sym = is_symlink_strict(memory_dir)
+    except (OSError, ValueError) as exc:
+        memory_dir_is_sym = False
+        memory_dir_unreadable = True
+        problems.append(
+            "memory_canonical_unreadable: cannot inspect canonical memory "
+            f"directory ({memory_dir}): {exc}"
+        )
+    if memory_dir_is_sym:
         problems.append(
             "memory_canonical_symlinked: the canonical memory directory is a "
             f"symlink ({memory_dir}); the canonical store must live under PACT_HOME"
         )
-    if canonical.is_symlink():
-        problems.append(
-            "memory_canonical_symlinked: the canonical store path is a symlink "
-            f"({canonical}); the canonical store must be a regular file"
-        )
-    if canonical.is_file() and not canonical.is_symlink() and not _inside(canonical, state):
+
+    canonical_is_sym = False
+    canonical_is_file = False
+    if not memory_dir_unreadable:
+        try:
+            canonical_is_sym = is_symlink_strict(canonical)
+        except (OSError, ValueError) as exc:
+            problems.append(
+                "memory_canonical_unreadable: cannot inspect canonical store "
+                f"path ({canonical}): {exc}"
+            )
+        else:
+            if canonical_is_sym:
+                problems.append(
+                    "memory_canonical_symlinked: the canonical store path is a symlink "
+                    f"({canonical}); the canonical store must be a regular file"
+                )
+            else:
+                try:
+                    canonical_st = os.lstat(canonical)
+                except (FileNotFoundError, NotADirectoryError):
+                    canonical_st = None
+                except (OSError, ValueError) as exc:
+                    canonical_st = None
+                    problems.append(
+                        "memory_canonical_unreadable: cannot inspect canonical store "
+                        f"path ({canonical}): {exc}"
+                    )
+                if canonical_st is not None and stat.S_ISREG(canonical_st.st_mode):
+                    canonical_is_file = True
+
+    if canonical_is_file and not canonical_is_sym and not _inside(canonical, state):
         problems.append(
             "memory_canonical_outside_pact_home: the canonical store resolves "
             f"outside PACT_HOME ({_safe_resolve_str(canonical)} is not under {_safe_resolve_str(state)})"
         )
-    if pinned.is_symlink():
-        try:
-            pinned_target = _resolve_reject_eloop(pinned)
-        except (OSError, RuntimeError, ValueError):
-            pinned_target = None
-        if pinned_target is not None and not _inside(pinned_target, state):
-            problems.append(
-                "memory_compat_target_outside_pact_home: the pinned compat symlink "
-                f"resolves outside PACT_HOME ({pinned_target} is not under "
-                f"{_safe_resolve_str(state)})"
-            )
-        elif pinned_target is None or not pinned.exists():
-            problems.append(
-                "memory_compat_target_missing: the pinned compat symlink is "
-                f"dangling ({pinned} -> {pinned_target}); the canonical store is gone"
-            )
-        elif canonical.is_file():
-            try:
-                resolved_canonical = _resolve_reject_eloop(canonical)
-            except (OSError, RuntimeError, ValueError):
-                resolved_canonical = None
-            if resolved_canonical is None or pinned_target != resolved_canonical:
-                problems.append(
-                    "memory_compat_symlink_missing: the canonical store exists at "
-                    f"{canonical} but {pinned} does not resolve to it"
-                )
-    elif canonical.is_file():
+
+    try:
+        pinned_is_sym = is_symlink_strict(pinned)
+    except (OSError, ValueError) as exc:
         problems.append(
-            "memory_compat_symlink_missing: the canonical store exists at "
-            f"{canonical} but {pinned} is not a symlink to it"
+            "memory_compat_unreadable: cannot inspect pinned compat path "
+            f"({pinned}): {exc}"
         )
-    test_memory_text = (environ.get("PACT_TEST_MEMORY_DIR") or "").strip()
-    if test_memory_text and not is_temp_root(state):
+    else:
+        if pinned_is_sym:
+            pinned_target: Path | None = None
+            pinned_resolve_err: Exception | None = None
+            try:
+                pinned_target = _resolve_reject_eloop(pinned)
+            except PermissionError as exc:
+                pinned_resolve_err = exc
+            except (OSError, RuntimeError, ValueError):
+                pinned_target = None
+            if pinned_resolve_err is not None:
+                problems.append(
+                    "memory_compat_unreadable: cannot resolve pinned compat symlink "
+                    f"({pinned}): {pinned_resolve_err}"
+                )
+            elif pinned_target is not None and not _inside(pinned_target, state):
+                problems.append(
+                    "memory_compat_target_outside_pact_home: the pinned compat symlink "
+                    f"resolves outside PACT_HOME ({pinned_target} is not under "
+                    f"{_safe_resolve_str(state)})"
+                )
+            else:
+                pinned_target_exists = False
+                pinned_target_err: Exception | None = None
+                if pinned_target is not None:
+                    try:
+                        os.stat(pinned)
+                        pinned_target_exists = True
+                    except (FileNotFoundError, NotADirectoryError):
+                        pinned_target_exists = False
+                    except (OSError, ValueError) as exc:
+                        pinned_target_err = exc
+                if pinned_target_err is not None:
+                    problems.append(
+                        "memory_compat_unreadable: cannot inspect pinned compat "
+                        f"target ({pinned} -> {pinned_target}): {pinned_target_err}"
+                    )
+                elif pinned_target is None or not pinned_target_exists:
+                    problems.append(
+                        "memory_compat_target_missing: the pinned compat symlink is "
+                        f"dangling ({pinned} -> {pinned_target}); the canonical store is gone"
+                    )
+                elif canonical_is_file:
+                    try:
+                        resolved_canonical = _resolve_reject_eloop(canonical)
+                    except (OSError, RuntimeError, ValueError):
+                        resolved_canonical = None
+                    if resolved_canonical is None or pinned_target != resolved_canonical:
+                        problems.append(
+                            "memory_compat_symlink_missing: the canonical store exists at "
+                            f"{canonical} but {pinned} does not resolve to it"
+                        )
+        elif canonical_is_file:
+            problems.append(
+                "memory_compat_symlink_missing: the canonical store exists at "
+                f"{canonical} but {pinned} is not a symlink to it"
+            )
+
+    raw_test_memory = environ.get("PACT_TEST_MEMORY_DIR")
+    test_memory_text = (
+        _resolve_raw_env_override(raw_test_memory, "PACT_TEST_MEMORY_DIR")
+        if raw_test_memory is not None
+        else None
+    )
+    if test_memory_text is not None and not is_temp_root(state):
         problems.append(
             "test_memory_dir_outside_temp_root: PACT_TEST_MEMORY_DIR is a "
             "test-only override and must be paired with a throwaway PACT_HOME "

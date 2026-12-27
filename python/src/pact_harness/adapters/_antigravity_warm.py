@@ -36,6 +36,7 @@ from ..engine import (
 )
 from ..paths import (
     resolve_plugin_root,
+    resolve_reject_eloop,
     resolve_safe_home,
     resolve_state_root,
 )
@@ -545,10 +546,10 @@ def _plugin_roots_match(recorded: Any, expected_plugin_root: Path) -> bool:
     if not isinstance(recorded, str) or not recorded.strip():
         return False
     try:
-        expected = str(Path(expected_plugin_root).resolve())
+        expected = str(resolve_reject_eloop(Path(expected_plugin_root)))
         if recorded == expected:
             return True
-        return str(Path(recorded).resolve()) == expected
+        return str(resolve_reject_eloop(Path(recorded))) == expected
     except (OSError, RuntimeError, ValueError):
         return False
 

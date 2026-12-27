@@ -275,7 +275,7 @@ def load_matrix(path: Path) -> GateMatrix:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise GateMatrixError(f"gate matrix missing: {path}") from exc
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError) as exc:
         raise GateMatrixError(f"gate matrix unreadable: {path}: {exc}") from exc
     return matrix_from_dict(raw, source=path)
 

@@ -1462,7 +1462,7 @@ def _handle_hook_with_ack(
             except UnsafeStatePathError as exc:
                 _stderr_log(err_stream, f"pact-antigravity: pending queue refused: {exc}")
                 pending_steps = []
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 _stderr_log(err_stream, f"pact-antigravity: pending queue error: {exc}")
                 pending_steps = []
             board_steps, board_ack = _drain_board_messages(
@@ -1601,7 +1601,7 @@ def _handle_hook_with_ack(
         except UnsafeStatePathError as exc:
             _stderr_log(err_stream, f"pact-antigravity: pending queue refused: {exc}")
             steps = []
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             _stderr_log(err_stream, f"pact-antigravity: pending queue error: {exc}")
             steps = []
 
@@ -2742,7 +2742,7 @@ def run_cli_hook(
     else:
         try:
             payload = json.loads(raw_stdin)
-        except (json.JSONDecodeError, RecursionError) as exc:
+        except (ValueError, RecursionError) as exc:
             detail = f"malformed stdin JSON: {exc}"
             _stderr_log(err_stream, f"pact-antigravity: {detail}")
             if is_pretooluse_hint:

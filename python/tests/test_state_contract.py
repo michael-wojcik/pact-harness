@@ -789,3 +789,166 @@ def test_cycle52_r52_n1_tilde_double_slash_contained_in_home(
     for bad_cand in (sc_missing_up, sc_sym_bypass):
         assert state_contract._inside(bad_cand, sc_loop_dir) is False
         assert state_contract._inside(sc_loop_dir / "okdir", bad_cand) is False
+
+    # 6) COLD-R112-N2: CLAUDE_PROJECT_DIR and PACT_TEST_MEMORY_DIR preserve trailing POSIX ASCII
+    #    spaces, treat empty/ASCII-spaces as unset, and reject NUL/control/non-ASCII-ws/surrogates/leading-space.
+    trail_proj = tmp_path / "proj-trailing "
+    trail_mem = tmp_path / "mem-trailing "
+    trail_env = {
+        "CLAUDE_PROJECT_DIR": str(trail_proj),
+        "PACT_TEST_MEMORY_DIR": str(trail_mem),
+    }
+    trail_writes = state_contract.resolved_compat_writes(
+        env=trail_env, home=fake_home, cwd=tmp_path
+    )
+    assert trail_writes["project-memory"].path == trail_proj / ".claude" / "CLAUDE.md"
+    assert trail_writes["memory-db"].path == trail_mem / "memory.db"
+    assert state_contract.resolve_row(
+        "project memory", state_root=state, env=trail_env, home=fake_home, cwd=tmp_path
+    ) == (trail_proj / ".claude" / "CLAUDE.md",)
+
+    tilde_trail_writes = state_contract.resolved_compat_writes(
+        env={"CLAUDE_PROJECT_DIR": "~/proj ", "PACT_TEST_MEMORY_DIR": "~/mem "},
+        home=fake_home,
+        cwd=tmp_path,
+    )
+    assert tilde_trail_writes["project-memory"].path == fake_home / "proj " / ".claude" / "CLAUDE.md"
+    assert tilde_trail_writes["memory-db"].path == fake_home / "mem " / "memory.db"
+
+    blank_env_writes = state_contract.resolved_compat_writes(
+        env={"CLAUDE_PROJECT_DIR": "   ", "PACT_TEST_MEMORY_DIR": "   "},
+        home=fake_home,
+        cwd=tmp_path,
+    )
+    assert blank_env_writes["project-memory"].path == tmp_path / ".claude" / "CLAUDE.md"
+    assert blank_env_writes["memory-db"].path == fake_home / ".claude" / "pact-memory" / "memory.db"
+    assert (
+        state_contract.contract_problems(
+            state_root=Path("/non-temp-state-r112"),
+            env={"PACT_TEST_MEMORY_DIR": "   "},
+            home=fake_home,
+            cwd=tmp_path,
+        )
+        == []
+    )
+    non_temp_trail_problems = state_contract.contract_problems(
+        state_root=Path("/non-temp-state-r112"),
+        env={"PACT_TEST_MEMORY_DIR": "~/mem "},
+        home=fake_home,
+        cwd=tmp_path,
+    )
+    assert any("test_memory_dir_outside_temp_root:" in p for p in non_temp_trail_problems)
+
+    for bad_env_var in ("CLAUDE_PROJECT_DIR", "PACT_TEST_MEMORY_DIR"):
+        for bad_env_val in (
+            "/tmp/bad\x00path",
+            "/tmp/bad\x1bpath",
+            "/tmp/bad\u00a0path",
+            "/tmp/bad\ud800path",
+            " /tmp/leading-space",
+        ):
+            with pytest.raises(ValueError):
+                state_contract.resolved_compat_writes(
+                    env={bad_env_var: bad_env_val}, home=fake_home, cwd=tmp_path
+                )
+            if bad_env_var == "CLAUDE_PROJECT_DIR":
+                with pytest.raises(ValueError):
+                    state_contract.resolve_row(
+                        "project memory",
+                        state_root=state,
+                        env={bad_env_var: bad_env_val},
+                        home=fake_home,
+                        cwd=tmp_path,
+                    )
+            else:
+                with pytest.raises(ValueError):
+                    state_contract.contract_problems(
+                        state_root=state,
+                        env={bad_env_var: bad_env_val},
+                        home=fake_home,
+                        cwd=tmp_path,
+                    )
+
+    # 7) R112-SEC-N3: _kind() and contract_problems() use os.lstat/is_symlink_strict so Py3.14
+    #    EACCES/ELOOP cannot fail open as missing.
+    r112_sc_dir = tmp_path / "r112-sec-n3"
+    r112_sc_dir.mkdir(mode=0o700)
+    r112_reg = r112_sc_dir / "regfile"
+    r112_reg.write_text("x\n", encoding="utf-8")
+    r112_sub = r112_sc_dir / "subdir"
+    r112_sub.mkdir(mode=0o700)
+    r112_sym = r112_sc_dir / "symentry"
+    r112_sym.symlink_to(r112_reg)
+
+    r112_locked_mem_state = r112_sc_dir / "locked-mem-state"
+    r112_locked_mem_dir = r112_locked_mem_state / "memory"
+    r112_locked_mem_dir.mkdir(parents=True)
+    (r112_locked_mem_dir / "memory.db").write_text("db\n", encoding="utf-8")
+
+    r112_locked_pin_home = r112_sc_dir / "locked-pin-home"
+    r112_locked_pin_dir = r112_locked_pin_home / ".claude" / "pact-memory"
+    r112_locked_pin_dir.mkdir(parents=True)
+    (r112_locked_pin_dir / "memory.db").write_text("pin\n", encoding="utf-8")
+
+    r112_locked_target_home = r112_sc_dir / "locked-target-home"
+    (r112_locked_target_home / ".claude" / "pact-memory").mkdir(parents=True)
+    (r112_locked_target_home / ".claude" / "pact-memory" / "memory.db").symlink_to(
+        r112_locked_mem_dir / "memory.db"
+    )
+
+    os.chmod(r112_locked_mem_dir, 0o000)
+    os.chmod(r112_locked_pin_dir, 0o000)
+    try:
+        with monkeypatch.context() as mp_n3:
+            mp_n3.setattr(Path, "is_symlink", lambda self: False)
+            mp_n3.setattr(Path, "is_file", lambda self: False)
+            mp_n3.setattr(Path, "is_dir", lambda self: False)
+            mp_n3.setattr(Path, "exists", lambda self: False)
+
+            assert state_contract._kind(r112_sc_dir / "absent") == (False, "missing", None)
+            assert state_contract._kind(r112_reg / "child") == (False, "missing", None)
+            assert state_contract._kind(r112_reg) == (True, "file", None)
+            assert state_contract._kind(r112_sub) == (True, "directory", None)
+            assert state_contract._kind(r112_sym) == (True, "symlink", str(r112_reg.resolve()))
+            assert state_contract._kind(sc_loop_dir / "a" / "child") == (False, "unreadable", None)
+
+            eloop_canon_probs = state_contract.contract_problems(
+                state_root=sc_loop_dir / "a" / "state", env={}, home=fake_home
+            )
+            assert any(p.startswith("memory_canonical_unreadable:") for p in eloop_canon_probs), (
+                eloop_canon_probs
+            )
+            eloop_pin_probs = state_contract.contract_problems(
+                state_root=state, env={}, home=sc_loop_dir / "a" / "home"
+            )
+            assert any(p.startswith("memory_compat_unreadable:") for p in eloop_pin_probs), (
+                eloop_pin_probs
+            )
+
+            if os.geteuid() != 0:
+                assert state_contract._kind(r112_locked_mem_dir / "memory.db") == (
+                    False,
+                    "unreadable",
+                    None,
+                )
+                eacces_canon_probs = state_contract.contract_problems(
+                    state_root=r112_locked_mem_state, env={}, home=fake_home
+                )
+                assert any(
+                    p.startswith("memory_canonical_unreadable:") for p in eacces_canon_probs
+                ), eacces_canon_probs
+                eacces_pin_probs = state_contract.contract_problems(
+                    state_root=state, env={}, home=r112_locked_pin_home
+                )
+                assert any(
+                    p.startswith("memory_compat_unreadable:") for p in eacces_pin_probs
+                ), eacces_pin_probs
+                eacces_target_probs = state_contract.contract_problems(
+                    state_root=r112_locked_mem_state, env={}, home=r112_locked_target_home
+                )
+                assert any(
+                    p.startswith("memory_compat_unreadable:") for p in eacces_target_probs
+                ), eacces_target_probs
+    finally:
+        os.chmod(r112_locked_mem_dir, 0o700)
+        os.chmod(r112_locked_pin_dir, 0o700)

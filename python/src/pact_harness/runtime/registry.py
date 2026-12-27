@@ -29,6 +29,9 @@ HOOKS_JSON_RELATIVE = Path("hooks/hooks.json")
 #: The token every hook command uses to name its script.
 ROOT_TOKEN = "${CLAUDE_PLUGIN_ROOT}/"
 
+#: Maximum allowed per-hook timeout in seconds (must stay >= vendored hooks.json max 600s).
+MAX_HOOK_TIMEOUT_S = 3600.0
+
 
 class RegistryError(PactHarnessError):
     """The vendored hook registry is missing or malformed."""
@@ -116,9 +119,9 @@ def _parse_group(raw_group: Any, index: int) -> HookGroup:
                 raise RegistryError(
                     f"hooks.json: group {index} command {command_index} timeout overflows float"
                 ) from exc
-            if not math.isfinite(timeout_s):
+            if not math.isfinite(timeout_s) or timeout_s <= 0 or timeout_s > MAX_HOOK_TIMEOUT_S:
                 raise RegistryError(
-                    f"hooks.json: group {index} command {command_index} timeout must be finite"
+                    f"hooks.json: group {index} command {command_index} timeout must be a finite number in (0, {MAX_HOOK_TIMEOUT_S:g}]"
                 )
         commands.append(
             HookCommand(

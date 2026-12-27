@@ -363,7 +363,7 @@ def _schema_problems() -> list[str]:
                 f"contract schema missing: {_sanitize_path_display(str(path), bound=512)}"
             )
             continue
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             problems.append(
                 f"contract schema unreadable: {_sanitize_path_display(str(path), bound=512)}: "
                 f"{_sanitize_diagnostic_text(str(exc), bound=240)}"
@@ -476,7 +476,7 @@ def _read_wake_ledger_file(path: Path, now: datetime, team: str) -> dict[str, An
                     continue
                 try:
                     record = json.loads(text)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     continue
                 if not isinstance(record, dict):
                     continue
@@ -3138,7 +3138,7 @@ def _cmd_event(args: argparse.Namespace) -> int:
     raw = sys.stdin.read()
     try:
         payload = json.loads(raw)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         _safe_print(
             f"pact: event stdin is not JSON: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
             file=sys.stderr,
@@ -3660,7 +3660,7 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     raw = sys.stdin.read()
     try:
         frame = json.loads(raw)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         _safe_print(
             f"pact: stdin is not JSON: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
             file=sys.stderr,

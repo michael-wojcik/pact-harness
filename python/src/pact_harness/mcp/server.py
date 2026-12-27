@@ -159,12 +159,13 @@ class McpServer:
                 continue
             try:
                 payload = json.loads(line)
-            except (json.JSONDecodeError, RecursionError) as exc:
-                detail = (
-                    exc.msg
-                    if isinstance(exc, json.JSONDecodeError)
-                    else "maximum nesting depth exceeded"
-                )
+            except (ValueError, RecursionError) as exc:
+                if isinstance(exc, json.JSONDecodeError):
+                    detail = exc.msg
+                elif isinstance(exc, RecursionError):
+                    detail = "maximum nesting depth exceeded"
+                else:
+                    detail = str(exc) or "invalid JSON value"
                 safe_response = _scrub_json_surrogates(
                     _error(None, -32700, f"Parse error: {detail}")
                 )

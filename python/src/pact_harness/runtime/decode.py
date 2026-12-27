@@ -395,7 +395,7 @@ def _parse(stdout: bytes) -> tuple[dict[str, Any] | None, bool]:
         return None, True
     try:
         parsed = json.loads(text)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return None, False
     if not isinstance(parsed, dict):
         return None, False

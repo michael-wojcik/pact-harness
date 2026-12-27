@@ -1050,7 +1050,7 @@ def load_bridge_config(
     raw_text = raw_bytes.decode("utf-8")
     try:
         data = json.loads(raw_text)
-    except (json.JSONDecodeError, RecursionError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError(
             f"invalid JSON in {_safe_path_text(config_path)}: {scrub_surrogates(str(exc))}"
         ) from exc

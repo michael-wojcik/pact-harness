@@ -27,6 +27,7 @@ try:
 except ImportError:  # pragma: no cover -- non-POSIX fallback
     fcntl = None  # type: ignore[assignment]
 
+from ..paths import is_symlink_strict
 from ..runtime.decode import (
     CONTEXT_MAX_CHARS,
     SYSTEM_MESSAGE_MAX_CHARS,
@@ -688,10 +689,22 @@ def _read_json_safe(
 ) -> dict[str, Any] | None:
     """Read a regular bounded JSON object file without following symlinks, else None."""
     if dir_fd is None:
-        if path.is_symlink():
+        try:
+            is_sym = is_symlink_strict(path)
+        except (OSError, ValueError) as exc:
+            raise UnsafeStatePathError(
+                f"refusing unreadable state file {path}: {exc}"
+            ) from exc
+        if is_sym:
             raise UnsafeStatePathError(f"refusing symlinked state file: {path}")
-        if not path.exists():
+        try:
+            os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
             return None
+        except (OSError, ValueError) as exc:
+            raise UnsafeStatePathError(
+                f"refusing unreadable state file {path}: {exc}"
+            ) from exc
     try:
         raw_bytes = _open_read_regular_safe(path, max_bytes=max_bytes, dir_fd=dir_fd)
     except FileNotFoundError:
@@ -934,7 +947,7 @@ def _drain_pending_steps_with_ack(
             continue
         try:
             parsed = json.loads(text)
-        except (json.JSONDecodeError, RecursionError):
+        except (ValueError, RecursionError):
             continue
         validated = _validate_and_sanitize_step(parsed)
         if validated is not None:

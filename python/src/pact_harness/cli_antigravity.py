@@ -1236,7 +1236,7 @@ def _validate_antigravity_mcp_env(
                     f"directory: {_sanitize_path_display(entry, bound=240)}"
                 )
             try:
-                resolved_entry = entry_path.resolve()
+                resolved_entry = _resolve_reject_eloop(entry_path)
             except (OSError, RuntimeError, ValueError) as exc:
                 return (
                     "mcp_config.json pact server PYTHONPATH entry cannot be resolved: "
@@ -1296,8 +1296,8 @@ def _validate_antigravity_mcp_env(
             )
         if plugin_dir is not None:
             try:
-                resolved_pr = pr_path.resolve()
-                resolved_plugin = plugin_dir.resolve()
+                resolved_pr = _resolve_reject_eloop(pr_path)
+                resolved_plugin = _resolve_reject_eloop(plugin_dir)
             except (OSError, RuntimeError, ValueError) as exc:
                 return (
                     "mcp_config.json pact server ANTIGRAVITY_PLUGIN_ROOT cannot be resolved: "
@@ -1465,7 +1465,7 @@ def _probe_antigravity_mcp_server(
     for line in completed.stdout.splitlines()[:100]:
         try:
             value = json.loads(line)
-        except (json.JSONDecodeError, RecursionError):
+        except (ValueError, RecursionError):
             continue
         if isinstance(value, dict):
             responses.append(value)
@@ -1676,12 +1676,12 @@ def _is_plugin_hook_shim_token(tok: str, plugin_dir: Path) -> bool:
     if norm_path == expected_raw:
         return True
     try:
-        resolved_plugin_dir = plugin_dir.resolve()
+        resolved_plugin_dir = _resolve_reject_eloop(plugin_dir)
         candidate_plugin_dir = norm_path.parent.parent
         if candidate_plugin_dir == resolved_plugin_dir:
             return True
         if (
-            candidate_plugin_dir.resolve() == resolved_plugin_dir
+            _resolve_reject_eloop(candidate_plugin_dir) == resolved_plugin_dir
             and _has_only_trusted_mount_symlinks(candidate_plugin_dir)
         ):
             return True

@@ -36,7 +36,6 @@ from ..paths import (
     resolve_safe_home,
 )
 from ..runtime.decode import scrub_surrogates, strip_format_controls
-from .generic import vendored_skills
 from .modes import MODES
 
 
@@ -432,9 +431,121 @@ def _resolve_contained_asset(asset: Path, source_skill_dir: Path) -> Path:
     return resolved_asset
 
 
+def _lstat_mode(path: Path) -> int | None:
+    """Return ``os.lstat(path).st_mode`` or ``None`` if absent/unreadable (non-following cleanup)."""
+    try:
+        return os.lstat(path).st_mode
+    except (OSError, ValueError):
+        return None
+
+
+def _lstat_or_none(
+    path: Path,
+    label: str = "path",
+    *,
+    action: str = "inspect",
+    allow_not_a_dir: bool = False,
+) -> os.stat_result | None:
+    """Return ``os.lstat(path)`` or ``None`` if absent, failing closed on ``EACCES``/``ELOOP``/other errors."""
+    try:
+        return os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except NotADirectoryError as exc:
+        if allow_not_a_dir:
+            return None
+        raise AntigravityInstallError(
+            f"{_sanitize_note_text(path)} is invalid ({_sanitize_note_text(exc)}); "
+            f"refusing to {action} {label}"
+        ) from exc
+    except (OSError, ValueError) as exc:
+        raise AntigravityInstallError(
+            f"{_sanitize_note_text(path)} is invalid ({_sanitize_note_text(exc)}); "
+            f"refusing to {action} {label}"
+        ) from exc
+
+
+def _stat_or_none(
+    path: Path,
+    label: str = "path",
+    *,
+    action: str = "inspect",
+    allow_not_a_dir: bool = False,
+) -> os.stat_result | None:
+    """Return ``os.stat(path)`` (following symlinks) or ``None`` if absent, failing closed on errors."""
+    try:
+        return os.stat(path)
+    except FileNotFoundError:
+        return None
+    except NotADirectoryError as exc:
+        if allow_not_a_dir:
+            return None
+        raise AntigravityInstallError(
+            f"{_sanitize_note_text(path)} is invalid ({_sanitize_note_text(exc)}); "
+            f"refusing to {action} {label}"
+        ) from exc
+    except (OSError, ValueError) as exc:
+        raise AntigravityInstallError(
+            f"{_sanitize_note_text(path)} is invalid ({_sanitize_note_text(exc)}); "
+            f"refusing to {action} {label}"
+        ) from exc
+
+
+def _assert_dir_searchable(
+    path: Path,
+    label: str = "directory",
+    *,
+    action: str = "inspect",
+) -> None:
+    """Verify an existing directory is searchable (catches ``chmod 0000`` even when empty)."""
+    probe = os.path.join(os.fspath(path), ".")
+    try:
+        os.lstat(probe)
+    except (OSError, ValueError) as exc:
+        raise AntigravityInstallError(
+            f"{_sanitize_note_text(path)} is invalid ({_sanitize_note_text(exc)}); "
+            f"refusing to {action} {label}"
+        ) from exc
+
+
+def _is_real_dir_strict(path: Path, label: str = "directory") -> bool:
+    """Return True iff ``path`` exists as a real non-symlink directory; fail closed on ``EACCES``/``ELOOP``."""
+    st = _lstat_or_none(path, label)
+    return st is not None and stat.S_ISDIR(st.st_mode)
+
+
+def _is_real_file_strict(path: Path, label: str = "file") -> bool:
+    """Return True iff ``path`` exists as a real non-symlink regular file; fail closed on ``EACCES``/``ELOOP``."""
+    st = _lstat_or_none(path, label)
+    return st is not None and stat.S_ISREG(st.st_mode)
+
+
+def _stat_is_dir_strict(path: Path, label: str = "directory") -> bool:
+    """Return True iff ``path`` resolves to a directory via ``os.stat``; fail closed on ``EACCES``/``ELOOP``."""
+    st = _stat_or_none(path, label)
+    return st is not None and stat.S_ISDIR(st.st_mode)
+
+
+def _stat_is_file_strict(path: Path, label: str = "file") -> bool:
+    """Return True iff ``path`` resolves to a regular file via ``os.stat``; fail closed on ``EACCES``/``ELOOP``."""
+    st = _stat_or_none(path, label)
+    return st is not None and stat.S_ISREG(st.st_mode)
+
+
+def _iterdir_strict(path: Path, label: str = "directory") -> list[Path]:
+    """Return sorted directory entries of ``path``, raising ``AntigravityInstallError`` on OS errors."""
+    try:
+        return sorted(path.iterdir(), key=lambda entry: entry.name)
+    except (OSError, ValueError) as exc:
+        raise AntigravityInstallError(
+            f"cannot inspect {label} {_sanitize_note_text(path)}: {_sanitize_note_text(exc)}"
+        ) from exc
+
+
 def _is_owned_skill_link(link: Path, roots: Sequence[Path]) -> bool:
     """Whether ``link`` is a symlink pointing inside one of our vendored skills trees."""
-    if not link.is_symlink():
+    link_mode = _lstat_mode(link)
+    if link_mode is None or not stat.S_ISLNK(link_mode):
         return False
     try:
         resolved = _resolve_reject_eloop(link)
@@ -458,14 +569,21 @@ def _is_owned_wrapped_vendored_dir(
     """Whether ``skill_path`` is a wrapped vendored skill directory created by this installer."""
     if skill_name not in previous_wrapped:
         return False
-    if skill_path.is_symlink() or not skill_path.is_dir():
+    skill_st = _lstat_or_none(skill_path, "vendored skill directory")
+    if skill_st is None or not stat.S_ISDIR(skill_st.st_mode):
         return False
     refs_dir = skill_path / "references"
-    if refs_dir.is_symlink() or not refs_dir.is_dir():
+    refs_st = _lstat_or_none(refs_dir, "vendored skill references directory")
+    if refs_st is None or not stat.S_ISDIR(refs_st.st_mode):
         return False
     for candidate_name in ("full.md", "full-skill.md"):
         candidate = refs_dir / candidate_name
-        if candidate.is_symlink() and _is_owned_skill_link(candidate, roots):
+        cand_st = _lstat_or_none(candidate, "vendored skill full reference")
+        if (
+            cand_st is not None
+            and stat.S_ISLNK(cand_st.st_mode)
+            and _is_owned_skill_link(candidate, roots)
+        ):
             return True
     return False
 
@@ -932,9 +1050,14 @@ def _assert_contained_destination(
 
 def _ensure_contained_dirs(base: Path, rel_parts: tuple[str, ...]) -> Path:
     """Create ``base`` and each relative component cleanly, refusing any symlinks."""
-    if not base.exists():
+    base_st = _lstat_or_none(base, "destination base", action="modify")
+    if base_st is None:
         base.mkdir(parents=True, exist_ok=True)
-    elif not base.is_dir():
+    elif stat.S_ISLNK(base_st.st_mode):
+        raise AntigravityInstallError(
+            f"{_sanitize_note_text(base)} is a symlink; refusing to install through a symlinked path"
+        )
+    elif not stat.S_ISDIR(base_st.st_mode):
         raise AntigravityInstallError(f"{base} exists and is not a directory")
     current = base
     for part in rel_parts:
@@ -943,19 +1066,23 @@ def _ensure_contained_dirs(base: Path, rel_parts: tuple[str, ...]) -> Path:
     return _assert_contained_destination(base, rel_parts, action="install")
 
 
-def _assert_absent_or_real_dir(path: Path, label: str) -> bool:
-    """Ensure ``path`` is either absent or a real non-symlink directory (R06-N4, R111-SEC-M1)."""
-    _assert_not_symlink(path, label)
-    try:
-        st = os.lstat(path)
-    except (FileNotFoundError, NotADirectoryError):
+def _assert_absent_or_real_dir(
+    path: Path,
+    label: str,
+    *,
+    allow_owned_skill_roots: Sequence[Path] | None = None,
+) -> bool:
+    """Ensure ``path`` is either absent or a real non-symlink directory (R06-N4, R111-SEC-M1, R112-SEC-M2)."""
+    st = _lstat_or_none(path, label, action="modify")
+    if st is None:
         return False
-    except (OSError, ValueError) as exc:
-        raise AntigravityInstallError(
-            f"{_sanitize_note_text(path)} is invalid ({_sanitize_note_text(exc)}); "
-            f"refusing to modify {label}"
-        ) from exc
     if stat.S_ISLNK(st.st_mode):
+        if allow_owned_skill_roots is not None:
+            if _is_owned_skill_link(path, allow_owned_skill_roots):
+                return False
+            raise AntigravityInstallError(
+                f"{_sanitize_note_text(path)} is a foreign symlink; refusing to overwrite"
+            )
         raise AntigravityInstallError(
             f"{_sanitize_note_text(path)} is a symlink; refusing to modify a symlinked {label}"
         )
@@ -963,21 +1090,15 @@ def _assert_absent_or_real_dir(path: Path, label: str) -> bool:
         raise AntigravityInstallError(
             f"{_sanitize_note_text(path)} exists and is not a directory; refusing to overwrite {label}"
         )
+    _assert_dir_searchable(path, label, action="modify")
     return True
 
 
 def _assert_absent_or_non_dir_file(path: Path, label: str) -> None:
-    """Ensure ``path`` is not a symlink and not a directory (R111-SEC-M1)."""
-    _assert_not_symlink(path, label)
-    try:
-        st = os.lstat(path)
-    except (FileNotFoundError, NotADirectoryError):
+    """Ensure ``path`` is not a symlink and not a directory (R111-SEC-M1, R112-SEC-M2)."""
+    st = _lstat_or_none(path, label, action="modify")
+    if st is None:
         return None
-    except (OSError, ValueError) as exc:
-        raise AntigravityInstallError(
-            f"{_sanitize_note_text(path)} is invalid ({_sanitize_note_text(exc)}); "
-            f"refusing to modify {label}"
-        ) from exc
     if stat.S_ISLNK(st.st_mode):
         raise AntigravityInstallError(
             f"{_sanitize_note_text(path)} is a symlink; refusing to modify a symlinked {label}"
@@ -1074,10 +1195,12 @@ def _audit_source_tree_against_destination(
             f"cannot resolve containment root {raw_bound}: {exc}"
         ) from exc
     resolved_src = _resolve_contained_asset(src_dir, bound_root)
-    if reject_source_symlinks and src_dir.is_symlink():
-        raise AntigravityInstallError(
-            f"vendored source directory {src_dir} is a symlink; refusing to copy"
-        )
+    if reject_source_symlinks:
+        src_lstat = _lstat_or_none(src_dir, "vendored source directory")
+        if src_lstat is not None and stat.S_ISLNK(src_lstat.st_mode):
+            raise AntigravityInstallError(
+                f"vendored source directory {src_dir} is a symlink; refusing to copy"
+            )
     try:
         root_stat = os.stat(resolved_src)
     except OSError as exc:
@@ -1086,7 +1209,12 @@ def _audit_source_tree_against_destination(
         raise AntigravityInstallError(f"source path {src_dir} is not a directory")
 
     visited_dirs: set[tuple[int, int]] = {(root_stat.st_dev, root_stat.st_ino)}
-    initial_dst = dst_dir if dst_dir.is_dir() and not dst_dir.is_symlink() else None
+    dst_root_st = _lstat_or_none(dst_dir, label)
+    if dst_root_st is not None and stat.S_ISDIR(dst_root_st.st_mode):
+        _assert_dir_searchable(dst_dir, label)
+        initial_dst: Path | None = dst_dir
+    else:
+        initial_dst = None
 
     def _audit_filtered_dst_path(rel_parts: tuple[str, ...]) -> None:
         if initial_dst is None or not rel_parts:
@@ -1095,27 +1223,29 @@ def _audit_source_tree_against_destination(
         last_idx = len(rel_parts) - 1
         for idx, part in enumerate(rel_parts):
             current = current / part
-            if current.is_symlink():
+            cur_st = _lstat_or_none(current, label)
+            if cur_st is None:
+                return
+            if stat.S_ISLNK(cur_st.st_mode):
                 if not _is_owned_skill_link(current, previous_source_roots):
                     raise AntigravityInstallError(
                         f"{current} is a foreign symlink; refusing to overwrite"
                     )
                 return
             if idx < last_idx:
-                if current.exists() and not current.is_dir():
+                if not stat.S_ISDIR(cur_st.st_mode):
                     raise AntigravityInstallError(
                         f"{current} exists and is not a directory"
                     )
-                if not current.exists():
-                    return
+                _assert_dir_searchable(current, label)
             else:
-                if current.exists() and current.is_dir():
+                if stat.S_ISDIR(cur_st.st_mode):
                     raise AntigravityInstallError(
                         f"{current} is a directory; refusing to overwrite {label}"
                     )
 
     def _walk(cur_src: Path, cur_dst: Path | None, rel_parts: tuple[str, ...]) -> None:
-        for child in sorted(cur_src.iterdir(), key=lambda entry: entry.name):
+        for child in _iterdir_strict(cur_src, "source directory"):
             if _is_ignored_vendored_entry(child.name):
                 continue
             child_name = _validate_safe_asset_name(child.name, label)
@@ -1155,17 +1285,20 @@ def _audit_source_tree_against_destination(
                     )
                 next_dst: Path | None = None
                 if file_filter is None and dst_child is not None:
-                    if dst_child.is_symlink():
-                        if not _is_owned_skill_link(dst_child, previous_source_roots):
+                    dst_st = _lstat_or_none(dst_child, label)
+                    if dst_st is not None:
+                        if stat.S_ISLNK(dst_st.st_mode):
+                            if not _is_owned_skill_link(dst_child, previous_source_roots):
+                                raise AntigravityInstallError(
+                                    f"{dst_child} is a foreign symlink; refusing to overwrite"
+                                )
+                        elif not stat.S_ISDIR(dst_st.st_mode):
                             raise AntigravityInstallError(
-                                f"{dst_child} is a foreign symlink; refusing to overwrite"
+                                f"{dst_child} exists and is not a directory"
                             )
-                    elif dst_child.exists() and not dst_child.is_dir():
-                        raise AntigravityInstallError(
-                            f"{dst_child} exists and is not a directory"
-                        )
-                    elif dst_child.is_dir():
-                        next_dst = dst_child
+                        else:
+                            _assert_dir_searchable(dst_child, label)
+                            next_dst = dst_child
                 visited_dirs.add(dir_key)
                 try:
                     _walk(source_target, next_dst, child_parts)
@@ -1177,15 +1310,17 @@ def _audit_source_tree_against_destination(
                         continue
                     _audit_filtered_dst_path(child_parts)
                 elif dst_child is not None:
-                    if dst_child.is_symlink():
-                        if not _is_owned_skill_link(dst_child, previous_source_roots):
+                    dst_st = _lstat_or_none(dst_child, label)
+                    if dst_st is not None:
+                        if stat.S_ISLNK(dst_st.st_mode):
+                            if not _is_owned_skill_link(dst_child, previous_source_roots):
+                                raise AntigravityInstallError(
+                                    f"{dst_child} is a foreign symlink; refusing to overwrite"
+                                )
+                        elif stat.S_ISDIR(dst_st.st_mode):
                             raise AntigravityInstallError(
-                                f"{dst_child} is a foreign symlink; refusing to overwrite"
+                                f"{dst_child} is a directory; refusing to overwrite {label}"
                             )
-                    elif dst_child.exists() and dst_child.is_dir():
-                        raise AntigravityInstallError(
-                            f"{dst_child} is a directory; refusing to overwrite {label}"
-                        )
             else:
                 raise AntigravityInstallError(
                     f"vendored entry {child} is not a regular file or directory; refusing to copy"
@@ -1200,27 +1335,41 @@ def _validated_source_vendored_skills(
     """Validate and return ``(skill_name, resolved_skill_dir)`` contained inside ``resolved_plugin_root``.
 
     Rejects escaping or dangling ``skills/`` symlinks, non-directory ``skills``
-    entries, escaping ``skills/<name>`` symlinks, and escaping
+    entries, escaping or unreadable ``skills/<name>`` entries, and escaping
     ``skills/<name>/SKILL.md`` symlinks BEFORE ``compile_playbook()`` or any
-    install write can read through them (R40-B1/R40-S1).
+    install write can read through them (R40-B1/R40-S1/R112-SEC-M2).
     """
     source_skills_dir = resolved_plugin_root / "skills"
-    if not source_skills_dir.is_symlink() and not source_skills_dir.exists():
+    if _lstat_or_none(source_skills_dir, "vendored skills directory") is None:
         return []
     resolved_skills_dir = _resolve_contained_asset(source_skills_dir, resolved_plugin_root)
-    if not resolved_skills_dir.is_dir():
+    if not _stat_is_dir_strict(resolved_skills_dir, "vendored skills directory"):
         raise AntigravityInstallError(
             f"vendored skills path {source_skills_dir} is not a directory"
         )
     validated: list[tuple[str, Path]] = []
-    for src_skill_dir in vendored_skills(resolved_plugin_root):
+    for src_skill_dir in _iterdir_strict(resolved_skills_dir, "vendored skills directory"):
+        if _is_ignored_vendored_entry(src_skill_dir.name):
+            continue
+        entry_st = _lstat_or_none(src_skill_dir, "vendored skill")
+        if entry_st is None:
+            continue
+        if stat.S_ISLNK(entry_st.st_mode):
+            resolved_skill_dir = _resolve_contained_asset(src_skill_dir, resolved_plugin_root)
+            if not _stat_is_dir_strict(resolved_skill_dir, "vendored skill"):
+                continue
+        elif stat.S_ISDIR(entry_st.st_mode):
+            resolved_skill_dir = src_skill_dir
+        else:
+            continue
+        skill_md = resolved_skill_dir / "SKILL.md"
+        md_st = _lstat_or_none(skill_md, "vendored skill SKILL.md")
+        if md_st is None:
+            continue
+        resolved_md = _resolve_contained_asset(skill_md, resolved_skill_dir)
+        if not _stat_is_file_strict(resolved_md, "vendored skill SKILL.md"):
+            continue
         skill_name = _validate_safe_entry_name(src_skill_dir.name, "vendored skill")
-        resolved_skill_dir = _resolve_contained_asset(src_skill_dir, resolved_plugin_root)
-        if not resolved_skill_dir.is_dir():
-            raise AntigravityInstallError(
-                f"vendored skill path {src_skill_dir} is not a directory"
-            )
-        _resolve_contained_asset(resolved_skill_dir / "SKILL.md", resolved_skill_dir)
         validated.append((skill_name, resolved_skill_dir))
     return validated
 
@@ -1241,65 +1390,66 @@ def _validate_source_plugin_tree(
     source_label = display_source if display_source is not None else resolved_plugin_root
 
     hooks_dir = resolved_plugin_root / "hooks"
-    if not hooks_dir.is_symlink() and not hooks_dir.exists():
+    if _lstat_or_none(hooks_dir, "plugin hooks directory") is None:
         raise AntigravityInstallError(
             f"{source_label} is not a PACT plugin tree (missing hooks/hooks.json)"
         )
     resolved_hooks_dir = _resolve_contained_asset(hooks_dir, resolved_plugin_root)
-    if not resolved_hooks_dir.is_dir():
+    if not _stat_is_dir_strict(resolved_hooks_dir, "plugin hooks directory"):
         raise AntigravityInstallError(
             f"{source_label} is not a PACT plugin tree (hooks is not a directory)"
         )
     hooks_json = resolved_hooks_dir / "hooks.json"
-    if not hooks_json.is_symlink() and not hooks_json.exists():
+    if _lstat_or_none(hooks_json, "hooks/hooks.json") is None:
         raise AntigravityInstallError(
             f"{source_label} is not a PACT plugin tree (missing hooks/hooks.json)"
         )
     resolved_hooks_json = _resolve_contained_asset(hooks_json, resolved_plugin_root)
-    if not resolved_hooks_json.is_file():
+    if not _stat_is_file_strict(resolved_hooks_json, "hooks/hooks.json"):
         raise AntigravityInstallError(
             f"{source_label} is not a PACT plugin tree (hooks/hooks.json is not a regular file)"
         )
 
     claude_plugin_dir = resolved_plugin_root / ".claude-plugin"
-    if claude_plugin_dir.is_symlink() or claude_plugin_dir.exists():
+    if _lstat_or_none(claude_plugin_dir, "plugin metadata directory") is not None:
         resolved_cp_dir = _resolve_contained_asset(claude_plugin_dir, resolved_plugin_root)
-        if not resolved_cp_dir.is_dir():
+        if not _stat_is_dir_strict(resolved_cp_dir, "plugin metadata directory"):
             raise AntigravityInstallError(
                 f"plugin metadata path {claude_plugin_dir} is not a directory"
             )
         cp_json = resolved_cp_dir / "plugin.json"
-        if cp_json.is_symlink() or cp_json.exists():
+        if _lstat_or_none(cp_json, "plugin metadata file") is not None:
             resolved_cp_json = _resolve_contained_asset(cp_json, resolved_plugin_root)
-            if not resolved_cp_json.is_file():
+            if not _stat_is_file_strict(resolved_cp_json, "plugin metadata file"):
                 raise AntigravityInstallError(
                     f"plugin metadata file {cp_json} is not a regular file"
                 )
 
     for md_dir_name, entry_label in (("agents", "agent"), ("commands", "command")):
         src_md_dir = resolved_plugin_root / md_dir_name
-        if src_md_dir.is_symlink() or src_md_dir.exists():
+        if _lstat_or_none(src_md_dir, f"plugin {entry_label}s directory") is not None:
             resolved_md_dir = _resolve_contained_asset(src_md_dir, resolved_plugin_root)
-            if not resolved_md_dir.is_dir():
+            if not _stat_is_dir_strict(resolved_md_dir, f"plugin {entry_label}s directory"):
                 raise AntigravityInstallError(
                     f"plugin {entry_label}s path {src_md_dir} is not a directory"
                 )
-            for entry in sorted(resolved_md_dir.iterdir(), key=lambda p: p.name):
+            for entry in _iterdir_strict(resolved_md_dir, f"plugin {entry_label}s directory"):
                 if entry.name.endswith(".md"):
                     resolved_entry = _resolve_contained_asset(entry, resolved_plugin_root)
-                    if not resolved_entry.is_file():
+                    if not _stat_is_file_strict(resolved_entry, f"plugin {entry_label} file"):
                         raise AntigravityInstallError(
                             f"plugin {entry_label} file {entry} is not a regular file"
                         )
 
     for doc_dir_name in ("protocols", "reference"):
         src_doc_dir = resolved_plugin_root / doc_dir_name
-        if src_doc_dir.is_symlink() or src_doc_dir.exists():
+        if _lstat_or_none(src_doc_dir, f"plugin {doc_dir_name} directory") is not None:
             resolved_doc_dir = _resolve_contained_asset(src_doc_dir, resolved_plugin_root)
-            if not resolved_doc_dir.is_dir():
+            if not _stat_is_dir_strict(resolved_doc_dir, f"plugin {doc_dir_name} directory"):
                 raise AntigravityInstallError(
                     f"plugin {doc_dir_name} path {src_doc_dir} is not a directory"
                 )
+            _assert_dir_searchable(resolved_doc_dir, f"plugin {doc_dir_name} directory")
 
     return _validated_source_vendored_skills(resolved_plugin_root)
 
@@ -1319,16 +1469,18 @@ def _build_command_stem_map(playbook: Any | None) -> dict[str, str]:
 def _vendored_skill_full_ref_name(source_skill_dir: Path) -> str:
     """Return ``'full-skill.md'`` iff contained ``source_skill_dir/references`` ships a ``full.md`` entry."""
     source_refs_dir = source_skill_dir / "references"
+    refs_st = _lstat_or_none(source_refs_dir, "vendored skill references directory")
     resolved_refs: Path | None = None
-    if source_refs_dir.is_symlink():
-        candidate = _resolve_contained_asset(source_refs_dir, source_skill_dir)
-        if candidate.is_dir():
-            resolved_refs = candidate
-    elif source_refs_dir.is_dir():
-        resolved_refs = source_refs_dir
+    if refs_st is not None:
+        if stat.S_ISLNK(refs_st.st_mode):
+            candidate = _resolve_contained_asset(source_refs_dir, source_skill_dir)
+            if _stat_is_dir_strict(candidate, "vendored skill references directory"):
+                resolved_refs = candidate
+        elif stat.S_ISDIR(refs_st.st_mode):
+            resolved_refs = source_refs_dir
     if resolved_refs is not None:
         ref_full = resolved_refs / "full.md"
-        if ref_full.is_symlink() or ref_full.exists():
+        if _lstat_or_none(ref_full, "vendored skill full reference") is not None:
             return "full-skill.md"
     return "full.md"
 
@@ -1361,7 +1513,7 @@ def _audit_wrapped_skill_target(
     previous_source_roots: Sequence[Path],
     allow_existing_regular_file: bool,
 ) -> None:
-    """Fail closed before writing a wrapped skill's ``references/{full_ref_name}`` (R78-Cold-S1).
+    """Fail closed before writing a wrapped skill's ``references/{full_ref_name}`` (R78-Cold-S1, R112-SEC-M2).
 
     Skips missing or top-level symlinked skill directories (owned legacy
     symlinks are unlinked before fresh directory creation; foreign symlinks
@@ -1374,36 +1526,29 @@ def _audit_wrapped_skill_target(
       regular user files (when ``allow_existing_regular_file`` is False) at
       ``references/{full_ref_name}``.
     """
-    if skill_dir.is_symlink() or not skill_dir.exists() or not skill_dir.is_dir():
+    skill_st = _lstat_or_none(skill_dir, "skill directory")
+    if skill_st is None or stat.S_ISLNK(skill_st.st_mode) or not stat.S_ISDIR(skill_st.st_mode):
         return
 
     refs_dir = skill_dir / "references"
-    if is_command:
-        refs_is_dir = _assert_absent_or_real_dir(refs_dir, "command skill references directory")
-    else:
-        if refs_dir.is_symlink():
-            if _is_owned_skill_link(refs_dir, previous_source_roots):
-                return
-            raise AntigravityInstallError(
-                f"{refs_dir} is a foreign symlink; refusing to overwrite"
-            )
-        if refs_dir.exists() and not refs_dir.is_dir():
-            raise AntigravityInstallError(f"{refs_dir} exists and is not a directory")
-        refs_is_dir = refs_dir.is_dir()
-
+    refs_label = (
+        "command skill references directory"
+        if is_command
+        else "vendored skill references directory"
+    )
+    refs_is_dir = _assert_absent_or_real_dir(
+        refs_dir,
+        refs_label,
+        allow_owned_skill_roots=None if is_command else previous_source_roots,
+    )
     if not refs_is_dir:
         return
 
     label = "command skill full reference" if is_command else "vendored skill full reference"
     full_dest = refs_dir / full_ref_name
-    try:
-        st_full = os.lstat(full_dest)
-    except FileNotFoundError:
+    st_full = _lstat_or_none(full_dest, label, action="overwrite")
+    if st_full is None:
         return
-    except OSError as exc:
-        raise AntigravityInstallError(
-            f"{full_dest} is invalid ({exc}); refusing to overwrite {label}"
-        ) from exc
 
     if stat.S_ISLNK(st_full.st_mode):
         if is_command or not _is_owned_skill_link(full_dest, previous_source_roots):
@@ -1428,21 +1573,16 @@ def _audit_wrapped_skill_target(
 
 def _ensure_real_dir(path: Path) -> None:
     """Create ``path`` if missing, refusing symlinks or non-directory entries."""
-    _assert_not_symlink(path, "directory")
-    if path.exists() and not path.is_dir():
-        raise AntigravityInstallError(f"{path} exists and is not a directory")
+    _assert_absent_or_real_dir(path, "directory")
     path.mkdir(parents=True, exist_ok=True)
-    if path.is_symlink() or not path.is_dir():
+    post_st = _lstat_or_none(path, "directory", action="modify")
+    if post_st is None or stat.S_ISLNK(post_st.st_mode) or not stat.S_ISDIR(post_st.st_mode):
         raise AntigravityInstallError(f"{path} is not a real directory")
 
 
 def _write_bytes_nofollow(path: Path, data: bytes, *, mode: int = 0o644) -> None:
     """Atomically write raw bytes to ``path`` without following symlinks."""
-    _assert_not_symlink(path, "file")
-    if path.exists() and path.is_dir():
-        raise AntigravityInstallError(
-            f"{path} is a directory; refusing to overwrite as a file"
-        )
+    _assert_absent_or_non_dir_file(path, "file")
     fd, tmp_name = tempfile.mkstemp(
         dir=str(path.parent),
         prefix=f".{path.name}.",
@@ -1456,11 +1596,7 @@ def _write_bytes_nofollow(path: Path, data: bytes, *, mode: int = 0o644) -> None
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
             handle.flush()
-        _assert_not_symlink(path, "file")
-        if path.exists() and path.is_dir():
-            raise AntigravityInstallError(
-                f"{path} is a directory; refusing to overwrite as a file"
-            )
+        _assert_absent_or_non_dir_file(path, "file")
         os.replace(tmp_path, path)
     except BaseException:
         if fd_owned:
@@ -1558,10 +1694,12 @@ def _copy_skill_tree(
             f"cannot resolve containment root {raw_bound}: {exc}"
         ) from exc
     resolved_src = _resolve_contained_asset(src_dir, bound_root)
-    if reject_source_symlinks and src_dir.is_symlink():
-        raise AntigravityInstallError(
-            f"vendored source directory {src_dir} is a symlink; refusing to copy"
-        )
+    if reject_source_symlinks:
+        src_lstat = _lstat_or_none(src_dir, "vendored source directory")
+        if src_lstat is not None and stat.S_ISLNK(src_lstat.st_mode):
+            raise AntigravityInstallError(
+                f"vendored source directory {src_dir} is a symlink; refusing to copy"
+            )
     try:
         root_stat = os.stat(resolved_src)
     except OSError as exc:
@@ -1589,7 +1727,8 @@ def _copy_skill_tree(
             anc = anc / part
             if anc in ensured_dirs:
                 continue
-            if anc.is_symlink():
+            anc_st = _lstat_or_none(anc, "directory", action="modify")
+            if anc_st is not None and stat.S_ISLNK(anc_st.st_mode):
                 if _is_owned_skill_link(anc, previous_source_roots):
                     anc.unlink()
                 else:
@@ -1601,7 +1740,7 @@ def _copy_skill_tree(
             ensured_dirs.add(anc)
 
     def _walk(cur_src: Path, cur_dst: Path, rel_prefix: str, is_top: bool) -> None:
-        for child in sorted(cur_src.iterdir(), key=lambda entry: entry.name):
+        for child in _iterdir_strict(cur_src, "source directory"):
             if _is_ignored_vendored_entry(child.name):
                 continue
             if is_top and child.name in skip_top_names:
@@ -1641,7 +1780,8 @@ def _copy_skill_tree(
                         f"cyclic directory symlink detected in vendored tree: {child}"
                     )
                 if file_filter is None:
-                    if dst_child.is_symlink():
+                    dst_st = _lstat_or_none(dst_child, "vendored skill directory", action="modify")
+                    if dst_st is not None and stat.S_ISLNK(dst_st.st_mode):
                         if _is_owned_skill_link(dst_child, previous_source_roots):
                             dst_child.unlink()
                         else:
@@ -1661,7 +1801,8 @@ def _copy_skill_tree(
                     continue
                 if file_filter is not None:
                     _ensure_dir_chain(rel_prefix)
-                if dst_child.is_symlink():
+                dst_st = _lstat_or_none(dst_child, "vendored skill file", action="modify")
+                if dst_st is not None and stat.S_ISLNK(dst_st.st_mode):
                     if _is_owned_skill_link(dst_child, previous_source_roots):
                         dst_child.unlink()
                     else:
@@ -1695,10 +1836,12 @@ def _copy_skill_tree(
 
 def _prune_empty_subdirs(root_dir: Path) -> None:
     """Remove empty real subdirectories under ``root_dir`` bottom-up without following symlinks."""
-    if not root_dir.is_dir() or root_dir.is_symlink():
+    root_mode = _lstat_mode(root_dir)
+    if root_mode is None or not stat.S_ISDIR(root_mode):
         return
     for entry in sorted(root_dir.iterdir(), key=lambda p: p.name):
-        if entry.is_symlink() or not entry.is_dir():
+        entry_mode = _lstat_mode(entry)
+        if entry_mode is None or not stat.S_ISDIR(entry_mode):
             continue
         _prune_empty_subdirs(entry)
         try:
@@ -1775,12 +1918,14 @@ def _unlink_tracked_rel_file(base_dir: Path, rel_posix: str) -> None:
     current = base_dir
     for part in parts[:-1]:
         current = current / part
-        if current.is_symlink() or not current.is_dir():
+        cur_mode = _lstat_mode(current)
+        if cur_mode is None or not stat.S_ISDIR(cur_mode):
             return
     target = current / parts[-1]
-    if target.is_symlink():
+    target_mode = _lstat_mode(target)
+    if target_mode is not None and stat.S_ISLNK(target_mode):
         return
-    if target.is_file():
+    if target_mode is not None and stat.S_ISREG(target_mode):
         target.unlink()
     if target.suffix == ".py":
         _unlink_bytecode_for_py(target)
@@ -1807,7 +1952,8 @@ def _remove_owned_copied_tree(
     allow_untracked_fallback: bool = False,
 ) -> bool:
     """Remove installer-owned copied files inside ``target_dir``, preserving user files."""
-    if not target_dir.is_dir() or target_dir.is_symlink():
+    target_mode = _lstat_mode(target_dir)
+    if target_mode is None or not stat.S_ISDIR(target_mode):
         return False
     if tracked_rel_files:
         for rel_path in tracked_rel_files:
@@ -1817,12 +1963,15 @@ def _remove_owned_copied_tree(
         # remove real non-symlink files inside target_dir without following symlinks.
         def _clear_real(cur: Path) -> None:
             for item in sorted(cur.iterdir(), key=lambda p: p.name):
-                if item.is_symlink():
+                item_mode = _lstat_mode(item)
+                if item_mode is None:
+                    continue
+                if stat.S_ISLNK(item_mode):
                     if _is_owned_skill_link(item, source_roots):
                         item.unlink()
-                elif item.is_dir():
+                elif stat.S_ISDIR(item_mode):
                     _clear_real(item)
-                elif item.is_file():
+                elif stat.S_ISREG(item_mode):
                     item.unlink()
 
         _clear_real(target_dir)
@@ -1832,7 +1981,8 @@ def _remove_owned_copied_tree(
         if _is_owned_skill_link(entry, source_roots):
             entry.unlink()
     refs_dir = target_dir / "references"
-    if refs_dir.is_dir() and not refs_dir.is_symlink():
+    refs_mode = _lstat_mode(refs_dir)
+    if refs_mode is not None and stat.S_ISDIR(refs_mode):
         for ref_entry in sorted(refs_dir.iterdir(), key=lambda p: p.name):
             if _is_owned_skill_link(ref_entry, source_roots):
                 ref_entry.unlink()
@@ -2231,15 +2381,19 @@ def _remove_owned_command_skill(
     remove_full_ref: bool = True,
 ) -> bool:
     """Remove installer-owned files in a command skill dir; return True if dir removed."""
-    if not cmd_dir.is_dir() or cmd_dir.is_symlink():
+    cmd_mode = _lstat_mode(cmd_dir)
+    if cmd_mode is None or not stat.S_ISDIR(cmd_mode):
         return False
     skill_md = cmd_dir / "SKILL.md"
-    if skill_md.is_file() and not skill_md.is_symlink():
+    skill_md_mode = _lstat_mode(skill_md)
+    if skill_md_mode is not None and stat.S_ISREG(skill_md_mode):
         skill_md.unlink()
     refs_dir = cmd_dir / "references"
-    if remove_full_ref and refs_dir.is_dir() and not refs_dir.is_symlink():
+    refs_mode = _lstat_mode(refs_dir) if remove_full_ref else None
+    if remove_full_ref and refs_mode is not None and stat.S_ISDIR(refs_mode):
         full_md = refs_dir / "full.md"
-        if full_md.is_file() and not full_md.is_symlink():
+        full_md_mode = _lstat_mode(full_md)
+        if full_md_mode is not None and stat.S_ISREG(full_md_mode):
             full_md.unlink()
         if not any(refs_dir.iterdir()):
             refs_dir.rmdir()
@@ -2258,13 +2412,16 @@ def _remove_owned_wrapped_vendored_skill(
     notes: list[str],
 ) -> bool:
     """Remove installer-owned wrapper files/symlinks in a wrapped vendored skill dir."""
-    if not skill_dir.is_dir() or skill_dir.is_symlink():
+    skill_mode = _lstat_mode(skill_dir)
+    if skill_mode is None or not stat.S_ISDIR(skill_mode):
         return False
     skill_md = skill_dir / "SKILL.md"
-    if skill_md.is_file() and not skill_md.is_symlink():
+    skill_md_mode = _lstat_mode(skill_md)
+    if skill_md_mode is not None and stat.S_ISREG(skill_md_mode):
         skill_md.unlink()
     refs_dir = skill_dir / "references"
-    if refs_dir.is_dir() and not refs_dir.is_symlink():
+    refs_mode = _lstat_mode(refs_dir)
+    if refs_mode is not None and stat.S_ISDIR(refs_mode):
         for ref_entry in sorted(refs_dir.iterdir()):
             if _is_owned_skill_link(ref_entry, source_roots):
                 ref_entry.unlink()

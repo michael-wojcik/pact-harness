@@ -93,6 +93,9 @@ WORKER_START_TIMEOUT_S = 15.0
 #: How long a client waits for one hook response beyond the hook's own timeout.
 RESPONSE_GRACE_S = 5.0
 
+#: Maximum allowed per-hook timeout in seconds (must stay >= vendored hooks.json max 600s).
+MAX_HOOK_TIMEOUT_S = 3600.0
+
 #: Bounded shutdown backlog-drain limits in ``serve()`` (R56-C-B1 / R57-C-B1): after
 #: unlinking the socket path, drain already-queued pre-dispatch connections with
 #: an ABI-compatible ``stale-tree`` frame before closing.
@@ -177,6 +180,42 @@ def warm_import(hooks_dir: Path) -> int:
     return loaded
 
 
+def _validate_hook_timeout(raw: Any) -> float | None:
+    """Validate optional hook ``timeout_s`` in ``(0, MAX_HOOK_TIMEOUT_S]`` before forking (R112-SEC-M1)."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError(
+            f"invalid timeout_s: expected positive finite number <= {MAX_HOOK_TIMEOUT_S:g}s"
+        )
+    try:
+        value = float(raw)
+    except OverflowError as exc:
+        raise ValueError(
+            f"invalid timeout_s: expected positive finite number <= {MAX_HOOK_TIMEOUT_S:g}s"
+        ) from exc
+    if not math.isfinite(value) or value <= 0 or value > MAX_HOOK_TIMEOUT_S:
+        raise ValueError(
+            f"invalid timeout_s: expected positive finite number <= {MAX_HOOK_TIMEOUT_S:g}s"
+        )
+    return value
+
+
+def _reject_json_constant(token: str) -> Any:
+    """Reject non-finite JSON constants (NaN/Infinity/-Infinity) in wire requests (R112-SEC-M1)."""
+    raise ValueError(f"non-finite JSON constant not allowed: {token}")
+
+
+def _reap_child(pid: int) -> int:
+    """Reap child process ``pid`` with EINTR retry."""
+    while True:
+        try:
+            _, status = os.waitpid(pid, 0)
+            return status
+        except InterruptedError:
+            continue
+
+
 def run_forked(
     script: Path,
     stdin: bytes,
@@ -194,6 +233,7 @@ def run_forked(
         raise WarmTransportError("the warm transport requires os.fork")
     try:
         validate_launch_inputs(script, env=env, cwd=cwd)
+        effective_timeout = _validate_hook_timeout(timeout_s)
     except ValueError as exc:
         return {
             "exit": None,
@@ -310,41 +350,65 @@ def run_forked(
                     pass
             os._exit(code)
 
-    os.close(in_r)
-    os.close(out_w)
-    os.close(err_w)
-    os.close(launch_w)
+    child_fds = (in_r, out_w, err_w, launch_w)
+    parent_fds: set[int] = {in_w, out_r, err_r, launch_r}
 
-    try:
-        os.write(in_w, stdin)
-    except (BrokenPipeError, OSError):
-        pass
-    finally:
-        try:
-            os.close(in_w)
-        except OSError:
-            pass
+    def _close_parent_fd(fd: int) -> None:
+        if fd in parent_fds:
+            parent_fds.discard(fd)
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
     out_chunks: list[bytes] = []
     err_chunks: list[bytes] = []
     launch_chunks: list[bytes] = []
-    launch_bytes = 0
-    max_launch_error_bytes = 4096
-    open_fds = {out_r, err_r, launch_r}
-    deadline = None if timeout_s is None else started + timeout_s
     timed_out = False
+    reaped = False
+    status = 0
     try:
+        for cfd in child_fds:
+            try:
+                os.close(cfd)
+            except OSError:
+                pass
+
+        try:
+            if stdin:
+                with memoryview(stdin) as stdin_view:
+                    written_total = 0
+                    while written_total < len(stdin_view):
+                        written = os.write(in_w, stdin_view[written_total:])
+                        if written <= 0:
+                            break
+                        written_total += written
+        except (BrokenPipeError, OSError):
+            pass
+        finally:
+            _close_parent_fd(in_w)
+
+        launch_bytes = 0
+        max_launch_error_bytes = 4096
+        open_fds = {out_r, err_r, launch_r}
+        deadline = None if effective_timeout is None else started + effective_timeout
         while open_fds:
             remaining = None if deadline is None else deadline - time.monotonic()
             if remaining is not None and remaining <= 0:
                 timed_out = True
                 break
-            ready, _, _ = select.select(list(open_fds), [], [], remaining)
+            try:
+                ready, _, _ = select.select(list(open_fds), [], [], remaining)
+            except InterruptedError:
+                continue
             if not ready:
                 timed_out = True
                 break
             for fd in ready:
-                chunk = os.read(fd, 65536)
+                try:
+                    chunk = os.read(fd, 65536)
+                except InterruptedError:
+                    continue
                 if chunk:
                     if fd == out_r:
                         out_chunks.append(chunk)
@@ -356,20 +420,32 @@ def run_forked(
                         launch_bytes += len(piece)
                 else:
                     open_fds.discard(fd)
+                    _close_parent_fd(fd)
 
         if timed_out:
             try:
                 os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
-    finally:
-        for fd in (out_r, err_r, launch_r):
-            try:
-                os.close(fd)
-            except OSError:
+            except (ProcessLookupError, OSError):
                 pass
 
-    _, status = os.waitpid(pid, 0)
+        for fd in (out_r, err_r, launch_r):
+            _close_parent_fd(fd)
+
+        status = _reap_child(pid)
+        reaped = True
+    finally:
+        for fd in list(parent_fds):
+            _close_parent_fd(fd)
+        if not reaped:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, OSError):
+                pass
+            try:
+                _reap_child(pid)
+            except ChildProcessError:
+                pass
+
     elapsed_ms = int((time.monotonic() - started) * 1000)
     _debug(f"hook end {script_label} timed_out={timed_out} ms={elapsed_ms}")
     launch_raw = b"".join(launch_chunks)
@@ -546,7 +622,7 @@ class WarmTransport:
         except (
             OSError,
             socket.timeout,
-            json.JSONDecodeError,
+            ValueError,
             RecursionError,
             WarmTransportError,
         ) as exc:
@@ -584,6 +660,7 @@ class WarmTransport:
         hook_name = hook_name_for(registration_script)
         try:
             validate_launch_inputs(registration_script, env=env, cwd=cwd, python=python)
+            effective_timeout = _validate_hook_timeout(timeout_s)
             script_wire = os.fsdecode(os.fspath(registration_script))
             cwd_fs = os.fspath(cwd) if cwd is not None else None
             cwd_wire = os.fsdecode(cwd_fs) if cwd_fs else None
@@ -603,10 +680,10 @@ class WarmTransport:
             "stdin": _b64encode(stdin),
             "env": env_wire,
             "cwd": cwd_wire,
-            "timeout_s": timeout_s,
+            "timeout_s": effective_timeout,
         }
         try:
-            response = self._roundtrip(request, timeout_s)
+            response = self._roundtrip(request, effective_timeout)
         except WarmTransportError as exc:
             return HookResult(
                 hook=hook_name,
@@ -617,7 +694,7 @@ class WarmTransport:
                 duration_ms=0,
                 launch_error=str(exc),
             )
-        except (OSError, socket.timeout, json.JSONDecodeError, RecursionError) as exc:
+        except (OSError, socket.timeout, ValueError, RecursionError) as exc:
             return HookResult(
                 hook=hook_name,
                 script=registration_script,
@@ -1204,7 +1281,10 @@ def serve(
                             continue
                         if parse_error is None:
                             try:
-                                request = json.loads(data.split(b"\n", 1)[0])
+                                request = json.loads(
+                                    data.split(b"\n", 1)[0],
+                                    parse_constant=_reject_json_constant,
+                                )
                             except SystemExit:
                                 raise
                             except BaseException as exc:  # noqa: BLE001 -- a bad request must not kill the worker
@@ -1407,10 +1487,45 @@ def _handle(
             "timed_out": False,
             "launch_error": f"script is outside the plugin root: {display}",
         }
+    raw_stdin = request.get("stdin", "")
+    if not isinstance(raw_stdin, str):
+        return {
+            "exit": None,
+            "stdout": "",
+            "stderr": "",
+            "duration_ms": 0,
+            "timed_out": False,
+            "launch_error": f"invalid stdin: expected base64 str, got {type(raw_stdin).__name__}",
+        }
+    try:
+        decoded_stdin = _b64decode(raw_stdin)
+    except ValueError as exc:
+        return {
+            "exit": None,
+            "stdout": "",
+            "stderr": "",
+            "duration_ms": 0,
+            "timed_out": False,
+            "launch_error": f"invalid stdin base64: {exc}",
+        }
+    raw_env = request.get("env")
+    if raw_env is None:
+        env_map: dict[str, str] = {}
+    elif isinstance(raw_env, Mapping):
+        env_map = {str(key): str(value) for key, value in raw_env.items()}
+    else:
+        return {
+            "exit": None,
+            "stdout": "",
+            "stderr": "",
+            "duration_ms": 0,
+            "timed_out": False,
+            "launch_error": f"invalid env: expected object, got {type(raw_env).__name__}",
+        }
     result = run_forked(
         resolved_script,
-        _b64decode(str(request.get("stdin", ""))),
-        env={str(key): str(value) for key, value in (request.get("env") or {}).items()},
+        decoded_stdin,
+        env=env_map,
         cwd=request.get("cwd"),
         timeout_s=request.get("timeout_s"),
     )
@@ -1522,7 +1637,7 @@ def _fork_call(
             return failure
         with open(path, "r", encoding="utf-8") as result_file:
             parsed = json.loads(result_file.read())
-    except (OSError, json.JSONDecodeError, ValueError, RecursionError):
+    except (OSError, ValueError, RecursionError):
         message = (
             "unreadable evaluation result"
             if response_type == "evaluate"

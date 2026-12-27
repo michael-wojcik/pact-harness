@@ -826,6 +826,14 @@ def test_plugin_root_override_wins(
         for p in sc_problems
     ), sc_problems
 
+    # COLD-R112-N2 & R112-COD-N1: paths._expanded delegates to expand_tilde_path_strict
+    # (preserving trailing POSIX ASCII spaces and rejecting NUL/control chars) and
+    # is_cwd_or_home docstring documents fail-closed behavior.
+    assert paths._expanded("~/trail ", sc_home) == sc_home / "trail "
+    with pytest.raises(ValueError):
+        paths._expanded("/tmp/bad\x00path", sc_home)
+    assert "failing closed" in (paths.is_cwd_or_home.__doc__ or "")
+
 
 def test_plugin_dir_accepts_either_shape(tmp_path: Path) -> None:
     repo_root = tmp_path / "repo"

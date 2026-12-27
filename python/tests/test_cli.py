@@ -7352,6 +7352,10 @@ def test_r21_s3_unexpandable_tilde_and_poisoned_home_never_crash_doctor_install_
     (r111_locked_plugins_home / "plugins" / "pact").mkdir(parents=True)
     r111_locked_parent = r111_cli_root / "locked_parent_000"
     (r111_locked_parent / "agy").mkdir(parents=True)
+    r112_locked_state = r111_cli_root / "r112_locked_state_000"
+    r112_locked_state.mkdir(mode=0o700)
+    r112_clean_state = r111_cli_root / "r112_clean_state_for_l315"
+    r112_clean_state.mkdir(mode=0o700)
 
     _orig_is_sym_cli = Path.is_symlink
     _orig_exists_cli = Path.exists
@@ -7513,6 +7517,134 @@ def test_r21_s3_unexpandable_tilde_and_poisoned_home_never_crash_doctor_install_
                     )
                     is None
                 )
+
+                # (d) R112-TEST-N2: exact `antigravity_activation_unreadable:` diagnostic prefix
+                #     on cli_antigravity.py:315 (`is_symlink_strict(harness_dir)` error path).
+                if os.geteuid() != 0:
+                    os.chmod(r112_locked_state, 0o000)
+                    try:
+                        act_hd, act_hd_err, act_hd_errs = _cli_ag_r111._read_antigravity_activation(
+                            r112_locked_state
+                        )
+                        assert act_hd is None
+                        assert act_hd_err is not None
+                        assert act_hd_err.startswith("antigravity_activation_unreadable:"), act_hd_err
+                        assert "pact-harness" in act_hd_err, act_hd_err
+                        assert act_hd_errs == [act_hd_err]
+                    finally:
+                        os.chmod(r112_locked_state, 0o700)
+
+                import errno as _errno_r112
+
+                _orig_is_sym_strict_r112 = _cli_ag_r111.is_symlink_strict
+
+                def _eloop_on_harness_dir(p: Path) -> bool:
+                    if p == r112_clean_state / "pact-harness":
+                        raise OSError(
+                            _errno_r112.ELOOP, os.strerror(_errno_r112.ELOOP), str(p)
+                        )
+                    return _orig_is_sym_strict_r112(p)
+
+                with monkeypatch.context() as mp_r112_act:
+                    mp_r112_act.setattr(_cli_ag_r111, "is_symlink_strict", _eloop_on_harness_dir)
+                    act_el, act_el_err, act_el_errs = _cli_ag_r111._read_antigravity_activation(
+                        r112_clean_state
+                    )
+                    assert act_el is None
+                    assert act_el_err is not None
+                    assert act_el_err.startswith("antigravity_activation_unreadable:"), act_el_err
+                    assert "pact-harness" in act_el_err, act_el_err
+                    assert act_el_errs == [act_el_err]
+
+        # (e) R112-SEC-N2: ELOOP / >40-hop symlink parity on cli_antigravity.py lines
+        #     1239, 1299-1300, 1679, 1684 (resolve_reject_eloop instead of bare .resolve()).
+        r112_plug_real = r111_cli_root / "r112_real_plugin"
+        (r112_plug_real / "scripts").mkdir(parents=True, exist_ok=True)
+        (r112_plug_real / "scripts" / "pact-hook.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        r112_hops_dir = r111_cli_root / "r112_41hops"
+        r112_hops_dir.mkdir(exist_ok=True, mode=0o700)
+        r112_trusted_src = _cli_ag_r111._trusted_pact_harness_src()
+
+        def _make_41_hop_chain(prefix: str, target_dir: Path) -> Path:
+            prev = target_dir
+            for idx in range(41, -1, -1):
+                link = r112_hops_dir / f"{prefix}_{idx}"
+                if not link.is_symlink():
+                    link.symlink_to(prev, target_is_directory=True)
+                prev = link
+            return prev
+
+        r112_plug_41 = _make_41_hop_chain("plug", r112_plug_real)
+        r112_src_41 = _make_41_hop_chain("src", r112_trusted_src)
+
+        # Lines 1299-1300: _validate_antigravity_mcp_env(ANTIGRAVITY_PLUGIN_ROOT) rejects ELOOP/41-hop plugin_dir
+        pr_eloop_err = _cli_ag_r111._validate_antigravity_mcp_env(
+            {"ANTIGRAVITY_PLUGIN_ROOT": str(r112_plug_real)},
+            plugin_dir=r112_plug_41 / "missing_sub",
+        )
+        assert pr_eloop_err is not None and "cannot be resolved" in pr_eloop_err, pr_eloop_err
+        pr_loop_err = _cli_ag_r111._validate_antigravity_mcp_env(
+            {"ANTIGRAVITY_PLUGIN_ROOT": str(r112_plug_real)},
+            plugin_dir=r111_loop_a / "plug",
+        )
+        assert pr_loop_err is not None and "cannot be resolved" in pr_loop_err, pr_loop_err
+        # Line 1299: pr_path itself raising ELOOP via _resolve_reject_eloop (TOCTOU after lstat)
+        _orig_lstat_r112 = os.lstat
+        _real_plug_st = _orig_lstat_r112(r112_plug_real)
+        _pr_toctou_target = r111_loop_a / "plug"
+        _pr_lstat_hits = 0
+
+        def _toctou_lstat_once(p: object, *a: object, **kw: object) -> os.stat_result:
+            nonlocal _pr_lstat_hits
+            if not a and not kw and Path(os.fspath(p)) == _pr_toctou_target and _pr_lstat_hits == 0:
+                _pr_lstat_hits += 1
+                return _real_plug_st
+            return _orig_lstat_r112(p, *a, **kw)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as mp_r112_pr:
+            mp_r112_pr.setattr(os, "lstat", _toctou_lstat_once)
+            pr_self_loop_err = _cli_ag_r111._validate_antigravity_mcp_env(
+                {"ANTIGRAVITY_PLUGIN_ROOT": str(_pr_toctou_target)},
+                plugin_dir=r112_plug_real,
+            )
+            assert (
+                pr_self_loop_err is not None and "cannot be resolved" in pr_self_loop_err
+            ), pr_self_loop_err
+
+        # Line 1239: _validate_antigravity_mcp_env(PYTHONPATH) rejects ELOOP/41-hop via _resolve_reject_eloop
+        with monkeypatch.context() as mp_r112_pp:
+            mp_r112_pp.setattr(Path, "is_dir", lambda self: True)
+            pp_41_err = _cli_ag_r111._validate_antigravity_mcp_env(
+                {"PYTHONPATH": str(r112_src_41 / "missing_sub")},
+                plugin_dir=r112_plug_real,
+            )
+            assert pp_41_err is not None and "cannot be resolved" in pp_41_err, pp_41_err
+            pp_loop_err = _cli_ag_r111._validate_antigravity_mcp_env(
+                {"PYTHONPATH": str(r111_loop_a / "src")},
+                plugin_dir=r112_plug_real,
+            )
+            assert pp_loop_err is not None and "cannot be resolved" in pp_loop_err, pp_loop_err
+
+        # Line 1679: _is_plugin_hook_shim_token rejects 41-hop missing-leaf plugin_dir (bare .resolve() returned True!)
+        assert (
+            _cli_ag_r111._is_plugin_hook_shim_token(
+                str(r112_plug_real / "missing_sub" / "scripts" / "pact-hook.py"),
+                r112_plug_41 / "missing_sub",
+            )
+            is False
+        )
+
+        # Line 1684: _is_plugin_hook_shim_token rejects 41-hop missing-leaf candidate_plugin_dir via _resolve_reject_eloop
+        with monkeypatch.context() as mp_r112_tok:
+            mp_r112_tok.setattr(_cli_ag_r111, "is_symlink_strict", lambda _p: False)
+            mp_r112_tok.setattr(_cli_ag_r111, "_has_only_trusted_mount_symlinks", lambda _p: True)
+            assert (
+                _cli_ag_r111._is_plugin_hook_shim_token(
+                    str(r112_plug_41 / "missing_sub" / "scripts" / "pact-hook.py"),
+                    r112_plug_real / "missing_sub",
+                )
+                is False
+            )
     finally:
         os.chmod(r111_locked_parent, 0o700)
         os.chmod(r111_locked_plugins_home / "plugins", 0o700)
@@ -9915,6 +10047,87 @@ def test_r35_n1_probe_antigravity_mcp_server_skips_deeply_nested_stdout(
                     res_refused,
                 )
         assert probe_run_calls == 2, f"unsafe MCP env spawned subprocess: {probe_run_calls}"
+
+        # (d) COLD-R112-S3: >4300-digit integer stdout line raises plain ValueError (not JSONDecodeError)
+        #     in json.loads(); _probe_antigravity_mcp_server skips it cleanly without crashing.
+        big_int_line = "9" * 4301
+
+        def _run_only_big_int(*a: object, **kw: object) -> subprocess.CompletedProcess[str]:
+            nonlocal probe_run_calls
+            probe_run_calls += 1
+            return subprocess.CompletedProcess(
+                args=[], returncode=0, stdout=big_int_line + "\n", stderr=""
+            )
+
+        mp_probe.setattr(cli.subprocess, "run", _run_only_big_int)
+        res_only_big = cli._probe_antigravity_mcp_server(
+            sys.executable,
+            probe_args,
+            {},
+            cwd=str(probe_dir),
+            base_env=os.environ,
+            plugin_dir=probe_dir,
+            state_root=probe_state,
+        )
+        assert probe_run_calls == 3
+        assert res_only_big["ok"] is False, res_only_big
+        assert res_only_big["initialized"] is False, res_only_big
+        assert res_only_big["tools"] == [], res_only_big
+
+        def _run_skip_big_int(*a: object, **kw: object) -> subprocess.CompletedProcess[str]:
+            nonlocal probe_run_calls
+            probe_run_calls += 1
+            return subprocess.CompletedProcess(
+                args=[],
+                returncode=0,
+                stdout=f"{big_int_line}\n{init_line}\n{tools_line}\n",
+                stderr="",
+            )
+
+        mp_probe.setattr(cli.subprocess, "run", _run_skip_big_int)
+        res_skip_big = cli._probe_antigravity_mcp_server(
+            sys.executable,
+            probe_args,
+            {},
+            cwd=str(probe_dir),
+            base_env=os.environ,
+            plugin_dir=probe_dir,
+            state_root=probe_state,
+        )
+        assert probe_run_calls == 4
+        assert res_skip_big["ok"] is True, res_skip_big
+        assert res_skip_big["initialized"] is True, res_skip_big
+        assert res_skip_big["tools"] == ["pact_status"], res_skip_big
+
+        # (e) Proactive cli.py JSONDecodeError -> (ValueError, RecursionError) sweep on >4300-digit ints
+        from datetime import datetime as _dt_r112, timezone as _tz_r112
+
+        big_ledger = tmp_path / "r112-wake-ledger.jsonl"
+        big_ledger.write_text(
+            f"{big_int_line}\n"
+            + json.dumps({"to": "worker-a", "at": "2026-01-01T00:00:00Z", "messageId": "m1"})
+            + "\n",
+            encoding="utf-8",
+        )
+        ledger_info = cli._read_wake_ledger_file(
+            big_ledger, _dt_r112(2026, 1, 1, 0, 1, 0, tzinfo=_tz_r112.utc), "team-r112"
+        )
+        assert ledger_info["entries"] == 1
+
+        bad_schema_dir = tmp_path / "r112-schemas"
+        bad_schema_dir.mkdir()
+        (bad_schema_dir / "event.v1.json").write_text(big_int_line, encoding="utf-8")
+        (bad_schema_dir / "directive.v1.json").write_text(
+            '{"$id":"pact.directive.v1"}', encoding="utf-8"
+        )
+        mp_probe.setattr(cli, "_SCHEMA_DIR", bad_schema_dir)
+        schema_probs = cli._schema_problems()
+        assert any("contract schema unreadable" in p for p in schema_probs), schema_probs
+
+        mp_probe.setattr(sys, "stdin", io.StringIO(big_int_line))
+        assert cli.main(["event", "--adapter", "antigravity"]) == cli.EXIT_PROBLEM
+        mp_probe.setattr(sys, "stdin", io.StringIO(big_int_line))
+        assert cli.main(["hook", "git_commit_check", "--adapter", "antigravity"]) == cli.EXIT_PROBLEM
 
 
 def _write_ready_dsh_activation(state: Path) -> None:

@@ -29,7 +29,7 @@ from .board import (
     _validate_namespace,
     is_lead_impersonating_value,
 )
-from .board_journal import VALID_NAMESPACES, _scrub_json_surrogates
+from .board_journal import VALID_NAMESPACES, _is_foreign_owner, _scrub_json_surrogates
 
 FILE_MODE = 0o600
 DIR_MODE = 0o700
@@ -450,7 +450,7 @@ class LegacyTransaction:
         name: str,
         *,
         strict_mode: bool = False,
-        check_owner: bool = False,
+        check_owner: bool = True,
     ) -> tuple[int, bool]:
         """Acquire LOCK_EX on ``name`` and verify the locked fd matches the live directory inode.
 
@@ -563,7 +563,7 @@ class LegacyTransaction:
             return
         try:
             marker = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise BoardError("malformed_state", "legacy project binding is invalid JSON") from exc
         if not isinstance(marker, dict):
             raise BoardError("malformed_state", "legacy project binding must be an object")
@@ -622,12 +622,12 @@ class LegacyTransaction:
         label: str,
         *,
         strict_mode: bool = False,
-        check_owner: bool = False,
+        check_owner: bool = True,
     ) -> None:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
             raise BoardError("unsafe_state", f"{label} must be a regular non-symlink file")
-        if check_owner and hasattr(os, "geteuid") and info.st_uid != os.geteuid():
+        if check_owner and _is_foreign_owner(info):
             raise BoardError("unsafe_state", f"{label} must be owned by the current user")
         if strict_mode and stat.S_IMODE(info.st_mode) & 0o7077:
             raise BoardError("unsafe_state", f"{label} permissions must be 0600")
@@ -661,7 +661,7 @@ class LegacyTransaction:
                     "unsafe_state",
                     f"legacy directory must be a real non-symlink directory: {SHARED_LOCK_DIR}",
                 )
-            if hasattr(os, "geteuid") and info.st_uid != os.geteuid():
+            if _is_foreign_owner(info):
                 raise BoardError(
                     "unsafe_state",
                     f"legacy directory must be owned by the current user: {SHARED_LOCK_DIR}",
@@ -750,11 +750,19 @@ class LegacyTransaction:
                         f"legacy directory must be a real non-symlink directory: {'/'.join(walked)}",
                     ) from exc
                 info = os.fstat(next_descriptor)
-                if (
-                    created_part
-                    and stat.S_ISDIR(info.st_mode)
-                    and stat.S_IMODE(info.st_mode) != DIR_MODE
-                ):
+                if not stat.S_ISDIR(info.st_mode):
+                    os.close(next_descriptor)
+                    raise BoardError(
+                        "unsafe_state",
+                        f"legacy directory must be a real 0700 directory: {'/'.join(walked)}",
+                    )
+                if _is_foreign_owner(info):
+                    os.close(next_descriptor)
+                    raise BoardError(
+                        "unsafe_state",
+                        f"legacy directory must be owned by the current user: {'/'.join(walked)}",
+                    )
+                if created_part and stat.S_IMODE(info.st_mode) != DIR_MODE:
                     try:
                         os.fchmod(next_descriptor, DIR_MODE)
                         info = os.fstat(next_descriptor)
@@ -764,7 +772,7 @@ class LegacyTransaction:
                             "unsafe_state",
                             f"legacy directory must be a real 0700 directory: {'/'.join(walked)}",
                         ) from exc
-                if not stat.S_ISDIR(info.st_mode) or (
+                if (
                     stat.S_IMODE(info.st_mode) != DIR_MODE
                     if created_part
                     else bool(stat.S_IMODE(info.st_mode) & 0o7077)
@@ -816,7 +824,7 @@ class LegacyTransaction:
         self.snapshots[self._marker_relative] = raw
         try:
             value = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise BoardError("malformed_state", "legacy project binding is invalid JSON") from exc
         if not isinstance(value, dict):
             raise BoardError("malformed_state", "legacy project binding must be an object")
@@ -839,7 +847,7 @@ class LegacyTransaction:
                 continue
             try:
                 peer_marker = json.loads(raw.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+            except (UnicodeDecodeError, ValueError, RecursionError) as exc:
                 raise BoardError(
                     "malformed_state",
                     f"legacy project binding is invalid JSON: {peer_namespace}/legacy-project.json",
@@ -917,7 +925,17 @@ class LegacyTransaction:
             ) from exc
         try:
             info = os.fstat(inboxes_fd)
-            if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o7077:
+            if not stat.S_ISDIR(info.st_mode):
+                raise BoardError(
+                    "unsafe_state",
+                    f"legacy bridge inboxes must be a real 0700 directory: teams/{team_name}/inboxes",
+                )
+            if _is_foreign_owner(info):
+                raise BoardError(
+                    "unsafe_state",
+                    f"legacy bridge inboxes must be owned by the current user: teams/{team_name}/inboxes",
+                )
+            if stat.S_IMODE(info.st_mode) & 0o7077:
                 raise BoardError(
                     "unsafe_state",
                     f"legacy bridge inboxes must be a real 0700 directory: teams/{team_name}/inboxes",
@@ -970,7 +988,7 @@ class LegacyTransaction:
                     )
                 try:
                     inbox_doc = json.loads(raw.decode("utf-8"))
-                except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+                except (UnicodeDecodeError, ValueError, RecursionError) as exc:
                     raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE) from exc
                 if (
                     not isinstance(inbox_doc, dict)
@@ -1030,7 +1048,17 @@ class LegacyTransaction:
             ) from exc
         try:
             info = os.fstat(entry_fd)
-            if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o7077:
+            if not stat.S_ISDIR(info.st_mode):
+                raise BoardError(
+                    "unsafe_state",
+                    f"legacy directory must be a real 0700 directory: teams/{entry}",
+                )
+            if _is_foreign_owner(info):
+                raise BoardError(
+                    "unsafe_state",
+                    f"legacy directory must be owned by the current user: teams/{entry}",
+                )
+            if stat.S_IMODE(info.st_mode) & 0o7077:
                 raise BoardError(
                     "unsafe_state",
                     f"legacy directory must be a real 0700 directory: teams/{entry}",
@@ -1078,7 +1106,7 @@ class LegacyTransaction:
             raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
         try:
             value = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE) from exc
         if not self._is_valid_antigravity_bridge_config(
             value, entry, require_same_project=require_same_project
@@ -1273,7 +1301,7 @@ class LegacyTransaction:
             return
         try:
             value = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise BoardError("malformed_state", f"legacy file is invalid JSON: {relative}") from exc
         if not isinstance(value, dict) or value.get(identity[0]) != identity[1]:
             raise BoardError("malformed_state", f"legacy file identity is invalid: {relative}")

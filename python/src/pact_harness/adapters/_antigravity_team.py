@@ -117,11 +117,14 @@ def _project_slug(project_dir: str | None) -> str:
 
 
 def _path_chain_has_symlink(root: Path, *parts: str) -> bool:
-    """Return True if any intermediate component below ``root`` is a symlink."""
+    """Return True if any intermediate component below ``root`` is a symlink or unreadable."""
     current = Path(root)
     for part in parts:
         current = current / part
-        if current.is_symlink():
+        try:
+            if is_symlink_strict(current):
+                return True
+        except (OSError, ValueError):
             return True
     return False
 

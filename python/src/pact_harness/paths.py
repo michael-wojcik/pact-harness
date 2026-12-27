@@ -50,13 +50,7 @@ _PLUGIN_MARKER = Path("hooks/hooks.json")
 
 
 def _expanded(value: str, home: Path) -> Path:
-    text = value.strip()
-    if text == "~":
-        return home
-    if text.startswith(("~/", "~\\")):
-        tail = text[2:].lstrip("/\\")
-        return home / tail if tail else home
-    return Path(text)
+    return expand_tilde_path_strict(value, home=home)
 
 
 _UNSAFE_PATH_CONTROL_RE = re.compile(
@@ -283,7 +277,7 @@ def is_cwd_or_home(
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
 ) -> bool:
-    """True when ``directory`` resolves to the filesystem root, process CWD, or user home directory."""
+    """True when ``directory`` resolves to the filesystem root, process CWD, or user home directory (failing closed as ``True`` when resolution fails)."""
     try:
         resolved = resolve_reject_eloop(directory)
     except (OSError, ValueError, RuntimeError):
