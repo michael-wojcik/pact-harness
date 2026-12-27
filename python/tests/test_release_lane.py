@@ -31,7 +31,7 @@ TOOLS = ROOT / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import release_lane as lane
+import release_lane as lane  # noqa: E402  # sys.path insert above locates tools/
 
 VERSION = lane.resolve_manifest_version(ROOT)
 _MAJOR, _MINOR, _PATCH = (int(part) for part in VERSION.split("."))
@@ -250,6 +250,19 @@ def test_read_pyproject_version_valid_and_invalid(tmp_path: Path) -> None:
         lane.read_pyproject_version(tmp_path / "missing.toml")
 
 
+def _deeply_nested_json() -> str:
+    """Return a JSON array deep enough to trigger CPython's json.loads RecursionError."""
+    depth = 200_000
+    while depth <= 2_000_000:
+        candidate = "[" * depth + "]" * depth
+        try:
+            json.loads(candidate)
+        except RecursionError:
+            return candidate
+        depth *= 2
+    raise AssertionError("json.loads did not raise RecursionError up to depth 2_000_000")
+
+
 def test_read_json_version_valid_and_invalid(tmp_path: Path) -> None:
     good = tmp_path / "good.json"
     good.write_text(json.dumps({"version": "0.12.0", "other": 1}), encoding="utf-8")
@@ -276,6 +289,15 @@ def test_read_json_version_valid_and_invalid(tmp_path: Path) -> None:
         lane.read_json_version(broken)
     with pytest.raises(lane.ReleaseError):
         lane.read_json_version(tmp_path / "missing.json")
+    # R113-SEC-N4: deeply nested JSON raises ReleaseError (not uncaught RecursionError).
+    nested = tmp_path / "nested.json"
+    nested.write_text(_deeply_nested_json(), encoding="utf-8")
+    with pytest.raises(lane.ReleaseError, match="cannot read JSON manifest") as caught_ver:
+        lane.read_json_version(nested)
+    assert isinstance(caught_ver.value.__cause__, RecursionError)
+    with pytest.raises(lane.ReleaseError, match="is not valid JSON") as caught_file:
+        lane._read_json_file(nested, "release decision")
+    assert isinstance(caught_file.value.__cause__, RecursionError)
 
 
 @pytest.mark.parametrize(
@@ -1160,6 +1182,14 @@ def test_plan_pypi_rejects_invalid_json_and_non_bytes_body(tmp_path: Path) -> No
             lane.plan_pypi(VERSION, artifacts, http_get_fn=_Getter(response))
     with pytest.raises(lane.ReleaseError, match="invalid response"):
         lane.plan_pypi(VERSION, artifacts, http_get_fn=_Getter(None))
+    # R113-SEC-N4: deeply nested JSON in _decode_json raises ReleaseError (not uncaught RecursionError).
+    deeply_nested = _deeply_nested_json().encode("ascii")
+    with pytest.raises(lane.ReleaseError, match="is not valid JSON") as caught_decode:
+        lane._decode_json(deeply_nested, "PyPI simple index response")
+    assert isinstance(caught_decode.value.__cause__, RecursionError)
+    with pytest.raises(lane.ReleaseError, match="is not valid JSON") as caught_pypi:
+        lane.plan_pypi(VERSION, artifacts, http_get_fn=_Getter(lane.HttpResponse(200, deeply_nested)))
+    assert isinstance(caught_pypi.value.__cause__, RecursionError)
 
 
 def test_plan_pypi_rejects_invalid_artifacts_version_and_project(tmp_path: Path) -> None:
@@ -1449,6 +1479,10 @@ def test_pack_npm_reports_clean_failures(npm_dir: Path, tmp_path: Path) -> None:
         lane.pack_npm(npm_dir, runner=failed)
     with pytest.raises(lane.ReleaseError, match="no package.json"):
         lane.pack_npm(tmp_path, runner=failed)
+    nested_runner, _ = _pack_runner(write=False, stdout=_deeply_nested_json())
+    with pytest.raises(lane.ReleaseError, match="npm pack output is not valid JSON") as caught_pack:
+        lane.pack_npm(npm_dir, runner=nested_runner)
+    assert isinstance(caught_pack.value.__cause__, RecursionError)
 
 
 @pytest.mark.parametrize("stdout", ["{not-json", "{}", "[]", "[1]", "[{}, {}]"])
@@ -1569,6 +1603,30 @@ def test_http_get_sends_user_agent_and_returns_status_body() -> None:
         auth_resp = lane.http_get(auth_base + "/auth", {"Authorization": f"Bearer {secret}"}, timeout=2.0)
     assert auth_resp == lane.HttpResponse(200, b'{"auth": true}')
     assert auth_reqs[0]["headers"]["authorization"] == f"Bearer {secret}"
+
+    # R113-ARCH-N4: shared _parse_http_url enforces identical URL validation in _validate_auth_url and _build_http_request.
+    parsed_parts, parsed_scheme, parsed_host, parsed_port = lane._parse_http_url("HTTPS://Example.COM:8443/path?a=1")
+    assert parsed_parts.path == "/path" and parsed_parts.query == "a=1"
+    assert (parsed_scheme, parsed_host, parsed_port) == ("https", "example.com", 8443)
+    lane._validate_auth_url("HTTPS://Example.COM:8443/path?a=1")
+    for invalid_url, expected_match in (
+        ("", "invalid non-ASCII or control characters in HTTP URL"),
+        (123, "invalid non-ASCII or control characters in HTTP URL"),
+        ("https://example.com/a\r\nb", "invalid non-ASCII or control characters in HTTP URL"),
+        ("https://example.com/\x7f", "invalid non-ASCII or control characters in HTTP URL"),
+        ("https://example.com/é", "invalid non-ASCII or control characters in HTTP URL"),
+        ("http://[invalid", "cannot construct request for"),
+        ("https://example.com:99999/api", "cannot construct request for"),
+        ("ftp://example.com/api", "unsupported or invalid HTTP URL"),
+        ("https:///no-host", "unsupported or invalid HTTP URL"),
+        ("https://user@example.com/api", "credentials in an HTTP URL are not supported"),
+        ("https://:pass@example.com/api", "credentials in an HTTP URL are not supported"),
+        ("https://user:pass@example.com/api", "credentials in an HTTP URL are not supported"),
+    ):
+        with pytest.raises(lane.ReleaseError, match=expected_match):
+            lane._validate_auth_url(invalid_url)  # type: ignore[arg-type]
+        with pytest.raises(lane.ReleaseError, match=expected_match):
+            lane._build_http_request(invalid_url, None)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("code", [404, 500])
@@ -2226,6 +2284,19 @@ def test_fetch_github_release_maps_404_to_absent_and_sends_auth_headers():
             is None
         )
         assert len(lb_getter.calls) == 1
+
+    # R113-TEST-S3 (M12f): reject non-str or blank api_base before calling getter.
+    for bad_api_base in (123, None, "", "   "):
+        with pytest.raises(lane.ReleaseError, match="invalid GitHub API base URL") as caught_base:
+            lane.fetch_github_release(
+                "v0.12.0",
+                token=FAKE_TOKEN,
+                repository=REPOSITORY,
+                api_base=bad_api_base,  # type: ignore[arg-type]
+                http_get_fn=getter,
+            )
+        assert not isinstance(caught_base.value, lane.TransientRegistryError)
+        assert len(getter.calls) == before_calls
 
 
 def test_fetch_github_release_returns_existing_release_json():
@@ -3664,7 +3735,6 @@ def test_http_get_enforces_one_deadline_while_a_real_server_drips_the_body(chunk
 
 @pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
 def test_github_credentials_never_reach_a_redirect_target_on_another_origin(code: int) -> None:
-    destination_requests: list[dict[str, Any]] = []
     with _http_server(lambda handler, _: _respond(handler, 200, b"{}")) as (destination, destination_requests):
         def redirect(handler, _requests) -> None:
             _respond(handler, code, headers={"Location": destination + "/collect-credentials"})
@@ -4648,6 +4718,48 @@ def test_http_get_accepts_close_delimited_body_without_content_length_or_transfe
             max_bytes=16,
         )
     assert over_stream.tell() <= 17
+
+    # 6) R113-TEST-S1 (M12b): HTTP chunk trailer boundary — 100 trailers succeed, 101 fail.
+    assert lane._MAX_HTTP_CHUNK_TRAILERS == 100
+    trailers_100 = b"X-Trailer: 1\r\n" * lane._MAX_HTTP_CHUNK_TRAILERS
+    trailers_101 = b"X-Trailer: 1\r\n" * (lane._MAX_HTTP_CHUNK_TRAILERS + 1)
+    chunked_100 = (
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        b"5\r\nhello\r\n0\r\n" + trailers_100 + b"\r\n"
+    )
+    with _http_server(_raw_http_response(chunked_100)) as (base, tr100_reqs):
+        assert lane.http_get(base + "/trailers-100", timeout=2.0) == lane.HttpResponse(200, b"hello")
+    assert [request["path"] for request in tr100_reqs] == ["/trailers-100"]
+    chunked_101 = (
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        b"5\r\nhello\r\n0\r\n" + trailers_101 + b"\r\n"
+    )
+    with _http_server(_raw_http_response(chunked_101)) as (base, tr101_reqs):
+        with pytest.raises(lane.ReleaseError, match="too many HTTP chunk trailers") as caught_tr:
+            lane.http_get(base + "/trailers-101", timeout=2.0)
+    assert not isinstance(caught_tr.value, lane.TransientRegistryError)
+    assert [request["path"] for request in tr101_reqs] == ["/trailers-101"]
+
+    # 7) R113-TEST-S3 (M12e): _read_bounded_body rejects negative, bool, and non-int max_bytes; 0 allows empty body.
+    for bad_max_bytes in (-1, True, False, "16"):
+        with pytest.raises(lane.ReleaseError, match="HTTP response byte limit must be a non-negative integer"):
+            lane._read_bounded_body(
+                SimpleNamespace(chunked=False, length=0, fp=io.BytesIO(b"")),
+                direct_budget,
+                "http://127.0.0.1/bad-max-bytes",
+                5.0,
+                max_bytes=bad_max_bytes,  # type: ignore[arg-type]
+            )
+    assert (
+        lane._read_bounded_body(
+            SimpleNamespace(chunked=False, length=0, fp=io.BytesIO(b"")),
+            direct_budget,
+            "http://127.0.0.1/zero-max-bytes",
+            5.0,
+            max_bytes=0,
+        )
+        == b""
+    )
 
 
 def test_http_get_validates_empty_204_framing() -> None:

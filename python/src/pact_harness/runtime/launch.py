@@ -11,6 +11,7 @@ representative hook ran in 0.31 s and the slowest measured in 0.63 s.
 
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 import time
@@ -18,6 +19,30 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+#: Maximum allowed per-hook timeout in seconds (must stay >= vendored hooks.json max 600s).
+MAX_HOOK_TIMEOUT_S = 3600.0
+
+
+def validate_hook_timeout(raw: Any) -> float | None:
+    """Validate optional hook ``timeout_s`` in ``(0, MAX_HOOK_TIMEOUT_S]`` (SSOT across launch/registry/warm)."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError(
+            f"invalid timeout_s: expected positive finite number <= {MAX_HOOK_TIMEOUT_S:g}s"
+        )
+    try:
+        value = float(raw)
+    except OverflowError as exc:
+        raise ValueError(
+            f"invalid timeout_s: expected positive finite number <= {MAX_HOOK_TIMEOUT_S:g}s"
+        ) from exc
+    if not math.isfinite(value) or value <= 0 or value > MAX_HOOK_TIMEOUT_S:
+        raise ValueError(
+            f"invalid timeout_s: expected positive finite number <= {MAX_HOOK_TIMEOUT_S:g}s"
+        )
+    return value
 
 
 def _check_launch_text(
@@ -125,6 +150,7 @@ def launch_hook(
     hook_name = hook_name_for(script)
     try:
         validate_launch_inputs(script, env=env, cwd=cwd, python=python)
+        effective_timeout = validate_hook_timeout(timeout_s)
         script_fs = os.fspath(script)
         python_fs = os.fspath(python)
         cwd_fs = os.fspath(cwd) if cwd is not None else None
@@ -135,7 +161,7 @@ def launch_hook(
             capture_output=True,
             env=dict(env),
             cwd=cwd_arg,
-            timeout=timeout_s,
+            timeout=effective_timeout,
             check=False,
         )
     except subprocess.TimeoutExpired as exc:

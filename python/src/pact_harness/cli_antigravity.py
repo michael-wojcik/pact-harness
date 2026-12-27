@@ -442,11 +442,11 @@ def _read_antigravity_activation(
                 return None, msg, errors
             from .adapters.antigravity_bridge import (
                 UnsafeStatePathError,
-                _assert_safe_regular_state_file,
+                assert_safe_regular_state_file,
             )
 
             try:
-                _assert_safe_regular_state_file(
+                assert_safe_regular_state_file(
                     st,
                     "antigravity activation file",
                     activation_path,
@@ -765,18 +765,20 @@ def _is_trusted_parent_alias(cand_parent: Path, sys_parent: Path) -> bool:
         (cand_parent.parent / "pyvenv.cfg", sys_parent.parent / "pyvenv.cfg"),
     ):
         try:
-            c_exists = os.path.lexists(str(cand_cfg))
-            s_exists = os.path.lexists(str(sys_cfg))
+            c_st: os.stat_result | None = os.lstat(cand_cfg)
+        except (FileNotFoundError, NotADirectoryError):
+            c_st = None
         except (OSError, ValueError):
             return False
-        if c_exists != s_exists:
+        try:
+            s_st: os.stat_result | None = os.lstat(sys_cfg)
+        except (FileNotFoundError, NotADirectoryError):
+            s_st = None
+        except (OSError, ValueError):
             return False
-        if c_exists:
-            try:
-                c_st = os.lstat(cand_cfg)
-                s_st = os.lstat(sys_cfg)
-            except (OSError, ValueError):
-                return False
+        if (c_st is None) != (s_st is None):
+            return False
+        if c_st is not None and s_st is not None:
             if (
                 stat.S_ISLNK(c_st.st_mode)
                 or stat.S_ISLNK(s_st.st_mode)
@@ -989,10 +991,17 @@ def _validate_antigravity_mcp_command(
             candidate_abs.parent / "pyvenv.cfg",
             candidate_abs.parent.parent / "pyvenv.cfg",
         )
-        try:
-            has_pyvenv = any(os.path.lexists(str(cfg)) for cfg in pyvenv_cfgs)
-        except (OSError, ValueError):
+        has_pyvenv = False
+        for cfg in pyvenv_cfgs:
+            try:
+                os.lstat(cfg)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except (OSError, ValueError):
+                has_pyvenv = True
+                break
             has_pyvenv = True
+            break
         if (
             cand_lstat.st_uid == 0
             and cand_mode_ok
@@ -2612,7 +2621,7 @@ def _doctor_antigravity_plugin_with_paths(
                 elif raw_cfg_warm_socket:
                     from .adapters.antigravity_bridge import (
                         UnsafeStatePathError,
-                        _validate_warm_socket,
+                        validate_warm_socket,
                     )
 
                     try:
@@ -2629,7 +2638,7 @@ def _doctor_antigravity_plugin_with_paths(
                             candidate_ws = normalize_config_path(
                                 raw_cfg_warm_socket, "warmSocket", env=environ
                             )
-                            _validate_warm_socket(
+                            validate_warm_socket(
                                 candidate_ws,
                                 state_root=warm_socket_state_root,
                                 allow_missing_permissive_owned_parent=bool(

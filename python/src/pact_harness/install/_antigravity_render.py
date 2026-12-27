@@ -41,6 +41,8 @@ from ._antigravity_fs import (
     _ensure_real_dir,
     _file_mode_or_default,
     _is_owned_skill_link,
+    _is_real_dir_strict,
+    _is_real_file_strict,
     _lstat_or_none,
     _prune_stale_tracked_files,
     _read_regular_file_bytes,
@@ -1598,7 +1600,7 @@ def _rewrite_bundled_doc_links(
         if not rel.endswith(".md"):
             continue
         file_path = root_dir / rel
-        if file_path.is_symlink() or not file_path.is_file():
+        if not _is_real_file_strict(file_path, "bundled documentation file"):
             continue
         try:
             original = file_path.read_text(encoding="utf-8")
@@ -2012,8 +2014,10 @@ def _retarget_split_skill_anchors(
     except (OSError, ValueError, RuntimeError):
         return
     skills_root = destination / "skills"
+    if not _is_real_dir_strict(skills_root, "skills directory"):
+        return
     resolved_skills_root = _safe_resolve_within(skills_root, resolved_dest, destination)
-    if resolved_skills_root is None or not skills_root.is_dir():
+    if resolved_skills_root is None:
         return
 
     owned_skill_set: set[str] | None = (
@@ -2034,18 +2038,17 @@ def _retarget_split_skill_anchors(
         if owned_skill_set is not None and skill_name not in owned_skill_set:
             return
         skill_dir = skills_root / skill_name
-        if skill_dir.is_symlink() or not skill_dir.is_dir():
+        if not _is_real_dir_strict(skill_dir, "split skill directory"):
             return
         stub_path = skill_dir / "SKILL.md"
         full_path = skill_dir / full_ref_rel
+        if not _is_real_file_strict(
+            stub_path, "split skill SKILL.md"
+        ) or not _is_real_file_strict(full_path, "split skill full reference"):
+            return
         resolved_stub = _safe_resolve_within(stub_path, resolved_dest, destination)
         resolved_full = _safe_resolve_within(full_path, resolved_dest, destination)
-        if (
-            resolved_stub is None
-            or resolved_full is None
-            or not stub_path.is_file()
-            or not full_path.is_file()
-        ):
+        if resolved_stub is None or resolved_full is None:
             return
         try:
             stub_text = stub_path.read_text(encoding="utf-8")
@@ -2078,8 +2081,10 @@ def _retarget_split_skill_anchors(
     def _add_md_candidate(candidate: Path) -> None:
         if candidate.suffix != ".md":
             return
+        if not _is_real_file_strict(candidate, "markdown file"):
+            return
         resolved_cand = _safe_resolve_within(candidate, resolved_dest, destination)
-        if resolved_cand is None or not candidate.is_file() or resolved_cand in seen_md:
+        if resolved_cand is None or resolved_cand in seen_md:
             return
         seen_md.add(resolved_cand)
         md_files.append(candidate)
@@ -2090,9 +2095,9 @@ def _retarget_split_skill_anchors(
     else:
         for subdir_name in ("agents", "protocols", "reference", "rules", "skills"):
             subdir = destination / subdir_name
-            if _safe_resolve_within(subdir, resolved_dest, destination) is None:
+            if not _is_real_dir_strict(subdir, f"{subdir_name} directory"):
                 continue
-            if not subdir.is_dir():
+            if _safe_resolve_within(subdir, resolved_dest, destination) is None:
                 continue
             for candidate in sorted(subdir.rglob("*.md")):
                 _add_md_candidate(candidate)
@@ -2271,8 +2276,10 @@ def _retarget_split_skill_anchors(
         changed_any = False
         newly_wrapped_any = False
         for md_file in list(md_files):
+            if not _is_real_file_strict(md_file, "markdown file"):
+                continue
             resolved_cand = _safe_resolve_within(md_file, resolved_dest, destination)
-            if resolved_cand is None or not md_file.is_file():
+            if resolved_cand is None:
                 continue
             md_parent = _safe_resolve_within(md_file.parent, resolved_dest, destination)
             if md_parent is None:
@@ -2335,7 +2342,9 @@ def _retarget_split_skill_anchors(
                 if wrapper_info is not None:
                     w_skill, w_rel, stub_path, old_bytes = wrapper_info
                     new_bytes = len(updated.encode("utf-8"))
-                    if new_bytes != old_bytes and stub_path.is_file() and not stub_path.is_symlink():
+                    if new_bytes != old_bytes and _is_real_file_strict(
+                        stub_path, "split skill SKILL.md"
+                    ):
                         stub_text = stub_path.read_text(encoding="utf-8")
                         old_hdr = f"> **Full instructions ({old_bytes:,} bytes)**:"
                         new_hdr = f"> **Full instructions ({new_bytes:,} bytes)**:"

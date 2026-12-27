@@ -35,6 +35,7 @@ from ..engine import (
     evaluate as engine_evaluate,
 )
 from ..paths import (
+    is_symlink_strict,
     resolve_plugin_root,
     resolve_reject_eloop,
     resolve_safe_home,
@@ -403,7 +404,13 @@ def _warm_socket_parent_anchor(parent_dir: Path, state_root: Path | None) -> Pat
         is_under, _ = _path_is_lexically_under(parent_dir, Path(state_root))
         if is_under:
             return Path(state_root)
-    if parent_dir.is_symlink():
+    try:
+        is_sym = is_symlink_strict(parent_dir)
+    except (OSError, ValueError) as exc:
+        raise UnsafeStatePathError(
+            f"refusing unreadable warm socket parent directory {parent_dir}: {exc}"
+        ) from exc
+    if is_sym:
         raise UnsafeStatePathError(
             f"refusing symlinked warm socket parent directory: {parent_dir}"
         )

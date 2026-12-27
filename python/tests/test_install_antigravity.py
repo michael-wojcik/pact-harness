@@ -7712,11 +7712,6 @@ def test_r41_c_s1_preserved_config_rejects_trailing_space_symlinks_relative_stat
         r112_el_path.symlink_to(r112_loop_a)
         try:
             for r112_sim314 in (False, True):
-                ctx = (
-                    _mock_r111.patch.object(Path, "is_symlink", _py314_under_r112_false(_orig_is_sym_r112))
-                    if r112_sim314
-                    else _mock_r111.MagicMock()
-                )
                 if r112_sim314:
                     with (
                         _mock_r111.patch.object(Path, "is_symlink", _py314_under_r112_false(_orig_is_sym_r112)),
@@ -7748,7 +7743,6 @@ def test_r41_c_s1_preserved_config_rejects_trailing_space_symlinks_relative_stat
                                     mode="enforce",
                                 )
                 else:
-                    del ctx
                     if r112_el_label != "skill_dir_eloop":
                         with pytest.raises(AntigravityInstallError):
                             preflight_install_destination(
@@ -7895,6 +7889,331 @@ def test_r41_c_s1_preserved_config_rejects_trailing_space_symlinks_relative_stat
             r112_src_el_path.unlink()
             r112_src_bak.rename(r112_src_el_path)
         assert not (r112_root / "agy-fresh-eloop-fail").exists(), r112_src_el_label
+
+    # R113-SEC-L1 / R113-ARCH-N2: _rewrite_bundled_doc_links() and _retarget_split_skill_anchors()
+    # use strict _is_real_dir_strict/_is_real_file_strict helpers (zero bare Path.is_*/exists calls),
+    # so Py3.14 EACCES/ELOOP consistently raises AntigravityInstallError across every guarded check.
+    import errno as _errno_r113
+    from pact_harness.install import _antigravity_render as _ag_render_r113
+
+    r113_root = r112_root / "r113-render-lstat"
+    r113_root.mkdir(mode=0o700)
+
+    # (g1) _rewrite_bundled_doc_links(): positive rewrite + symlink skip + ELOOP/EACCES fail-closed
+    #      even when Path.is_symlink/exists/is_dir/is_file return False under Py3.14 simulation.
+    r113_doc_dir = r113_root / "doc-ok"
+    (r113_doc_dir / "protocols").mkdir(parents=True)
+    r113_doc_real = r113_doc_dir / "protocols" / "guide.md"
+    r113_doc_real.write_text("See [orch](../commands/orchestrate.md).\n", encoding="utf-8")
+    r113_doc_sym_target = r113_root / "doc-sym-target.md"
+    r113_doc_sym_target.write_text("See [orch](../commands/orchestrate.md).\n", encoding="utf-8")
+    r113_doc_sym = r113_doc_dir / "protocols" / "sym.md"
+    r113_doc_sym.symlink_to(r113_doc_sym_target)
+    with (
+        _mock_r111.patch.object(Path, "is_symlink", _py314_under_r112_false(_orig_is_sym_r112)),
+        _mock_r111.patch.object(Path, "exists", _py314_under_r112_false(_orig_exists_r112)),
+        _mock_r111.patch.object(Path, "is_dir", _py314_under_r112_false(_orig_is_dir_r112)),
+        _mock_r111.patch.object(Path, "is_file", _py314_under_r112_false(_orig_is_file_r112)),
+    ):
+        _ag_render_r113._rewrite_bundled_doc_links(
+            r113_doc_dir / "protocols",
+            ["guide.md", "sym.md", "missing.md"],
+            resolved_plugin_root=r112_src,
+            portable_workspace=False,
+            include_skills=True,
+            command_stem_map={"orchestrate": "pact-orchestrate"},
+            installed_plugin_dir=r113_doc_dir,
+        )
+    assert "../skills/pact-orchestrate/SKILL.md" in r113_doc_real.read_text(encoding="utf-8")
+    assert "../commands/orchestrate.md" in r113_doc_sym_target.read_text(encoding="utf-8")
+
+    r113_doc_eloop = r113_root / "doc-eloop"
+    r113_doc_eloop.mkdir(mode=0o700)
+    (r113_doc_eloop / "loopsub").symlink_to(r112_loop_a)
+    with (
+        _mock_r111.patch.object(Path, "is_symlink", _py314_under_r112_false(_orig_is_sym_r112)),
+        _mock_r111.patch.object(Path, "exists", _py314_under_r112_false(_orig_exists_r112)),
+        _mock_r111.patch.object(Path, "is_dir", _py314_under_r112_false(_orig_is_dir_r112)),
+        _mock_r111.patch.object(Path, "is_file", _py314_under_r112_false(_orig_is_file_r112)),
+    ):
+        with pytest.raises(AntigravityInstallError, match="is invalid"):
+            _ag_render_r113._rewrite_bundled_doc_links(
+                r113_doc_eloop,
+                ["loopsub/guide.md"],
+                resolved_plugin_root=r112_src,
+                portable_workspace=False,
+                include_skills=True,
+                command_stem_map={"orchestrate": "pact-orchestrate"},
+            )
+
+    if os.geteuid() != 0:
+        r113_doc_locked = r113_root / "doc-locked"
+        (r113_doc_locked / "secret").mkdir(parents=True)
+        (r113_doc_locked / "secret" / "guide.md").write_text("# Locked\n", encoding="utf-8")
+        os.chmod(r113_doc_locked / "secret", 0o000)
+        try:
+            with (
+                _mock_r111.patch.object(Path, "is_symlink", _py314_under_r112_false(_orig_is_sym_r112)),
+                _mock_r111.patch.object(Path, "exists", _py314_under_r112_false(_orig_exists_r112)),
+                _mock_r111.patch.object(Path, "is_dir", _py314_under_r112_false(_orig_is_dir_r112)),
+                _mock_r111.patch.object(Path, "is_file", _py314_under_r112_false(_orig_is_file_r112)),
+            ):
+                with pytest.raises(AntigravityInstallError, match="is invalid"):
+                    _ag_render_r113._rewrite_bundled_doc_links(
+                        r113_doc_locked,
+                        ["secret/guide.md"],
+                        resolved_plugin_root=r112_src,
+                        portable_workspace=False,
+                        include_skills=True,
+                        command_stem_map={"orchestrate": "pact-orchestrate"},
+                    )
+        finally:
+            os.chmod(r113_doc_locked / "secret", 0o755)
+
+    # (g2) _retarget_split_skill_anchors(): end-to-end positive retarget + stub byte-count refresh
+    #      passes when Path.is_*/exists are forced False (kills any fallback to bare Path.is_*),
+    #      and every check site fails closed with AntigravityInstallError on EACCES/ELOOP.
+    def _make_r113_rt_tree(tree_root: Path) -> tuple[Path, Path, Path]:
+        (tree_root / "skills" / "split-a" / "references").mkdir(parents=True)
+        (tree_root / "skills" / "split-b" / "references").mkdir(parents=True)
+        (tree_root / "protocols").mkdir(parents=True)
+        a_full = tree_root / "skills" / "split-a" / "references" / "full.md"
+        a_full_text = "# Split A\n\n## Deep Target\n\nBody.\n"
+        a_full.write_text(a_full_text, encoding="utf-8")
+        (tree_root / "skills" / "split-a" / "SKILL.md").write_text(
+            f"---\nname: split-a\ndescription: A\n---\n\n> **Full instructions ({len(a_full_text.encode('utf-8')):,} bytes)**: See full.md.\n",
+            encoding="utf-8",
+        )
+        b_full = tree_root / "skills" / "split-b" / "references" / "full.md"
+        b_full_text = "# Split B\n\nSee [deep](../../split-a/SKILL.md#deep-target).\n"
+        b_full.write_text(b_full_text, encoding="utf-8")
+        b_stub = tree_root / "skills" / "split-b" / "SKILL.md"
+        b_stub.write_text(
+            f"---\nname: split-b\ndescription: B\n---\n\n> **Full instructions ({len(b_full_text.encode('utf-8')):,} bytes)**: See full.md.\n",
+            encoding="utf-8",
+        )
+        caller_md = tree_root / "protocols" / "caller.md"
+        caller_md.write_text("See [deep](../skills/split-a/SKILL.md#deep-target).\n", encoding="utf-8")
+        return caller_md, b_full, b_stub
+
+    # Positive check with owned_md_files=None (walks subdirs via rglob) AND owned_md_files=[...] under Py3.14 mock
+    r113_rt_ok = r113_root / "rt-ok"
+    r113_caller_ok, r113_bfull_ok, r113_bstub_ok = _make_r113_rt_tree(r113_rt_ok)
+    with (
+        _mock_r111.patch.object(Path, "is_symlink", _py314_under_r112_false(_orig_is_sym_r112)),
+        _mock_r111.patch.object(Path, "exists", _py314_under_r112_false(_orig_exists_r112)),
+        _mock_r111.patch.object(Path, "is_dir", _py314_under_r112_false(_orig_is_dir_r112)),
+        _mock_r111.patch.object(Path, "is_file", _py314_under_r112_false(_orig_is_file_r112)),
+    ):
+        _ag_render_r113._retarget_split_skill_anchors(
+            r113_rt_ok,
+            wrapped_skill_refs={
+                "split-a": "references/full.md",
+                "split-b": "references/full.md",
+            },
+            owned_md_files=[r113_caller_ok, r113_bfull_ok, r113_bstub_ok],
+            owned_skill_names={"split-a", "split-b"},
+        )
+    assert "../skills/split-a/references/full.md#deep-target" in r113_caller_ok.read_text(encoding="utf-8")
+    r113_bfull_new = r113_bfull_ok.read_text(encoding="utf-8")
+    assert "../../split-a/references/full.md#deep-target" in r113_bfull_new
+    assert (
+        f"> **Full instructions ({len(r113_bfull_new.encode('utf-8')):,} bytes)**:"
+        in r113_bstub_ok.read_text(encoding="utf-8")
+    )
+
+    # Also verify owned_md_files=None fallback checks subdir via _is_real_dir_strict
+    r113_rt_walk = r113_root / "rt-walk"
+    r113_caller_walk, _, _ = _make_r113_rt_tree(r113_rt_walk)
+    with (
+        _mock_r111.patch.object(Path, "is_symlink", _py314_under_r112_false(_orig_is_sym_r112)),
+        _mock_r111.patch.object(Path, "exists", _py314_under_r112_false(_orig_exists_r112)),
+        _mock_r111.patch.object(Path, "is_file", _py314_under_r112_false(_orig_is_file_r112)),
+    ):
+        _ag_render_r113._retarget_split_skill_anchors(
+            r113_rt_walk,
+            wrapped_skill_refs={
+                "split-a": "references/full.md",
+                "split-b": "references/full.md",
+            },
+            owned_md_files=None,
+            owned_skill_names={"split-a", "split-b"},
+        )
+    assert "../skills/split-a/references/full.md#deep-target" in r113_caller_walk.read_text(encoding="utf-8")
+
+    # ELOOP fail-closed in _register_split_skill (full_path) and _add_md_candidate (owned_md_files)
+    r113_rt_eloop_full = r113_root / "rt-eloop-full"
+    r113_caller_ef, _, _ = _make_r113_rt_tree(r113_rt_eloop_full)
+    r113_ef_refs = r113_rt_eloop_full / "skills" / "split-a" / "references"
+    r113_ef_bak = r113_root / "bak-r113-ef-refs"
+    r113_ef_refs.rename(r113_ef_bak)
+    r113_ef_refs.symlink_to(r112_loop_a)
+    try:
+        with (
+            _mock_r111.patch.object(Path, "is_symlink", _py314_under_r112_false(_orig_is_sym_r112)),
+            _mock_r111.patch.object(Path, "exists", _py314_under_r112_false(_orig_exists_r112)),
+            _mock_r111.patch.object(Path, "is_dir", _py314_under_r112_false(_orig_is_dir_r112)),
+            _mock_r111.patch.object(Path, "is_file", _py314_under_r112_false(_orig_is_file_r112)),
+        ):
+            with pytest.raises(AntigravityInstallError, match="is invalid"):
+                _ag_render_r113._retarget_split_skill_anchors(
+                    r113_rt_eloop_full,
+                    wrapped_skill_refs={"split-a": "references/full.md"},
+                    owned_md_files=[r113_caller_ef],
+                    owned_skill_names={"split-a"},
+                )
+    finally:
+        r113_ef_refs.unlink()
+        r113_ef_bak.rename(r113_ef_refs)
+
+    r113_rt_eloop_cand = r113_root / "rt-eloop-cand"
+    _make_r113_rt_tree(r113_rt_eloop_cand)
+    (r113_rt_eloop_cand / "protocols" / "loopdir").symlink_to(r112_loop_a)
+    with (
+        _mock_r111.patch.object(Path, "is_symlink", _py314_under_r112_false(_orig_is_sym_r112)),
+        _mock_r111.patch.object(Path, "exists", _py314_under_r112_false(_orig_exists_r112)),
+        _mock_r111.patch.object(Path, "is_dir", _py314_under_r112_false(_orig_is_dir_r112)),
+        _mock_r111.patch.object(Path, "is_file", _py314_under_r112_false(_orig_is_file_r112)),
+    ):
+        with pytest.raises(AntigravityInstallError, match="is invalid"):
+            _ag_render_r113._retarget_split_skill_anchors(
+                r113_rt_eloop_cand,
+                wrapped_skill_refs={"split-a": "references/full.md"},
+                owned_md_files=[r113_rt_eloop_cand / "protocols" / "loopdir" / "x.md"],
+                owned_skill_names={"split-a"},
+            )
+
+    # EACCES fail-closed across skills_root, skill_dir, stub_path, full_path, and owned_md_files
+    if os.geteuid() != 0:
+        r113_rt_lock = r113_root / "rt-lock"
+        r113_caller_lk, _, _ = _make_r113_rt_tree(r113_rt_lock)
+        for r113_lk_dir in (
+            r113_rt_lock,
+            r113_rt_lock / "skills",
+            r113_rt_lock / "skills" / "split-a",
+            r113_rt_lock / "skills" / "split-a" / "references",
+            r113_rt_lock / "protocols",
+        ):
+            os.chmod(r113_lk_dir, 0o000)
+            try:
+                with (
+                    _mock_r111.patch.object(Path, "is_symlink", _py314_under_r112_false(_orig_is_sym_r112)),
+                    _mock_r111.patch.object(Path, "exists", _py314_under_r112_false(_orig_exists_r112)),
+                    _mock_r111.patch.object(Path, "is_dir", _py314_under_r112_false(_orig_is_dir_r112)),
+                    _mock_r111.patch.object(Path, "is_file", _py314_under_r112_false(_orig_is_file_r112)),
+                ):
+                    with pytest.raises(AntigravityInstallError, match="is invalid"):
+                        _ag_render_r113._retarget_split_skill_anchors(
+                            r113_rt_lock,
+                            wrapped_skill_refs={"split-a": "references/full.md"},
+                            owned_md_files=[r113_caller_lk],
+                            owned_skill_names={"split-a"},
+                        )
+            finally:
+                os.chmod(r113_lk_dir, 0o755)
+
+    # Deterministic ELOOP/EACCES injection on fallback subdir walk, pass-loop md_file check,
+    # and post-write stub_path refresh check (works under any UID, including root).
+    _orig_lstat_r113 = os.lstat
+    _orig_is_real_file_r113 = _ag_render_r113._is_real_file_strict
+    _orig_write_nofollow_r113 = _ag_render_r113._write_text_nofollow
+    for r113_err_code in (_errno_r113.EACCES, _errno_r113.ELOOP):
+        r113_rt_inj = r113_root / f"rt-inj-{r113_err_code}"
+        r113_inj_caller, r113_inj_bfull, r113_inj_bstub = _make_r113_rt_tree(r113_rt_inj)
+
+        # (i) Fallback subdir check (owned_md_files=None -> protocols dir)
+        def _lstat_fail_protocols(
+            p: os.PathLike[str] | str,
+            _code: int = r113_err_code,
+            _target: Path = r113_rt_inj / "protocols",
+        ) -> os.stat_result:
+            if Path(p) == _target:
+                raise OSError(_code, os.strerror(_code), str(p))
+            return _orig_lstat_r113(p)
+
+        with _mock_r111.patch.object(os, "lstat", side_effect=_lstat_fail_protocols):
+            with pytest.raises(AntigravityInstallError, match="is invalid"):
+                _ag_render_r113._retarget_split_skill_anchors(
+                    r113_rt_inj,
+                    wrapped_skill_refs={"split-a": "references/full.md"},
+                    owned_md_files=None,
+                    owned_skill_names={"split-a"},
+                )
+
+        # (ii) Main pass md_file check (fails on 2nd _is_real_file_strict of caller.md, after _add_md_candidate)
+        r113_caller_checks = 0
+        r113_arm_pass_fail = False
+
+        def _spy_real_file_pass(
+            path: Path,
+            label: str = "file",
+            _target: Path = r113_inj_caller,
+        ) -> bool:
+            nonlocal r113_caller_checks, r113_arm_pass_fail
+            if path == _target:
+                r113_caller_checks += 1
+                if r113_caller_checks == 2:
+                    r113_arm_pass_fail = True
+            return _orig_is_real_file_r113(path, label)
+
+        def _lstat_fail_pass_md(
+            p: os.PathLike[str] | str,
+            _code: int = r113_err_code,
+            _target: Path = r113_inj_caller,
+        ) -> os.stat_result:
+            if r113_arm_pass_fail and Path(p) == _target:
+                raise OSError(_code, os.strerror(_code), str(p))
+            return _orig_lstat_r113(p)
+
+        with (
+            _mock_r111.patch.object(_ag_render_r113, "_is_real_file_strict", side_effect=_spy_real_file_pass),
+            _mock_r111.patch.object(os, "lstat", side_effect=_lstat_fail_pass_md),
+        ):
+            with pytest.raises(AntigravityInstallError, match="is invalid"):
+                _ag_render_r113._retarget_split_skill_anchors(
+                    r113_rt_inj,
+                    wrapped_skill_refs={"split-a": "references/full.md"},
+                    owned_md_files=[r113_inj_caller],
+                    owned_skill_names={"split-a"},
+                )
+
+        # (iii) Post-retarget stub_path byte-count refresh check (armed right when b_full is written)
+        r113_arm_stub_fail = False
+
+        def _spy_write_bfull(
+            path: Path,
+            content: str,
+            mode: int = 0o644,
+            _target: Path = r113_inj_bfull,
+        ) -> None:
+            nonlocal r113_arm_stub_fail
+            _orig_write_nofollow_r113(path, content, mode=mode)
+            if path == _target:
+                r113_arm_stub_fail = True
+
+        def _lstat_fail_stub_refresh(
+            p: os.PathLike[str] | str,
+            _code: int = r113_err_code,
+            _target: Path = r113_inj_bstub,
+        ) -> os.stat_result:
+            if r113_arm_stub_fail and Path(p) == _target:
+                raise OSError(_code, os.strerror(_code), str(p))
+            return _orig_lstat_r113(p)
+
+        with (
+            _mock_r111.patch.object(_ag_render_r113, "_write_text_nofollow", side_effect=_spy_write_bfull),
+            _mock_r111.patch.object(os, "lstat", side_effect=_lstat_fail_stub_refresh),
+        ):
+            with pytest.raises(AntigravityInstallError, match="is invalid"):
+                _ag_render_r113._retarget_split_skill_anchors(
+                    r113_rt_inj,
+                    wrapped_skill_refs={
+                        "split-a": "references/full.md",
+                        "split-b": "references/full.md",
+                    },
+                    owned_md_files=[r113_inj_bfull],
+                    owned_skill_names={"split-a", "split-b"},
+                )
 
 
 def test_r11_s1_enforce_mode_prunes_shadowed_and_off_gates_from_enforce_gates(

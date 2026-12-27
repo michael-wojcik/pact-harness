@@ -41,7 +41,7 @@ from ..adapters.antigravity_bridge import (
     INCOMPATIBLE_ENFORCE_GATES,
     MATRIX_GATE_IDS,
     UnsafeStatePathError,
-    _validate_warm_socket,
+    validate_warm_socket,
     assert_no_control_chars_in_path as assert_no_control_chars_in_path,
     optional_path as optional_path,
 )
@@ -1703,7 +1703,7 @@ def _validate_preserved_warm_socket(
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
 ) -> None:
-    """Validate preserved ``warmSocket`` via runtime ``_validate_warm_socket`` (R108-SEC-M3 / COLD-R108-S1 / R109-COD-B2)."""
+    """Validate preserved ``warmSocket`` via runtime ``validate_warm_socket`` (R108-SEC-M3 / COLD-R108-S1 / R109-COD-B2 / R113-ARCH-N3)."""
     reset_hint = "; run `pact install antigravity --reset` to restore the defaults"
     validation_state_root = state_root
     if validation_state_root is None:
@@ -1717,7 +1717,7 @@ def _validate_preserved_warm_socket(
                 f"cannot resolve default stateRoot: {_sanitize_note_text(exc)}{reset_hint}"
             ) from exc
     try:
-        _validate_warm_socket(
+        validate_warm_socket(
             warm_path,
             state_root=validation_state_root,
             allow_missing_permissive_owned_parent=bool(warm_worker),

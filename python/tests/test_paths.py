@@ -834,6 +834,14 @@ def test_plugin_root_override_wins(
         paths._expanded("/tmp/bad\x00path", sc_home)
     assert "failing closed" in (paths.is_cwd_or_home.__doc__ or "")
 
+    # R113-ARCH-N1: public resolve_raw_env_override export (with legacy alias intact).
+    assert paths._resolve_raw_env_override is paths.resolve_raw_env_override
+    assert paths.resolve_raw_env_override("/tmp/dir ", "TEST_VAR") == "/tmp/dir "
+    assert paths.resolve_raw_env_override("   ", "TEST_VAR") is None
+    for bad_raw in (" /tmp/lead", "/tmp/bad\u00a0sp", "/tmp/bad\x00nul"):
+        with pytest.raises(ValueError):
+            paths.resolve_raw_env_override(bad_raw, "TEST_VAR")
+
 
 def test_plugin_dir_accepts_either_shape(tmp_path: Path) -> None:
     repo_root = tmp_path / "repo"

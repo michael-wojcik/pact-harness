@@ -180,7 +180,7 @@ from ._antigravity_config import (
 )
 from ._antigravity_state import (
     _assert_no_special_mode_bits,  # noqa: F401  # re-export: backward-compatible bridge facade
-    _assert_safe_regular_state_file,  # noqa: F401  # re-export: backward-compatible bridge facade
+    _assert_safe_regular_state_file,
     _assert_target_regular_or_missing,  # noqa: F401  # re-export: backward-compatible bridge facade
     _combine_ack_callbacks,
     _dir_open_flags,  # noqa: F401  # re-export: backward-compatible bridge facade
@@ -292,13 +292,42 @@ from ._antigravity_warm import (
     _socket_path_too_long,  # noqa: F401  # re-export: backward-compatible bridge facade
     _spawn_warm_worker_detached,  # noqa: F401  # re-export: backward-compatible bridge facade
     _validate_runtime_state_root,  # noqa: F401  # re-export: backward-compatible bridge facade
-    _validate_warm_socket,  # noqa: F401  # re-export: backward-compatible bridge facade
+    _validate_warm_socket,
     _wait_for_socket_release,  # noqa: F401  # re-export: backward-compatible bridge facade
     _warm_env_override,  # noqa: F401  # re-export: backward-compatible bridge facade
     _warm_socket_parent_anchor,  # noqa: F401  # re-export: backward-compatible bridge facade
     default_antigravity_socket_path,  # noqa: F401  # re-export: backward-compatible bridge facade
     directives_to_inject_steps,
 )
+
+
+def validate_warm_socket(
+    socket_path: Path,
+    *,
+    state_root: Path | None = None,
+    allow_missing_permissive_owned_parent: bool = False,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> bool:
+    """Public facade for warm-socket validation (delegates to ``_validate_warm_socket``)."""
+    return _validate_warm_socket(
+        socket_path,
+        state_root=state_root,
+        allow_missing_permissive_owned_parent=allow_missing_permissive_owned_parent,
+        env=env,
+        home=home,
+    )
+
+
+def assert_safe_regular_state_file(
+    st: os.stat_result,
+    label: str,
+    path: Path,
+    *,
+    strict_mode: bool = False,
+) -> None:
+    """Public facade for state-file safety verification (delegates to ``_assert_safe_regular_state_file``)."""
+    _assert_safe_regular_state_file(st, label, path, strict_mode=strict_mode)
 
 
 def _turn_stop_origin_mode(
@@ -2655,9 +2684,9 @@ def run_cli_hook(
         head_prefix = bytes(raw_bytes[:_STDIN_PREFIX_BYTES]).decode(
             "utf-8", errors="replace"
         )
-        is_pretooluse_hint = (
-            resolved_event_hint == "PreToolUse"
-            or _prefix_indicates_pretooluse(head_prefix)
+        is_pretooluse_hint = resolved_event_hint == "PreToolUse" or (
+            resolved_event_hint not in _CLI_EVENT_HINTS
+            and _prefix_indicates_pretooluse(head_prefix)
         )
         if len(raw_bytes) > MAX_STDIN_BYTES:
             detail = f"stdin payload exceeds {MAX_STDIN_BYTES} bytes"
@@ -2697,9 +2726,9 @@ def run_cli_hook(
             return 0
 
         head_prefix = raw_stdin[:_STDIN_PREFIX_BYTES]
-        is_pretooluse_hint = (
-            resolved_event_hint == "PreToolUse"
-            or _prefix_indicates_pretooluse(head_prefix)
+        is_pretooluse_hint = resolved_event_hint == "PreToolUse" or (
+            resolved_event_hint not in _CLI_EVENT_HINTS
+            and _prefix_indicates_pretooluse(head_prefix)
         )
 
         try:

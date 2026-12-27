@@ -15,13 +15,13 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .paths import (
-    _resolve_raw_env_override,
     expand_tilde_path_strict,
     is_symlink_strict,
     is_temp_root,
     resolve_backlog_dir,
     resolve_compat_root,
     resolve_memory_dir,
+    resolve_raw_env_override,
     resolve_reject_eloop as _resolve_reject_eloop,
     resolve_safe_home,
 )
@@ -374,7 +374,7 @@ def resolved_compat_writes(
     project = _project_dir(environ, base, resolved_home)
     raw_test_memory = environ.get("PACT_TEST_MEMORY_DIR")
     test_memory_text = (
-        _resolve_raw_env_override(raw_test_memory, "PACT_TEST_MEMORY_DIR")
+        resolve_raw_env_override(raw_test_memory, "PACT_TEST_MEMORY_DIR")
         if raw_test_memory is not None
         else None
     )
@@ -407,7 +407,7 @@ def _expand(value: str, home: Path) -> Path:
 def _project_dir(environ: Mapping[str, str], cwd: Path, home: Path) -> Path:
     raw_project = environ.get("CLAUDE_PROJECT_DIR")
     text = (
-        _resolve_raw_env_override(raw_project, "CLAUDE_PROJECT_DIR")
+        resolve_raw_env_override(raw_project, "CLAUDE_PROJECT_DIR")
         if raw_project is not None
         else None
     )
@@ -542,15 +542,25 @@ def contract_problems(
     home: Path | None = None,
     cwd: Path | None = None,
 ) -> list[str]:
-    """The doctor errors the state contract owns (design 1.3 plus S2).
+    """The eight doctor errors the state contract owns (design 1.3 plus S2 / R112-SEC-N3).
 
-    1. A canonical store exists but the pinned path is not a symlink to it: a
-       migration switched the data file without the compat link (or drift).
-    2. The canonical path is a symlink, or resolves outside PACT_HOME, or the
-       pinned compat target resolves outside PACT_HOME (S2: a symlinked
-       PACT_HOME/memory would put the store outside the contract silently).
-    3. PACT_TEST_MEMORY_DIR is set while the resolved state root is not a temp
-       root: the D2 test-only override is being used as a production channel.
+    1. ``memory_compat_symlink_missing``: a canonical store exists but the pinned
+       path is not a symlink to it (a migration switched the data file without
+       the compat link, or drift).
+    2. ``memory_canonical_symlinked``: the canonical memory directory or store
+       is a symlink rather than living under PACT_HOME as a regular file.
+    3. ``memory_canonical_outside_pact_home``: the canonical store resolves
+       outside PACT_HOME.
+    4. ``memory_canonical_unreadable``: cannot inspect the canonical memory
+       directory or store (e.g. ``EACCES``/``ELOOP``).
+    5. ``memory_compat_target_outside_pact_home``: the pinned compat symlink
+       resolves outside PACT_HOME.
+    6. ``memory_compat_target_missing``: the pinned compat symlink is dangling
+       because the canonical store is gone.
+    7. ``memory_compat_unreadable``: cannot inspect or resolve the pinned compat
+       symlink or its target (e.g. ``EACCES``/``ELOOP``).
+    8. ``test_memory_dir_outside_temp_root``: ``PACT_TEST_MEMORY_DIR`` is set
+       while the resolved state root is not a temp root (D2 test-only guard).
     """
     environ = os.environ if env is None else env
     resolved_home = resolve_safe_home(env=environ, home=home)
@@ -680,7 +690,7 @@ def contract_problems(
 
     raw_test_memory = environ.get("PACT_TEST_MEMORY_DIR")
     test_memory_text = (
-        _resolve_raw_env_override(raw_test_memory, "PACT_TEST_MEMORY_DIR")
+        resolve_raw_env_override(raw_test_memory, "PACT_TEST_MEMORY_DIR")
         if raw_test_memory is not None
         else None
     )

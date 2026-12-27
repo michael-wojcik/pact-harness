@@ -2657,6 +2657,121 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
             run_val_err = tr_r112.run(h1_ok, b"", env={}, python=sys.executable)
             assert run_val_err.exit is None
             assert "warm worker unreachable:" in (run_val_err.launch_error or "")
+
+        # R113-COD-S1: warm.serve() enforces MAX_IDLE_TIMEOUT_S pre-bind (0 socket/FD leak on huge floats).
+        assert warm.MAX_IDLE_TIMEOUT_S == 86400.0
+        fds_before_idle = _fd_count_r112()
+        for bad_idle in (warm.MAX_IDLE_TIMEOUT_S + 1.0, 1e300):
+            bad_idle_sock = short_root / "r113-bad-idle.sock"
+            with pytest.raises(ValueError, match="idle_timeout_s"):
+                warm.serve(bad_idle_sock, tree_root, idle_timeout_s=bad_idle)
+            assert not bad_idle_sock.exists()
+        if fds_before_idle is not None:
+            assert _fd_count_r112() == fds_before_idle
+
+        # R113-SEC-L2: run_forked() multiplexes non-blocking stdin writes with stdout/stderr reads
+        # inside the deadline-bounded select() loop (>64 KiB pipe buffer never deadlocks).
+        big_stdin_payload = b"X" * (256 * 1024)
+        fds_before_mux = _fd_count_r112()
+        t0_stall = time.monotonic()
+        res_stall_big = warm.run_forked(h1_sleeper, big_stdin_payload, env={}, timeout_s=0.3)
+        elapsed_stall = time.monotonic() - t0_stall
+        assert res_stall_big["timed_out"] is True
+        assert res_stall_big["exit"] is None
+        assert elapsed_stall < 2.0, elapsed_stall
+        if fds_before_mux is not None:
+            assert _fd_count_r112() == fds_before_mux
+
+        h1_stdout_first = h1_plugin / "r113_stdout_first.py"
+        h1_stdout_first.write_text(
+            "import sys\n"
+            "sys.stdout.buffer.write(b'O' * (128 * 1024))\n"
+            "sys.stdout.buffer.flush()\n"
+            "data = sys.stdin.buffer.read()\n"
+            "sys.stdout.buffer.write(f'LEN={len(data)}\\n'.encode('ascii'))\n"
+            "sys.stdout.buffer.flush()\n",
+            encoding="utf-8",
+        )
+        res_stdout_first = warm.run_forked(
+            h1_stdout_first, big_stdin_payload, env={}, timeout_s=5.0
+        )
+        assert res_stdout_first["exit"] == 0 and res_stdout_first["timed_out"] is False, (
+            res_stdout_first
+        )
+        assert res_stdout_first["stdout"].startswith(b"O" * (128 * 1024))
+        assert res_stdout_first["stdout"].endswith(f"LEN={len(big_stdin_payload)}\n".encode("ascii"))
+        if fds_before_mux is not None:
+            assert _fd_count_r112() == fds_before_mux
+
+        # R113-COD-N1: run_forked() closes all remaining child+parent FDs and kills+reaps child
+        # even if SystemExit (SIGTERM) lands during the initial child_fds close loop.
+        spawned_child_close_pids: list[int] = []
+        close_calls_r113 = 0
+        real_close_r113 = os.close
+
+        def _capture_fork_r113_close() -> int:
+            cpid = real_fork_r112()
+            if cpid > 0:
+                spawned_child_close_pids.append(cpid)
+            return cpid
+
+        def _sigterm_on_first_close(fd: int) -> None:
+            nonlocal close_calls_r113
+            close_calls_r113 += 1
+            if close_calls_r113 == 1:
+                raise SystemExit(0)
+            real_close_r113(fd)
+
+        fds_before_child_close = _fd_count_r112()
+        with monkeypatch.context() as mp_r113_close:
+            mp_r113_close.setattr(os, "fork", _capture_fork_r113_close)
+            mp_r113_close.setattr(os, "close", _sigterm_on_first_close)
+            with pytest.raises(SystemExit):
+                warm.run_forked(h1_sleeper, b"", env={}, timeout_s=5.0)
+        assert len(spawned_child_close_pids) == 1
+        with pytest.raises(ChildProcessError):
+            os.waitpid(spawned_child_close_pids[0], os.WNOHANG)
+        if fds_before_child_close is not None:
+            assert _fd_count_r112() == fds_before_child_close
+
+        # R113-SEC-L3: _fork_call() kills+reaps child and unlinks temp file on SystemExit mid-poll.
+        fc_spawned_pids: list[int] = []
+        fc_created_paths: list[str] = []
+        real_mkstemp_r113 = tempfile.mkstemp
+
+        def _capture_mkstemp_r113(*args: Any, **kwargs: Any) -> tuple[int, str]:
+            fd_tmp, p_tmp = real_mkstemp_r113(*args, **kwargs)
+            fc_created_paths.append(p_tmp)
+            return fd_tmp, p_tmp
+
+        def _capture_fork_fc_r113() -> int:
+            cpid = real_fork_r112()
+            if cpid > 0:
+                fc_spawned_pids.append(cpid)
+            return cpid
+
+        def _sigterm_sleep_r113(_secs: float) -> None:
+            raise SystemExit(0)
+
+        with monkeypatch.context() as mp_r113_fc:
+            mp_r113_fc.setattr(warm.tempfile, "mkstemp", _capture_mkstemp_r113)
+            mp_r113_fc.setattr(os, "fork", _capture_fork_fc_r113)
+            mp_r113_fc.setattr(warm.time, "sleep", _sigterm_sleep_r113)
+            with pytest.raises(SystemExit):
+                warm._fork_call(lambda: time.sleep(30), timeout_s=5.0)
+        assert len(fc_spawned_pids) == 1 and len(fc_created_paths) == 1
+        with pytest.raises(ChildProcessError):
+            os.waitpid(fc_spawned_pids[0], os.WNOHANG)
+        assert not Path(fc_created_paths[0]).exists()
+
+        # R113-SEC-N2: _handle() rejects non-str env keys or values without coercing or leaking values.
+        for bad_env_map in ({"K": 123}, {"SECRET_TOK": None}, {1: "val"}, {"A": ["x"]}):
+            h_bad_env = warm._handle({"script": str(h1_ok), "env": bad_env_map}, h1_plugin)
+            assert h_bad_env["exit"] is None
+            assert "invalid env: keys and values must be strings" in str(
+                h_bad_env.get("launch_error", "")
+            ), (bad_env_map, h_bad_env)
+            assert "SECRET_TOK" not in str(h_bad_env.get("launch_error", ""))
         gc.collect()
 
 
@@ -2933,3 +3048,27 @@ def test_cross_python_nul_launch_validation_parity(tmp_path: Path) -> None:
         assert warm_bad.launch_error == cold_bad.launch_error, (warm_bad, cold_bad)
         assert "secret" not in warm_bad.launch_error
     assert captured_requests == []
+
+    # 10) R113-ARCH-S1: launch.MAX_HOOK_TIMEOUT_S is the SSOT shared with warm, and launch_hook()
+    #     rejects invalid/over-cap timeout_s pre-subprocess with exact run_forked() parity.
+    from pact_harness.runtime import launch as launch_mod
+
+    assert warm.MAX_HOOK_TIMEOUT_S is launch_mod.MAX_HOOK_TIMEOUT_S == 3600.0
+    for bad_t in (
+        0,
+        -1,
+        -0.5,
+        True,
+        False,
+        "10",
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        10**400,
+        launch_mod.MAX_HOOK_TIMEOUT_S + 0.1,
+    ):
+        cold_t = launch_hook(ok_script, b"", env={}, python=sys.executable, timeout_s=bad_t)  # type: ignore[arg-type]
+        fork_t = warm.run_forked(ok_script, b"", env={}, timeout_s=bad_t)  # type: ignore[arg-type]
+        assert cold_t.exit is None and cold_t.timed_out is False
+        assert cold_t.launch_error == fork_t["launch_error"]
+        assert "invalid timeout_s:" in (cold_t.launch_error or "")

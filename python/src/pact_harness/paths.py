@@ -324,7 +324,7 @@ def plugin_dir(base: Path) -> Path:
     return base
 
 
-def _resolve_raw_env_override(raw: str, var_name: str) -> str | None:
+def resolve_raw_env_override(raw: str, var_name: str) -> str | None:
     """Validate an env path override without stripping trailing POSIX ASCII spaces (COLD-R93-B2).
 
     NUL bytes, non-ASCII whitespace (including pure NBSP ``\\u00a0``), lone UTF-16 surrogates,
@@ -354,6 +354,10 @@ def _resolve_raw_env_override(raw: str, var_name: str) -> str | None:
     return raw
 
 
+#: Backward-compatible alias for callers/tests importing the legacy private name.
+_resolve_raw_env_override = resolve_raw_env_override
+
+
 def dev_link_file(
     *,
     env: Mapping[str, str] | None = None,
@@ -365,12 +369,12 @@ def dev_link_file(
     somewhere disposable.
     """
     environ = os.environ if env is None else env
-    override = _resolve_raw_env_override(
+    override = resolve_raw_env_override(
         environ.get("PACT_DEV_LINK") or "", "PACT_DEV_LINK"
     )
     if override is not None:
         return expand_tilde_path_strict(override, env=environ)
-    home_env = _resolve_raw_env_override(environ.get("PACT_HOME") or "", "PACT_HOME")
+    home_env = resolve_raw_env_override(environ.get("PACT_HOME") or "", "PACT_HOME")
     home = (
         expand_tilde_path_strict(home_env, env=environ)
         if home_env is not None
@@ -409,7 +413,7 @@ def plugin_source(*, env: Mapping[str, str] | None = None) -> str | None:
     """Which tree wins: the environment, a development link, or the pin."""
     environ = os.environ if env is None else env
     if (
-        _resolve_raw_env_override(
+        resolve_raw_env_override(
             environ.get("PACT_PLUGIN_ROOT") or "", "PACT_PLUGIN_ROOT"
         )
         is not None
@@ -433,7 +437,7 @@ def resolve_plugin_root(
     can exercise a different tree without changing the persisted answer.
     """
     environ = os.environ if env is None else env
-    override = _resolve_raw_env_override(
+    override = resolve_raw_env_override(
         environ.get("PACT_PLUGIN_ROOT") or "", "PACT_PLUGIN_ROOT"
     )
     if override is not None:
@@ -469,7 +473,7 @@ def resolve_kimi_code_home(
 ) -> Path:
     """Resolve Kimi's per-user data root independently of PACT state."""
     environ = os.environ if env is None else env
-    override = _resolve_raw_env_override(
+    override = resolve_raw_env_override(
         environ.get("KIMI_CODE_HOME") or "", "KIMI_CODE_HOME"
     )
     if override is not None:
@@ -492,7 +496,7 @@ def resolve_state_root(
     relocating a sandbox cannot silently split or inherit host state.
     """
     environ = os.environ if env is None else env
-    override = _resolve_raw_env_override(environ.get("PACT_HOME") or "", "PACT_HOME")
+    override = resolve_raw_env_override(environ.get("PACT_HOME") or "", "PACT_HOME")
     if override is not None:
         return StateRoot(
             path=expand_tilde_path_strict(override, env=environ, home=home),
@@ -502,7 +506,7 @@ def resolve_state_root(
         kimi_home = resolve_kimi_code_home(env=environ, home=home)
         return StateRoot(path=kimi_home.parent / ".pact", source="KIMI_CODE_HOME sibling")
     if adapter == "claude-code":
-        config_override = _resolve_raw_env_override(
+        config_override = resolve_raw_env_override(
             environ.get("CLAUDE_CONFIG_DIR") or "", "CLAUDE_CONFIG_DIR"
         )
         if config_override is not None:

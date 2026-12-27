@@ -4016,11 +4016,45 @@ def test_cli_serve_idle_timeout_validation_and_forwarding(
         assert code == cli.EXIT_USAGE, bad
     assert recorded == []
 
+    # R113-COD-S1: enforce MAX_IDLE_TIMEOUT_S upper bound at the CLI boundary before warm.serve().
+    assert warm_mod.MAX_IDLE_TIMEOUT_S == 86400.0
+    for over_max in (
+        "1e300",
+        str(warm_mod.MAX_IDLE_TIMEOUT_S + 1),
+        str(warm_mod.MAX_IDLE_TIMEOUT_S + 0.001),
+    ):
+        capsys.readouterr()
+        code_over = cli.main(["serve", "--socket", str(sock), "--idle-timeout", over_max])
+        err_over = capsys.readouterr().err
+        assert code_over == cli.EXIT_USAGE, (over_max, err_over)
+        assert "--idle-timeout" in err_over and "86400" in err_over, (over_max, err_over)
+    assert recorded == []
+
     code_ok = cli.main(["serve", "--socket", str(sock), "--idle-timeout", "42.5"])
     assert code_ok == cli.EXIT_OK
     assert len(recorded) == 1
     assert recorded[0][0] == str(sock)
     assert recorded[0][2] == 42.5
+
+    code_max = cli.main(
+        ["serve", "--socket", str(sock), "--idle-timeout", str(warm_mod.MAX_IDLE_TIMEOUT_S)]
+    )
+    assert code_max == cli.EXIT_OK
+    assert len(recorded) == 2
+    assert recorded[1][2] == warm_mod.MAX_IDLE_TIMEOUT_S
+
+    # Also verify unmocked warm.serve() is never reached / never creates socket on 1e300.
+    unmocked_sock = tmp_path / "r113-unmocked-over-max.sock"
+    with monkeypatch.context() as mp_r113_real:
+        mp_r113_real.setattr(warm_mod, "serve", orig_serve)
+        capsys.readouterr()
+        rc_real_over = cli.main(
+            ["serve", "--socket", str(unmocked_sock), "--idle-timeout", "1e300"]
+        )
+        err_real_over = capsys.readouterr().err
+    assert rc_real_over == cli.EXIT_USAGE, err_real_over
+    assert "--idle-timeout" in err_real_over, err_real_over
+    assert not unmocked_sock.exists()
 
     # COLD-R93-N1: `pact serve --adapter-state-root` strictly expands `~`, preserves trailing ASCII
     # spaces, and rejects unexpandable tilde / blank / leading / non-ASCII whitespace with EXIT_USAGE.
@@ -9707,6 +9741,123 @@ def test_r33_n2_trusted_mount_symlinks_accepts_macos_os_root_symlinks(
             else _fake_stat(_stat.S_IFDIR | 0o755, 0),
         )
         assert cli._has_only_trusted_mount_symlinks(Path("/opt/writable-link/plugin")) is False
+
+    # R113-SEC-N3: _is_trusted_parent_alias() and _validate_antigravity_mcp_command() pyvenv.cfg
+    # checks call os.lstat() directly (catching ONLY FileNotFoundError/NotADirectoryError) so
+    # EACCES/ELOOP fails closed instead of being swallowed by os.path.lexists().
+    import errno as _errno_r113
+    from pact_harness import cli_antigravity as _cli_agy_r113
+
+    def _fake_ino_stat(mode: int, uid: int, ino: int = 1, dev: int = 1) -> SimpleNamespace:
+        return SimpleNamespace(st_mode=mode, st_uid=uid, st_ino=ino, st_dev=dev)
+
+    _orig_resolve_r113 = Path.resolve
+    _orig_lstat_r113 = os.lstat
+    _orig_stat_r113 = os.stat
+    _orig_isfile_r113 = os.path.isfile
+    _orig_access_r113 = os.access
+
+    cand_alias_parent = Path("/r113-alias-bin")
+    sys_alias_parent = Path("/r113-usr/bin")
+    alias_pyvenvs = {
+        cand_alias_parent / "pyvenv.cfg",
+        cand_alias_parent.parent / "pyvenv.cfg",
+        sys_alias_parent / "pyvenv.cfg",
+        sys_alias_parent.parent / "pyvenv.cfg",
+    }
+
+    def _alias_resolve(self: Path, strict: bool = False) -> Path:
+        if self in (cand_alias_parent, sys_alias_parent):
+            return sys_alias_parent
+        return _orig_resolve_r113(self, strict=strict)
+
+    def _run_alias_case(
+        pyvenv_handler: object,
+    ) -> bool:
+        def _fake_lstat(p: os.PathLike[str] | str) -> object:
+            pp = Path(p)
+            if pp in alias_pyvenvs:
+                return pyvenv_handler(pp)  # type: ignore[operator]
+            if pp == cand_alias_parent:
+                return _fake_ino_stat(_stat.S_IFLNK | 0o777, 0, ino=10)
+            if pp in (sys_alias_parent, sys_alias_parent.parent, Path("/")):
+                return _fake_ino_stat(_stat.S_IFDIR | 0o755, 0, ino=20)
+            return _orig_lstat_r113(p)
+
+        def _fake_stat_fn(p: os.PathLike[str] | str) -> object:
+            pp = Path(p)
+            if pp in (cand_alias_parent, sys_alias_parent, sys_alias_parent.parent, Path("/")):
+                return _fake_ino_stat(_stat.S_IFDIR | 0o755, 0, ino=20)
+            return _orig_stat_r113(p)
+
+        with monkeypatch.context() as mp_alias:
+            mp_alias.setattr(cli, "_ancestors_root_owned_and_unwritable", lambda _p: True)
+            mp_alias.setattr(Path, "resolve", _alias_resolve)
+            mp_alias.setattr(os, "lstat", _fake_lstat)
+            mp_alias.setattr(os, "stat", _fake_stat_fn)
+            return cli._is_trusted_parent_alias(cand_alias_parent, sys_alias_parent)
+
+    # Positive: both absent via FileNotFoundError or NotADirectoryError -> trusted
+    assert _run_alias_case(lambda _p: (_ for _ in ()).throw(FileNotFoundError(_errno_r113.ENOENT, "missing"))) is True
+    assert _run_alias_case(lambda _p: (_ for _ in ()).throw(NotADirectoryError(_errno_r113.ENOTDIR, "not a dir"))) is True
+    # Positive: both regular files sharing exact same inode -> trusted
+    assert _run_alias_case(
+        lambda p: _fake_ino_stat(_stat.S_IFREG | 0o644, 0, ino=777, dev=9)
+        if p in (cand_alias_parent / "pyvenv.cfg", sys_alias_parent / "pyvenv.cfg")
+        else (_ for _ in ()).throw(FileNotFoundError(_errno_r113.ENOENT, "missing"))
+    ) is True
+    # Fail-closed: symlink pyvenv.cfg -> rejected
+    assert _run_alias_case(
+        lambda p: _fake_ino_stat(_stat.S_IFLNK | 0o777, 0, ino=777, dev=9)
+        if p in (cand_alias_parent / "pyvenv.cfg", sys_alias_parent / "pyvenv.cfg")
+        else (_ for _ in ()).throw(FileNotFoundError(_errno_r113.ENOENT, "missing"))
+    ) is False
+    # Fail-closed: EACCES and ELOOP on BOTH cand_cfg and sys_cfg (old os.path.lexists returned False==False -> True!)
+    for fail_errno in (_errno_r113.EACCES, _errno_r113.ELOOP):
+        assert _run_alias_case(
+            lambda p, _e=fail_errno: (_ for _ in ()).throw(OSError(_e, os.strerror(_e), str(p)))
+        ) is False
+        # Single-sided EACCES/ELOOP on cand_cfg or sys_cfg alone also fails closed
+        assert _run_alias_case(
+            lambda p, _e=fail_errno: (_ for _ in ()).throw(OSError(_e, os.strerror(_e), str(p)))
+            if p == cand_alias_parent / "pyvenv.cfg"
+            else (_ for _ in ()).throw(FileNotFoundError(_errno_r113.ENOENT, "missing"))
+        ) is False
+        assert _run_alias_case(
+            lambda p, _e=fail_errno: (_ for _ in ()).throw(OSError(_e, os.strerror(_e), str(p)))
+            if p == sys_alias_parent / "pyvenv.cfg"
+            else (_ for _ in ()).throw(FileNotFoundError(_errno_r113.ENOENT, "missing"))
+        ) is False
+
+    # Same R113-SEC-N3 fail-closed hardening on _validate_antigravity_mcp_command() pyvenv.cfg check:
+    fake_sys_py = Path("/opt/r113-syspy/bin/python3")
+    sys_py_venvs = {
+        fake_sys_py.parent / "pyvenv.cfg",
+        fake_sys_py.parent.parent / "pyvenv.cfg",
+    }
+
+    def _run_syspy_pyvenv_case(pyvenv_err: BaseException) -> tuple[str | None, str | None]:
+        def _fake_lstat_syspy(p: os.PathLike[str] | str) -> object:
+            pp = Path(p)
+            if pp == fake_sys_py:
+                return _fake_ino_stat(_stat.S_IFREG | 0o755, 0, ino=888, dev=12)
+            if pp in sys_py_venvs:
+                raise pyvenv_err
+            return _orig_lstat_r113(p)
+
+        with monkeypatch.context() as mp_syspy:
+            mp_syspy.setattr(cli, "_ancestors_root_owned_and_unwritable", lambda _p: True)
+            mp_syspy.setattr(_cli_agy_r113, "_resolve_reject_eloop", lambda p: fake_sys_py if Path(p) == fake_sys_py else _orig_resolve_r113(Path(p)))
+            mp_syspy.setattr(os, "lstat", _fake_lstat_syspy)
+            mp_syspy.setattr(os.path, "isfile", lambda p: True if Path(p) == fake_sys_py else _orig_isfile_r113(p))
+            mp_syspy.setattr(os, "access", lambda p, mode: True if Path(p) == fake_sys_py else _orig_access_r113(p, mode))
+            return _cli_agy_r113._validate_antigravity_mcp_command(str(fake_sys_py), host_path=None)
+
+    ok_py, ok_err = _run_syspy_pyvenv_case(FileNotFoundError(_errno_r113.ENOENT, "missing"))
+    assert ok_py == str(fake_sys_py) and ok_err is None
+    for fail_errno in (_errno_r113.EACCES, _errno_r113.ELOOP):
+        bad_py, bad_err = _run_syspy_pyvenv_case(OSError(fail_errno, os.strerror(fail_errno)))
+        assert bad_py is None and bad_err is not None and "untrusted" in bad_err, (fail_errno, bad_py, bad_err)
 
 
 def test_r34_s1_doctor_settles_config_state_root_before_hooks_validation(

@@ -21327,6 +21327,103 @@ def test_r66_r67_r68_symlink_loop_resolve_nul_identity_and_trailing_space_warm(
         r112_huge_matrix.write_text(f'{{"schemaVersion":{big_int_4301}}}\n', encoding="utf-8")
         with pytest.raises(_gates_r112.GateMatrixError, match="gate matrix unreadable:"):
             _gates_r112.load_matrix(r112_huge_matrix)
+
+        # (9) COLD-R113-S1: explicit non-PreToolUse --event (PostToolUse / Stop) MUST NOT
+        #     emit illegal PreToolUse {"decision":"deny"} when oversized (>8 MiB) or 4301-digit
+        #     stdin contains nested "hookEventName":"PreToolUse" in leading 4 KiB (binary & text).
+        r113_enforce_cfg = r112_dir / "r113-enforce-config.json"
+        r113_enforce_cfg.write_text(
+            json.dumps({"mode": "enforce", "stateRoot": str(r112_dir / "r113-st")}),
+            encoding="utf-8",
+        )
+        r113_nested_4301 = (
+            '{"tool_output":{"hookEventName":"PreToolUse"},"big":' + big_int_4301 + "}"
+        )
+        r113_nested_oversized = (
+            '{"tool_output":{"hookEventName":"PreToolUse"},"pad":"'
+            + ("x" * (bridge_mod.MAX_STDIN_BYTES + 64))
+            + '"}'
+        )
+        for ev_name, expected_doc in (("PostToolUse", {}), ("Stop", {"decision": "allow"})):
+            for raw_payload in (r113_nested_4301, r113_nested_oversized):
+                # Text stdin branch (no .buffer)
+                out_txt, err_txt = io.StringIO(), io.StringIO()
+                rc_txt = bridge_mod.run_cli_hook(
+                    ["--event", ev_name, "--config", str(r113_enforce_cfg)],
+                    stdin=io.StringIO(raw_payload),
+                    stdout=out_txt,
+                    stderr=err_txt,
+                )
+                assert rc_txt == 0
+                assert json.loads(out_txt.getvalue().strip()) == expected_doc, (
+                    ev_name,
+                    len(raw_payload),
+                    out_txt.getvalue(),
+                )
+                # Binary stdin branch (.buffer.read)
+                out_bin, err_bin = io.StringIO(), io.StringIO()
+                bin_stream = io.TextIOWrapper(
+                    io.BytesIO(raw_payload.encode("utf-8")), encoding="utf-8"
+                )
+                rc_bin = bridge_mod.run_cli_hook(
+                    ["--event", ev_name, "--config", str(r113_enforce_cfg)],
+                    stdin=bin_stream,
+                    stdout=out_bin,
+                    stderr=err_bin,
+                )
+                assert rc_bin == 0
+                assert json.loads(out_bin.getvalue().strip()) == expected_doc, (
+                    ev_name,
+                    len(raw_payload),
+                    out_bin.getvalue(),
+                )
+        # Positive control: WITHOUT an explicit --event hint, nested PreToolUse prefix still fails closed.
+        for ctrl_stream in (
+            io.StringIO(r113_nested_4301),
+            io.TextIOWrapper(io.BytesIO(r113_nested_4301.encode("utf-8")), encoding="utf-8"),
+        ):
+            out_ctrl, err_ctrl = io.StringIO(), io.StringIO()
+            rc_ctrl = bridge_mod.run_cli_hook(
+                ["--config", str(r113_enforce_cfg)],
+                stdin=ctrl_stream,
+                stdout=out_ctrl,
+                stderr=err_ctrl,
+            )
+            assert rc_ctrl == 0
+            assert json.loads(out_ctrl.getvalue().strip()).get("decision") == "deny", (
+                out_ctrl.getvalue()
+            )
+
+        # (10) R113-SEC-N1: _warm_socket_parent_anchor uses is_symlink_strict (fails closed on ELOOP/EACCES under Py3.14).
+        with _mock_r111.patch.object(Path, "is_symlink", lambda self: False):
+            with pytest.raises(UnsafeStatePathError, match="symlinked warm socket parent"):
+                _ag_warm_r112._warm_socket_parent_anchor(r112_sym_json, None)
+            with pytest.raises(UnsafeStatePathError, match="unreadable warm socket parent"):
+                _ag_warm_r112._warm_socket_parent_anchor(r66_loop_a / "sub", None)
+            if os.geteuid() != 0:
+                with pytest.raises(UnsafeStatePathError, match="unreadable warm socket parent"):
+                    _ag_warm_r112._warm_socket_parent_anchor(r112_locked_dir / "sub", None)
+
+        # (11) R113-ARCH-N3: public bridge facade exports validate_warm_socket & assert_safe_regular_state_file
+        #      and routes through private symbols for monkeypatch compatibility.
+        r113_calls: list[str] = []
+        with (
+            _mock_r111.patch.object(
+                bridge_mod,
+                "_validate_warm_socket",
+                lambda p, **_kw: r113_calls.append(f"sock:{p.name}") or True,
+            ),
+            _mock_r111.patch.object(
+                bridge_mod,
+                "_assert_safe_regular_state_file",
+                lambda st, lbl, p, **_kw: r113_calls.append(f"file:{lbl}:{p.name}"),
+            ),
+        ):
+            assert bridge_mod.validate_warm_socket(r112_dir / "w.sock") is True
+            bridge_mod.assert_safe_regular_state_file(
+                os.lstat(r112_ok_root), "probe", r112_ok_root
+            )
+        assert r113_calls == ["sock:w.sock", "file:probe:ok-plugin"]
     finally:
         for locked_p in r112_chmod_restore:
             try:

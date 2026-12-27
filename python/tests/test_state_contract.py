@@ -915,9 +915,12 @@ def test_cycle52_r52_n1_tilde_double_slash_contained_in_home(
             eloop_canon_probs = state_contract.contract_problems(
                 state_root=sc_loop_dir / "a" / "state", env={}, home=fake_home
             )
-            assert any(p.startswith("memory_canonical_unreadable:") for p in eloop_canon_probs), (
-                eloop_canon_probs
-            )
+            eloop_canon_unreadable = [
+                p for p in eloop_canon_probs if p.startswith("memory_canonical_unreadable:")
+            ]
+            assert len(eloop_canon_unreadable) == 1 and (
+                "cannot inspect canonical memory directory" in eloop_canon_unreadable[0]
+            ), eloop_canon_probs
             eloop_pin_probs = state_contract.contract_problems(
                 state_root=state, env={}, home=sc_loop_dir / "a" / "home"
             )
@@ -935,8 +938,27 @@ def test_cycle52_r52_n1_tilde_double_slash_contained_in_home(
                     state_root=r112_locked_mem_state, env={}, home=fake_home
                 )
                 assert any(
-                    p.startswith("memory_canonical_unreadable:") for p in eacces_canon_probs
+                    p.startswith("memory_canonical_unreadable:")
+                    and "cannot inspect canonical store" in p
+                    for p in eacces_canon_probs
                 ), eacces_canon_probs
+                # R113-TEST-S2 (kill M11): chmod 0000 state_root makes memory_dir itself unreadable
+                # and emits exactly one memory_canonical_unreadable naming "canonical memory directory".
+                r113_locked_state_root = r112_sc_dir / "locked-state-root"
+                (r113_locked_state_root / "memory").mkdir(parents=True)
+                os.chmod(r113_locked_state_root, 0o000)
+                try:
+                    eacces_root_probs = state_contract.contract_problems(
+                        state_root=r113_locked_state_root, env={}, home=fake_home
+                    )
+                finally:
+                    os.chmod(r113_locked_state_root, 0o700)
+                root_unreadable = [
+                    p for p in eacces_root_probs if p.startswith("memory_canonical_unreadable:")
+                ]
+                assert len(root_unreadable) == 1 and (
+                    "cannot inspect canonical memory directory" in root_unreadable[0]
+                ), eacces_root_probs
                 eacces_pin_probs = state_contract.contract_problems(
                     state_root=state, env={}, home=r112_locked_pin_home
                 )
@@ -952,3 +974,21 @@ def test_cycle52_r52_n1_tilde_double_slash_contained_in_home(
     finally:
         os.chmod(r112_locked_mem_dir, 0o700)
         os.chmod(r112_locked_pin_dir, 0o700)
+
+    # R113-ARCH-S2: docs/state-contract.md and contract_problems() docstring enumerate all 8 errors.
+    contract_doc_text = (Path(__file__).resolve().parents[2] / "docs" / "state-contract.md").read_text(
+        encoding="utf-8"
+    )
+    assert "eight contract errors:" in contract_doc_text
+    for err_code in (
+        "memory_compat_symlink_missing",
+        "memory_canonical_symlinked",
+        "memory_canonical_outside_pact_home",
+        "memory_canonical_unreadable",
+        "memory_compat_target_outside_pact_home",
+        "memory_compat_target_missing",
+        "memory_compat_unreadable",
+        "test_memory_dir_outside_temp_root",
+    ):
+        assert err_code in contract_doc_text, err_code
+        assert err_code in (state_contract.contract_problems.__doc__ or ""), err_code

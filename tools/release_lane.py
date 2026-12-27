@@ -182,7 +182,7 @@ def read_pyproject_version(path: Path) -> str:
 def read_json_version(path: Path, key: str = "version") -> str:
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise ReleaseError(f"cannot read JSON manifest at {path}: {exc}") from exc
     if not isinstance(data, dict) or key not in data:
         raise ReleaseError(f"{path} has no {key!r} field")
@@ -590,7 +590,7 @@ def _read_json_file(path: str | Path, what: str) -> Any:
         raise ReleaseError(f"cannot read {what} at {path}: {exc}") from exc
     try:
         return json.loads(raw)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise ReleaseError(f"{what} at {path} is not valid JSON: {exc}") from exc
 
 
@@ -599,7 +599,7 @@ def _decode_json(body: bytes, what: str) -> Any:
         raise ReleaseError(f"{what} response body is not bytes")
     try:
         return json.loads(bytes(body).decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise ReleaseError(f"{what} is not valid JSON: {exc}") from exc
 
 
@@ -864,25 +864,8 @@ def _require_secure_auth_transport(scheme: str, host: str) -> None:
         )
 
 
-def _validate_auth_url(url: str) -> None:
-    """Validate that a URL receiving Authorization credentials uses HTTPS or loopback HTTP."""
-    if not isinstance(url, str) or not url or any(ord(char) <= 32 or ord(char) >= 127 for char in url):
-        raise ReleaseError(f"invalid non-ASCII or control characters in HTTP URL: {url!r}")
-    try:
-        parts = urlparse.urlsplit(url)
-        scheme = parts.scheme.lower()
-        host = parts.hostname
-    except ValueError as exc:
-        raise ReleaseError(f"cannot construct request for {url}: {exc}") from exc
-    if scheme not in ("http", "https") or not host:
-        raise ReleaseError(f"unsupported or invalid HTTP URL: {url!r}")
-    if parts.username is not None or parts.password is not None:
-        raise ReleaseError("credentials in an HTTP URL are not supported")
-    _require_secure_auth_transport(scheme, host)
-
-
-def _build_http_request(url: str, headers: Mapping[str, str] | None) -> tuple[str, int, bool, bytes]:
-    """Validate one direct-origin GET request; never trust header line breaks."""
+def _parse_http_url(url: str) -> tuple[urlparse.SplitResult, str, str, int | None]:
+    """Validate basic HTTP/HTTPS URL syntax, scheme, host, port, and absence of credentials."""
     if not isinstance(url, str) or not url or any(ord(char) <= 32 or ord(char) >= 127 for char in url):
         raise ReleaseError(f"invalid non-ASCII or control characters in HTTP URL: {url!r}")
     try:
@@ -896,6 +879,18 @@ def _build_http_request(url: str, headers: Mapping[str, str] | None) -> tuple[st
         raise ReleaseError(f"unsupported or invalid HTTP URL: {url!r}")
     if parts.username is not None or parts.password is not None:
         raise ReleaseError("credentials in an HTTP URL are not supported")
+    return parts, scheme, host, port
+
+
+def _validate_auth_url(url: str) -> None:
+    """Validate that a URL receiving Authorization credentials uses HTTPS or loopback HTTP."""
+    _, scheme, host, _ = _parse_http_url(url)
+    _require_secure_auth_transport(scheme, host)
+
+
+def _build_http_request(url: str, headers: Mapping[str, str] | None) -> tuple[str, int, bool, bytes]:
+    """Validate one direct-origin GET request; never trust header line breaks."""
+    parts, scheme, host, port = _parse_http_url(url)
     default_port = 443 if scheme == "https" else 80
     if port is None:
         port = default_port
@@ -1057,10 +1052,7 @@ def _read_bounded_body(
             size_text = line.split(b";", 1)[0].strip()
             if not size_text or any(byte not in b"0123456789abcdefABCDEF" for byte in size_text):
                 raise ReleaseError(f"invalid HTTP chunk size from {url}: {size_text!r}")
-            try:
-                size = int(size_text, 16)
-            except ValueError as exc:
-                raise ReleaseError(f"invalid HTTP chunk size from {url}: {size_text!r}") from exc
+            size = int(size_text, 16)
             if size == 0:
                 trailer_lines = 0
                 while read_line() not in (b"\r\n", b"\n"):
@@ -1526,7 +1518,7 @@ def pack_npm(
             raise ReleaseError("npm pack failed: " + (detail[-1] if detail else f"exit {proc.returncode}"))
         try:
             data = json.loads(proc.stdout)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise ReleaseError(f"npm pack output is not valid JSON: {exc}") from exc
         if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
             raise ReleaseError("npm pack output must be a one-element JSON array")

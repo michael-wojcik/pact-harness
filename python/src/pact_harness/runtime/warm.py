@@ -59,7 +59,13 @@ from ..paths import (
     is_cwd_or_home,
     resolve_safe_home,
 )
-from .launch import HookResult, hook_name_for, validate_launch_inputs
+from .launch import (
+    MAX_HOOK_TIMEOUT_S,  # noqa: F401  # re-export: SSOT hook timeout cap from runtime.launch
+    HookResult,
+    hook_name_for,
+    validate_hook_timeout as _validate_hook_timeout,
+    validate_launch_inputs,
+)
 from .transport import warm_supported
 from .worker_identity import (
     PrivateDirError,
@@ -93,8 +99,8 @@ WORKER_START_TIMEOUT_S = 15.0
 #: How long a client waits for one hook response beyond the hook's own timeout.
 RESPONSE_GRACE_S = 5.0
 
-#: Maximum allowed per-hook timeout in seconds (must stay >= vendored hooks.json max 600s).
-MAX_HOOK_TIMEOUT_S = 3600.0
+#: Maximum allowed warm worker idle timeout in seconds (prevents C time_t/PyTime_t OverflowError).
+MAX_IDLE_TIMEOUT_S = 86400.0
 
 #: Bounded shutdown backlog-drain limits in ``serve()`` (R56-C-B1 / R57-C-B1): after
 #: unlinking the socket path, drain already-queued pre-dispatch connections with
@@ -178,27 +184,6 @@ def warm_import(hooks_dir: Path) -> int:
         except BaseException:  # noqa: BLE001 -- one broken module must not stop the rest
             continue
     return loaded
-
-
-def _validate_hook_timeout(raw: Any) -> float | None:
-    """Validate optional hook ``timeout_s`` in ``(0, MAX_HOOK_TIMEOUT_S]`` before forking (R112-SEC-M1)."""
-    if raw is None:
-        return None
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        raise ValueError(
-            f"invalid timeout_s: expected positive finite number <= {MAX_HOOK_TIMEOUT_S:g}s"
-        )
-    try:
-        value = float(raw)
-    except OverflowError as exc:
-        raise ValueError(
-            f"invalid timeout_s: expected positive finite number <= {MAX_HOOK_TIMEOUT_S:g}s"
-        ) from exc
-    if not math.isfinite(value) or value <= 0 or value > MAX_HOOK_TIMEOUT_S:
-        raise ValueError(
-            f"invalid timeout_s: expected positive finite number <= {MAX_HOOK_TIMEOUT_S:g}s"
-        )
-    return value
 
 
 def _reject_json_constant(token: str) -> Any:
@@ -350,16 +335,16 @@ def run_forked(
                     pass
             os._exit(code)
 
-    child_fds = (in_r, out_w, err_w, launch_w)
-    parent_fds: set[int] = {in_w, out_r, err_r, launch_r}
+    tracked_fds: set[int] = {in_r, out_w, err_w, launch_w, in_w, out_r, err_r, launch_r}
 
-    def _close_parent_fd(fd: int) -> None:
-        if fd in parent_fds:
-            parent_fds.discard(fd)
+    def _close_fd(fd: int) -> None:
+        if fd in tracked_fds:
             try:
                 os.close(fd)
             except OSError:
-                pass
+                tracked_fds.discard(fd)
+            else:
+                tracked_fds.discard(fd)
 
     out_chunks: list[bytes] = []
     err_chunks: list[bytes] = []
@@ -368,59 +353,74 @@ def run_forked(
     reaped = False
     status = 0
     try:
-        for cfd in child_fds:
-            try:
-                os.close(cfd)
-            except OSError:
-                pass
+        for cfd in (in_r, out_w, err_w, launch_w):
+            _close_fd(cfd)
 
+        stdin_view = memoryview(stdin)
+        stdin_offset = 0
+        stdin_len = len(stdin_view)
         try:
-            if stdin:
-                with memoryview(stdin) as stdin_view:
-                    written_total = 0
-                    while written_total < len(stdin_view):
-                        written = os.write(in_w, stdin_view[written_total:])
-                        if written <= 0:
-                            break
-                        written_total += written
-        except (BrokenPipeError, OSError):
-            pass
-        finally:
-            _close_parent_fd(in_w)
+            if stdin_len == 0:
+                _close_fd(in_w)
+                write_fds: set[int] = set()
+            else:
+                os.set_blocking(in_w, False)
+                write_fds = {in_w}
 
-        launch_bytes = 0
-        max_launch_error_bytes = 4096
-        open_fds = {out_r, err_r, launch_r}
-        deadline = None if effective_timeout is None else started + effective_timeout
-        while open_fds:
-            remaining = None if deadline is None else deadline - time.monotonic()
-            if remaining is not None and remaining <= 0:
-                timed_out = True
-                break
-            try:
-                ready, _, _ = select.select(list(open_fds), [], [], remaining)
-            except InterruptedError:
-                continue
-            if not ready:
-                timed_out = True
-                break
-            for fd in ready:
+            launch_bytes = 0
+            max_launch_error_bytes = 4096
+            open_fds = {out_r, err_r, launch_r}
+            deadline = None if effective_timeout is None else started + effective_timeout
+            while open_fds or write_fds:
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    timed_out = True
+                    break
                 try:
-                    chunk = os.read(fd, 65536)
+                    r_ready, w_ready, _ = select.select(
+                        list(open_fds), list(write_fds), [], remaining
+                    )
                 except InterruptedError:
                     continue
-                if chunk:
-                    if fd == out_r:
-                        out_chunks.append(chunk)
-                    elif fd == err_r:
-                        err_chunks.append(chunk)
-                    elif launch_bytes < max_launch_error_bytes:
-                        piece = chunk[: max_launch_error_bytes - launch_bytes]
-                        launch_chunks.append(piece)
-                        launch_bytes += len(piece)
-                else:
-                    open_fds.discard(fd)
-                    _close_parent_fd(fd)
+                if not r_ready and not w_ready:
+                    timed_out = True
+                    break
+                for fd in w_ready:
+                    try:
+                        written = os.write(fd, stdin_view[stdin_offset : stdin_offset + 65536])
+                    except (BlockingIOError, InterruptedError):
+                        continue
+                    except (BrokenPipeError, OSError):
+                        write_fds.discard(fd)
+                        _close_fd(fd)
+                        continue
+                    if written <= 0:
+                        write_fds.discard(fd)
+                        _close_fd(fd)
+                    else:
+                        stdin_offset += written
+                        if stdin_offset >= stdin_len:
+                            write_fds.discard(fd)
+                            _close_fd(fd)
+                for fd in r_ready:
+                    try:
+                        chunk = os.read(fd, 65536)
+                    except InterruptedError:
+                        continue
+                    if chunk:
+                        if fd == out_r:
+                            out_chunks.append(chunk)
+                        elif fd == err_r:
+                            err_chunks.append(chunk)
+                        elif launch_bytes < max_launch_error_bytes:
+                            piece = chunk[: max_launch_error_bytes - launch_bytes]
+                            launch_chunks.append(piece)
+                            launch_bytes += len(piece)
+                    else:
+                        open_fds.discard(fd)
+                        _close_fd(fd)
+        finally:
+            stdin_view.release()
 
         if timed_out:
             try:
@@ -428,14 +428,14 @@ def run_forked(
             except (ProcessLookupError, OSError):
                 pass
 
-        for fd in (out_r, err_r, launch_r):
-            _close_parent_fd(fd)
+        for fd in (in_w, out_r, err_r, launch_r):
+            _close_fd(fd)
 
         status = _reap_child(pid)
         reaped = True
     finally:
-        for fd in list(parent_fds):
-            _close_parent_fd(fd)
+        for fd in list(tracked_fds):
+            _close_fd(fd)
         if not reaped:
             try:
                 os.kill(pid, signal.SIGKILL)
@@ -1129,9 +1129,9 @@ def serve(
             raise ValueError(
                 f"idle_timeout_s must be a positive finite number or None, got {idle_timeout_s!r}"
             ) from exc
-        if not math.isfinite(idle_timeout_val) or idle_timeout_val <= 0:
+        if not math.isfinite(idle_timeout_val) or idle_timeout_val <= 0 or idle_timeout_val > MAX_IDLE_TIMEOUT_S:
             raise ValueError(
-                f"idle_timeout_s must be a positive finite number or None, got {idle_timeout_s!r}"
+                f"idle_timeout_s must be a positive finite number <= {MAX_IDLE_TIMEOUT_S:g}s or None, got {idle_timeout_s!r}"
             )
 
     socket_path = _validate_raw_socket_path(socket_path)
@@ -1512,7 +1512,21 @@ def _handle(
     if raw_env is None:
         env_map: dict[str, str] = {}
     elif isinstance(raw_env, Mapping):
-        env_map = {str(key): str(value) for key, value in raw_env.items()}
+        env_map = {}
+        for key, value in raw_env.items():
+            if not isinstance(key, str) or not isinstance(value, str):
+                return {
+                    "exit": None,
+                    "stdout": "",
+                    "stderr": "",
+                    "duration_ms": 0,
+                    "timed_out": False,
+                    "launch_error": (
+                        "invalid env: keys and values must be strings, got "
+                        f"{type(key).__name__}:{type(value).__name__}"
+                    ),
+                }
+            env_map[key] = value
     else:
         return {
             "exit": None,
@@ -1580,51 +1594,61 @@ def _fork_call(
     """
     handle, path = tempfile.mkstemp(prefix="pact-eval-", suffix=".json")
     os.close(handle)
-    sys.stdout.flush()
-    sys.stderr.flush()
-    _debug(f"fork_call begin timeout={timeout_s}")
-    pid = os.fork()
-    if pid == 0:  # pragma: no cover -- child process
-        try:
-            try:
-                payload = json.dumps(func())
-            except BaseException as exc:  # noqa: BLE001 -- reported to the parent
-                failure: dict[str, Any] = {
-                    "type": response_type,
-                    "status": "error",
-                    "error": f"{type(exc).__name__}: {exc}",
-                }
-                if error_code is not None:
-                    failure.update(ok=False, code=error_code, message=failure["error"])
-                payload = json.dumps(failure)
-            with open(path, "w", encoding="utf-8") as out:
-                out.write(payload)
-        finally:
-            try:
-                sys.stdout.flush()
-                sys.stderr.flush()
-            except BaseException:
-                pass
-            os._exit(0)
-
-    deadline = None if timeout_s is None else time.monotonic() + timeout_s
-    timed_out = False
-    while True:
-        finished, _ = os.waitpid(pid, os.WNOHANG)
-        if finished == pid:
-            break
-        if deadline is not None and time.monotonic() >= deadline:
-            timed_out = True
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
-            os.waitpid(pid, 0)
-            break
-        time.sleep(0.002)
-    _debug(f"fork_call parent done pid={pid} timed_out={timed_out}")
-
+    pid: int | None = None
+    reaped = False
     try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        _debug(f"fork_call begin timeout={timeout_s}")
+        pid = os.fork()
+        if pid == 0:  # pragma: no cover -- child process
+            try:
+                try:
+                    payload = json.dumps(func())
+                except BaseException as exc:  # noqa: BLE001 -- reported to the parent
+                    failure: dict[str, Any] = {
+                        "type": response_type,
+                        "status": "error",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                    if error_code is not None:
+                        failure.update(ok=False, code=error_code, message=failure["error"])
+                    payload = json.dumps(failure)
+                with open(path, "w", encoding="utf-8") as out:
+                    out.write(payload)
+            finally:
+                try:
+                    sys.stdout.flush()
+                    sys.stderr.flush()
+                except BaseException:
+                    pass
+                os._exit(0)
+
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
+        timed_out = False
+        while True:
+            try:
+                finished, _ = os.waitpid(pid, os.WNOHANG)
+            except InterruptedError:
+                continue
+            if finished == pid:
+                reaped = True
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                timed_out = True
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except (ProcessLookupError, OSError):
+                    pass
+                try:
+                    _reap_child(pid)
+                except ChildProcessError:
+                    pass
+                reaped = True
+                break
+            time.sleep(0.002)
+        _debug(f"fork_call parent done pid={pid} timed_out={timed_out}")
+
         if timed_out:
             message = (
                 f"evaluation exceeded {timeout_s:g}s and was killed"
@@ -1635,23 +1659,34 @@ def _fork_call(
             if error_code is not None:
                 failure.update(ok=False, code=error_code, message=message)
             return failure
-        with open(path, "r", encoding="utf-8") as result_file:
-            parsed = json.loads(result_file.read())
-    except (OSError, ValueError, RecursionError):
-        message = (
-            "unreadable evaluation result"
-            if response_type == "evaluate"
-            else "unreadable project-memory resolution result"
-        )
-        failure = {"type": response_type, "status": "error", "error": message}
-        if error_code is not None:
-            failure.update(ok=False, code=error_code, message=message)
-        return failure
-    finally:
         try:
-            os.unlink(path)
-        except OSError:
-            pass
+            with open(path, "r", encoding="utf-8") as result_file:
+                parsed = json.loads(result_file.read())
+        except (OSError, ValueError, RecursionError):
+            message = (
+                "unreadable evaluation result"
+                if response_type == "evaluate"
+                else "unreadable project-memory resolution result"
+            )
+            failure = {"type": response_type, "status": "error", "error": message}
+            if error_code is not None:
+                failure.update(ok=False, code=error_code, message=message)
+            return failure
+    finally:
+        if pid is not None and pid > 0 and not reaped:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, OSError):
+                pass
+            try:
+                _reap_child(pid)
+            except ChildProcessError:
+                pass
+        if pid is None or pid > 0:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
     if not isinstance(parsed, dict):
         message = (

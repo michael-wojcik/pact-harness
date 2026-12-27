@@ -4367,15 +4367,18 @@ def _cmd_mcp_serve(args: argparse.Namespace) -> int:
 
 def _cmd_serve(args: argparse.Namespace) -> int:
     """Run the warm hook worker until the process is terminated."""
-    from .runtime.warm import WarmTransportError, serve
+    from .runtime.warm import MAX_IDLE_TIMEOUT_S, WarmTransportError, serve
     from .runtime.worker_identity import PrivateDirError
 
     idle_timeout = getattr(args, "idle_timeout", None)
     if idle_timeout is not None and (
-        not math.isfinite(idle_timeout) or idle_timeout <= 0
+        not math.isfinite(idle_timeout)
+        or idle_timeout <= 0
+        or idle_timeout > MAX_IDLE_TIMEOUT_S
     ):
         _safe_print(
-            f"pact: --idle-timeout must be a finite number > 0, got {idle_timeout!r}",
+            f"pact: --idle-timeout must be a finite number > 0 and <= {MAX_IDLE_TIMEOUT_S:g}, "
+            f"got {idle_timeout!r}",
             file=sys.stderr,
         )
         return EXIT_USAGE
@@ -4833,7 +4836,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         metavar="SECONDS",
-        help="exit cleanly after this many idle seconds (must be finite and > 0)",
+        help="exit cleanly after this many idle seconds (must be finite, > 0, and <= 86400)",
     )
     serve.add_argument(
         "--adapter-state-root",
