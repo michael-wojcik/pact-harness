@@ -1476,9 +1476,12 @@ def record_spawn_window(
             state = _load_roles_state_locked(path, dir_fd=dir_fd)
             lead_entry = state["sessions"].get(lead_key)
             lead_proj: str | None = None
+            lead_proj_rejected = False
             if isinstance(lead_entry, dict):
                 lead_entry["updatedAt"] = ts
-                lead_proj = _normalize_project_key(lead_entry.get("projectDir"))
+                raw_lead_proj = lead_entry.get("projectDir")
+                lead_proj = _normalize_project_key(raw_lead_proj)
+                lead_proj_rejected = raw_lead_proj is not None and lead_proj is None
             _prune_roles_state(state, ts)
             if supplied_rejected:
                 if lead_proj is None:
@@ -1488,6 +1491,11 @@ def record_spawn_window(
                     return path
                 window_proj: str | None = lead_proj
             else:
+                if proj_key is None and lead_proj_rejected:
+                    # R123-SEC-N1: tampered/unresolvable persisted lead projectDir fails closed instead of wildcarding.
+                    if isinstance(lead_entry, dict):
+                        _write_json_atomic_safe(path, state, dir_fd=dir_fd)
+                    return path
                 window_proj = proj_key or lead_proj
             win_seconds = _finite_number(window_seconds)
             effective_window_s = max(win_seconds, 0.0) if win_seconds is not None else 0.0
@@ -1789,9 +1797,10 @@ def _resolve_conversation_identity(
                 )
 
             # Legacy fallback when rootConversationId is absent: only pin if no entry exists.
-            # R122-SEC-H1: never match any spawn window when incoming caller supplied a rejected project_dir.
+            # R122-SEC-H1 / R123-COD-N2: never match any spawn window when incoming caller supplied a rejected
+            # project_dir, and validate non-None on-disk win["projectDir"] with _normalize_project_key.
             if existing is None and not incoming_rejected:
-                matching_windows: list[dict[str, Any]] = []
+                matching_windows: list[tuple[dict[str, Any], str | None]] = []
                 for win in state["spawnWindows"]:
                     if not isinstance(win, dict):
                         continue
@@ -1805,35 +1814,34 @@ def _resolve_conversation_identity(
                         continue
                     raw_win_proj = win.get("projectDir")
                     if raw_win_proj is not None:
-                        cand_win_proj = _sanitize_project_dir(raw_win_proj)
+                        cand_win_proj = _normalize_project_key(raw_win_proj)
                         if cand_win_proj is None:
                             continue
                     else:
                         cand_win_proj = None
                     if _projects_match(cand_win_proj, proj_key):
-                        matching_windows.append(win)
+                        matching_windows.append((win, cand_win_proj))
                 if matching_windows:
                     window_types = [
                         _sanitize_teammate_agent_type(win.get("agentType"))
-                        for win in matching_windows
+                        for win, _ in matching_windows
                     ]
                     if all(t is not None for t in window_types) and len(set(window_types)) == 1:
                         inferred_type = window_types[0]
                     else:
                         inferred_type = None
-                    latest = matching_windows[-1]
+                    latest, win_proj = matching_windows[-1]
                     latest_lead_clean = sanitize_session_id(latest["leadSessionId"])
                     latest_lead_key = _window_lead_role_key(latest) or _role_session_key(
                         latest["leadSessionId"]
                     )
                     lead_entry = sessions.get(latest_lead_key)
                     lead_proj = (
-                        _sanitize_project_dir(lead_entry.get("projectDir"))
+                        _normalize_project_key(lead_entry.get("projectDir"))
                         if isinstance(lead_entry, dict)
                         else None
                     )
-                    win_proj = _sanitize_project_dir(latest.get("projectDir"))
-                    resolved_proj = lead_proj or win_proj or _sanitize_project_dir(proj_key)
+                    resolved_proj = lead_proj or win_proj or proj_key
                     sessions[session_key] = {
                         "role": "teammate",
                         "agentType": inferred_type,
@@ -1843,7 +1851,7 @@ def _resolve_conversation_identity(
                         "rootSessionId": latest_lead_clean,
                         "rootRoleKey": latest_lead_key,
                         "leadSessionId": latest_lead_clean,
-                        "projectDir": resolved_proj or proj_key,
+                        "projectDir": resolved_proj,
                         "pinnedAt": ts,
                         "updatedAt": ts,
                         "resolved": False,

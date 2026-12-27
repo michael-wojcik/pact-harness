@@ -345,7 +345,7 @@ def _is_same_session_antigravity_board_team(
         canonical_project = Path(canonical_raw).resolve(strict=True)
         if _has_unsafe_path_chars(str(canonical_project)):
             return None
-        if not raw_cwd.strip():
+        if not raw_cwd:
             resolved_cwd = Path.cwd().resolve(strict=True)
         else:
             expanded_cwd = _expand_path_strict(raw_cwd, label="cwd")

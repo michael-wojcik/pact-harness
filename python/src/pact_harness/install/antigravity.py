@@ -1491,11 +1491,27 @@ def _reconcile_effective_policy(
             if reconciled_gates.get(incompatible_gate) == "shadow":
                 shadowed_t2.append(incompatible_gate)
         if shadowed_t2:
+            task_board_gates = [
+                gate
+                for gate in ("acceptance_stall_launcher", "dispatch_gate")
+                if gate in shadowed_t2
+            ]
+            reason_clauses: list[str] = []
+            if task_board_gates:
+                reason_clauses.append(
+                    f"a native task board/scheduler for {' and '.join(task_board_gates)}"
+                )
+            if "merge_guard_pre" in shadowed_t2:
+                reason_clauses.append("ask_question output for merge_guard_pre")
+            rationale_prefix = (
+                f"Antigravity lacks {', and '.join(reason_clauses)}; "
+                if reason_clauses
+                else ""
+            )
             notes.append(
                 "warning: --mode enforce keeps Tier T2-incompatible gate(s) shadowed: "
-                f"{', '.join(shadowed_t2)} (Antigravity lacks a native task board/scheduler "
-                "for acceptance_stall_launcher and dispatch_gate, and ask_question output "
-                "for merge_guard_pre; pass --enforce-gate <gate> to opt in explicitly)"
+                f"{', '.join(shadowed_t2)} ({rationale_prefix}"
+                "pass --enforce-gate <gate> to opt in explicitly)"
             )
         # R11-S1: prune any gate from enforceGates whose effective gates entry is
         # shadowed or off so pact-config.json and CLI summaries never contradict.

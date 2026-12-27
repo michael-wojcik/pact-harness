@@ -19113,6 +19113,15 @@ def test_cycle21_track1_regressions(
             )
             == c121_cwd.resolve()
         )
+        assert (
+            bridge_mod._is_same_session_antigravity_board_team(
+                st_c121_own,
+                "session-c121own",
+                session_id="c121own-1111",
+                cwd=None,  # type: ignore[arg-type]
+            )
+            == c121_cwd.resolve()
+        )
         (c121_cwd / "sub").mkdir()
         for bad_own_cwd in (
             "/tmp/proj\x07dir",
@@ -19120,6 +19129,8 @@ def test_cycle21_track1_regressions(
             "~no_such_user_xyz/repo",
             str(c121_loop_a),
             str(c121_ctrl_link),
+            " ",
+            "   ",
             "\n",
             "\t",
             "\r",
@@ -32705,12 +32716,27 @@ def test_roles_state_rejects_nonfinite_and_bool_until_updated_at_and_pinned_at(
     )
     assert proj_c_e2e_sid not in json.loads(d2_e2e_file.read_text(encoding="utf-8"))["sessions"]
 
-    # R122-SEC-H1 On-disk tamper: unsafe/malformed win["projectDir"] fails closed and never matches.
+    # R122-SEC-H1 / R123-COD-N2 On-disk tamper: unsafe/malformed/ELOOP/surrogate-symlink
+    # win["projectDir"] fails closed and never matches (even when incoming project_dir is None).
     st_tamper = tmp_path / "state-r122-tamper"
     tamper_roles_file = roles_mod.roles_state_path(st_tamper)
     tamper_roles_file.parent.mkdir(parents=True, mode=0o700)
     os.chmod(st_tamper, 0o700)
     os.chmod(tamper_roles_file.parent, 0o700)
+    tamper_win_projs: list[Any] = [
+        "\x07",
+        123,
+        "relative/p",
+        "",
+        "/tmp/a/../b",
+        "/tmp/bad\u00a0p",
+        str(loop_a),
+        *(
+            [str(clean_sur_link)]
+            if clean_sur_link is not None
+            else []
+        ),
+    ]
     tamper_roles_file.write_text(
         json.dumps(
             {
@@ -32724,7 +32750,7 @@ def test_roles_state_rejects_nonfinite_and_bool_until_updated_at_and_pinned_at(
                         "agentType": "pact-backend-coder",
                         "until": now_ts + 60.0,
                     }
-                    for bad_win_proj in ("\x07", 123, "relative/p", "", "/tmp/a/../b", "/tmp/bad\u00a0p")
+                    for bad_win_proj in tamper_win_projs
                 ],
             }
         ),
@@ -32742,6 +32768,102 @@ def test_roles_state_rejects_nonfinite_and_bool_until_updated_at_and_pinned_at(
             ).role
             == "unknown"
         ), tamper_cand_proj
+
+    # R123-COD-N2: tampered ELOOP/surrogate-symlink lead_entry["projectDir"] never leaks into
+    # pinned teammate projectDir when matching a valid unscoped window.
+    st_lead_leak = tmp_path / "state-r123-lead-leak"
+    lead_leak_file = roles_mod.roles_state_path(st_lead_leak)
+    lead_leak_file.parent.mkdir(parents=True, mode=0o700)
+    os.chmod(st_lead_leak, 0o700)
+    os.chmod(lead_leak_file.parent, 0o700)
+    for idx_ll, bad_lead_p in enumerate(
+        (str(loop_a), *([str(clean_sur_link)] if clean_sur_link is not None else []))
+    ):
+        ll_lead = f"1230000{idx_ll}-1111-4111-8111-000000000001"
+        ll_child = f"123c000{idx_ll}-1111-4111-8111-000000000001"
+        lead_leak_file.write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "sessions": {
+                        ll_lead: {
+                            "role": "lead",
+                            "agentType": "pact-orchestrator",
+                            "identitySource": "lead_claim",
+                            "rootSessionId": ll_lead,
+                            "rootRoleKey": ll_lead,
+                            "projectDir": bad_lead_p,
+                            "pinnedAt": now_ts,
+                            "updatedAt": now_ts,
+                            "resolved": True,
+                            "bootstrappedSessionInit": True,
+                        }
+                    },
+                    "spawnWindows": [
+                        {
+                            "leadSessionId": ll_lead,
+                            "leadRoleKey": ll_lead,
+                            "projectDir": None,
+                            "agentType": "pact-backend-coder",
+                            "until": now_ts + 60.0,
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.chmod(lead_leak_file, 0o600)
+        ll_ident = roles_mod._resolve_conversation_identity(
+            st_lead_leak,
+            session_id=ll_child,
+            project_dir=None,
+            default_role="unknown",
+            now=now_ts + 1.0,
+        )
+        assert ll_ident.role == "teammate" and ll_ident.project_dir is None, (bad_lead_p, ll_ident)
+        assert json.loads(lead_leak_file.read_text(encoding="utf-8"))["sessions"][ll_child]["projectDir"] is None
+        assert "\ufffd" not in lead_leak_file.read_text(encoding="utf-8")
+
+    # R123-SEC-N1: tampered/ELOOP/empty/non-str lead_entry["projectDir"] with omitted project_dir=None
+    # fails closed in record_spawn_window (refreshes updatedAt, records NO wildcard window), while
+    # valid incoming project_dir still records a strictly scoped window.
+    st_sec_n1 = tmp_path / "state-r123-sec-n1"
+    sec_n1_file = roles_mod.roles_state_path(st_sec_n1)
+    sec_n1_lead = "123a0001-1111-4111-8111-000000000001"
+    roles_mod.claim_lead_role(st_sec_n1, session_id=sec_n1_lead, project_dir=str(proj_a), now=now_ts)
+    for idx_n1, bad_persisted_lead_proj in enumerate(
+        ("\x07", "", 123, str(loop_a), *([str(clean_sur_link)] if clean_sur_link is not None else []))
+    ):
+        n1_doc = json.loads(sec_n1_file.read_text(encoding="utf-8"))
+        n1_doc["sessions"][sec_n1_lead]["projectDir"] = bad_persisted_lead_proj
+        n1_doc["spawnWindows"] = []
+        sec_n1_file.write_text(json.dumps(n1_doc), encoding="utf-8")
+        os.chmod(sec_n1_file, 0o600)
+        n1_ts = now_ts + 10.0 + float(idx_n1)
+        roles_mod.record_spawn_window(
+            st_sec_n1,
+            lead_session_id=sec_n1_lead,
+            project_dir=None,
+            agent_type="pact-backend-coder",
+            window_seconds=60.0,
+            now=n1_ts,
+        )
+        n1_after = json.loads(sec_n1_file.read_text(encoding="utf-8"))
+        assert n1_after["spawnWindows"] == [], bad_persisted_lead_proj
+        assert n1_after["sessions"][sec_n1_lead]["updatedAt"] == n1_ts
+        assert "\ufffd" not in sec_n1_file.read_text(encoding="utf-8")
+        # Valid incoming project_dir still records a properly scoped window.
+        roles_mod.record_spawn_window(
+            st_sec_n1,
+            lead_session_id=sec_n1_lead,
+            project_dir=str(proj_a),
+            agent_type="pact-backend-coder",
+            window_seconds=60.0,
+            now=n1_ts + 0.5,
+        )
+        n1_valid = json.loads(sec_n1_file.read_text(encoding="utf-8"))
+        assert len(n1_valid["spawnWindows"]) == 1
+        assert n1_valid["spawnWindows"][0]["projectDir"] == proj_a_resolved
 
     # Scenario (b): claim_lead_role & record_spawned_children preserve valid existing_proj/root_proj
     # rather than clobbering them with fabricated \ufffd when given surrogate/symlink/ELOOP project_dir.

@@ -1963,9 +1963,14 @@ def test_enforce_mode_auto_pins_t2_incompatible_gates_and_allows_explicit_opt_in
         "merge_guard_pre": "shadow",
     }
     assert any(
-        "warning:" in note
-        and "acceptance_stall_launcher" in note
-        and "dispatch_gate" in note
+        note
+        == (
+            "warning: --mode enforce keeps Tier T2-incompatible gate(s) shadowed: "
+            "acceptance_stall_launcher, dispatch_gate, merge_guard_pre "
+            "(Antigravity lacks a native task board/scheduler for acceptance_stall_launcher "
+            "and dispatch_gate, and ask_question output for merge_guard_pre; "
+            "pass --enforce-gate <gate> to opt in explicitly)"
+        )
         for note in result.notes
     )
     cfg = json.loads(result.config_path.read_text(encoding="utf-8"))
@@ -1976,6 +1981,7 @@ def test_enforce_mode_auto_pins_t2_incompatible_gates_and_allows_explicit_opt_in
     }
 
     # Explicit --enforce-gate opts dispatch_gate IN (Cold r02 S2: persists gates["dispatch_gate"]="enforce")
+    # COLD-R123-N1: shadowed-gate warning rationale MUST omit opted-in dispatch_gate.
     opt_in = install_antigravity(
         source,
         antigravity_home=agy_home,
@@ -1987,6 +1993,55 @@ def test_enforce_mode_auto_pins_t2_incompatible_gates_and_allows_explicit_opt_in
         "dispatch_gate": "enforce",
         "merge_guard_pre": "shadow",
     }
+    opt_in_warnings = [n for n in opt_in.notes if "keeps Tier T2-incompatible gate(s) shadowed:" in n]
+    assert len(opt_in_warnings) == 1
+    assert "dispatch_gate" not in opt_in_warnings[0]
+    assert "a native task board/scheduler for acceptance_stall_launcher, and ask_question output for merge_guard_pre;" in opt_in_warnings[0]
+
+    # COLD-R123-N1 partial opt-in matrix: merge_guard_pre opted in -> no merge_guard_pre/ask_question mention;
+    # acceptance_stall_launcher + dispatch_gate opted in -> only merge_guard_pre/ask_question; all 3 opted in -> no warning.
+    opt_mg = install_antigravity(
+        source,
+        antigravity_home=tmp_path / "agy-opt-mg",
+        mode="enforce",
+        enforce_gates=("git_commit_check", "merge_guard_pre"),
+    )
+    opt_mg_warnings = [n for n in opt_mg.notes if "keeps Tier T2-incompatible gate(s) shadowed:" in n]
+    assert len(opt_mg_warnings) == 1
+    assert "merge_guard_pre" not in opt_mg_warnings[0]
+    assert "ask_question" not in opt_mg_warnings[0]
+    assert "a native task board/scheduler for acceptance_stall_launcher and dispatch_gate;" in opt_mg_warnings[0]
+
+    opt_tb = install_antigravity(
+        source,
+        antigravity_home=tmp_path / "agy-opt-tb",
+        mode="enforce",
+        enforce_gates=("git_commit_check", "acceptance_stall_launcher", "dispatch_gate"),
+    )
+    opt_tb_warnings = [n for n in opt_tb.notes if "keeps Tier T2-incompatible gate(s) shadowed:" in n]
+    assert len(opt_tb_warnings) == 1
+    assert "acceptance_stall_launcher" not in opt_tb_warnings[0]
+    assert "dispatch_gate" not in opt_tb_warnings[0]
+    assert "task board/scheduler" not in opt_tb_warnings[0]
+    assert "Antigravity lacks ask_question output for merge_guard_pre;" in opt_tb_warnings[0]
+
+    opt_all = install_antigravity(
+        source,
+        antigravity_home=tmp_path / "agy-opt-all",
+        mode="enforce",
+        enforce_gates=(
+            "git_commit_check",
+            "acceptance_stall_launcher",
+            "dispatch_gate",
+            "merge_guard_pre",
+        ),
+    )
+    assert opt_all.gates == {
+        "acceptance_stall_launcher": "enforce",
+        "dispatch_gate": "enforce",
+        "merge_guard_pre": "enforce",
+    }
+    assert not any("keeps Tier T2-incompatible gate(s) shadowed:" in n for n in opt_all.notes)
     cfg2 = json.loads(opt_in.config_path.read_text(encoding="utf-8"))
     assert cfg2["gates"] == {
         "acceptance_stall_launcher": "shadow",
@@ -10997,6 +11052,19 @@ def test_r81_cold_s3_standalone_hook_shim_file_stdlib_ast_and_sentinel(
     rendered_src = _render_hook_shim(Path("/opt/pact-src"))
     assert "_EMBEDDED_CHECKOUT_SRC" not in rendered_src
     assert "_CHECKOUT_SRC = '/opt/pact-src'" in rendered_src
+
+    # COLD-R123-N2: standalone/installed shim contains no internal harness repo paths.
+    for rendered_label, rendered_body in (
+        ("rendered_none", rendered_none),
+        ("rendered_src", rendered_src),
+    ):
+        for internal_ref in (
+            "python/src/",
+            "python/tests/",
+            "adapters/antigravity_bridge.py",
+            "_antigravity_hook_shim.py",
+        ):
+            assert internal_ref not in rendered_body, (rendered_label, internal_ref)
 
     # R112-ARCH-N1 / R112-COD-N2: shim _is_symlink_strict docstring and
     # _realpath_allow_missing_fallback body remain byte-identical to paths.py.
