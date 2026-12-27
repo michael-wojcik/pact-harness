@@ -538,12 +538,18 @@ def _render_rules_md(
         gate_lines = f"- **Auto-pinned / overridden gates**: `{override_label}`\n"
     else:
         gate_lines = "- **Gate enforcement**: disabled (`mode: off`)\n"
+    pinned_state_str = str(state_root) if state_root is not None else ""
+    board_path_span = (
+        _inline_code_span(f"{pinned_state_str.rstrip('/')}/antigravity/board/")
+        if pinned_state_str
+        else "`PACT_HOME/antigravity/board/`"
+    )
     mcp_line = (
         "- **MCP server**: enabled (`pact` in `mcp_config.json`, invoked via "
         "`call_mcp_tool` on `pact_pact`) exposing 19 tools: core (`pact_gate`, "
         "`pact_event`, `pact_status`, `pact_journal_*`, `pact_memory_*`) and the "
         "11 PACT Board tools (`pact_team_*`, `pact_member_*`, `pact_task_*`, "
-        "`pact_message_*`, backed by `PACT_HOME/antigravity/board/`).\n"
+        f"`pact_message_*`, backed by {board_path_span}).\n"
         if include_mcp
         else "- **MCP server**: disabled for this install (`--no-mcp`); re-run without "
         "`--no-mcp` to expose `pact_gate`, PACT Board, and memory/journal MCP tools.\n"
@@ -696,7 +702,6 @@ def _render_rules_md(
         if include_mcp
         else "  helpers share state with PACT hooks.\n"
     )
-    pinned_state_str = str(state_root) if state_root is not None else ""
     if pinned_state_str:
         pinned_path_span = _inline_code_span(pinned_state_str)
         pinned_cmd_span = _inline_code_span(

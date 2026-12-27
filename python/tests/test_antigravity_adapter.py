@@ -31934,9 +31934,19 @@ def test_spawn_warm_worker_detached_ignores_bool_errno_from_launcher(
         )
     assert real_errno_exc.value.errno == errno_mod.EACCES
 
-    # _wait_for_socket_release short-circuits cleanly on non-finite / non-positive waits.
-    for bad_wait in (float("inf"), float("-inf"), float("nan"), 0.0, -1.0):
-        warm_mod._wait_for_socket_release(sock, max_wait_s=bad_wait)
+    # R118-TEST-S1: _wait_for_socket_release short-circuits cleanly before os.lstat/time.sleep
+    # even when the target file exists on disk (deterministically kills mutant M_C117_9).
+    existing_sock = tmp_path / "existing.sock"
+    existing_sock.write_text("alive", encoding="utf-8")
+    lstat_calls: list[Any] = []
+    sleep_calls: list[float] = []
+    with monkeypatch.context() as mp_wait:
+        mp_wait.setattr(warm_mod.os, "lstat", lambda *a, **kw: lstat_calls.append(a))
+        mp_wait.setattr(warm_mod.time, "sleep", lambda s: sleep_calls.append(s))
+        for bad_wait in (float("inf"), float("-inf"), float("nan"), 0.0, -1.0):
+            warm_mod._wait_for_socket_release(existing_sock, max_wait_s=bad_wait)
+    assert lstat_calls == []
+    assert sleep_calls == []
 
 
 def test_roles_state_rejects_nonfinite_and_bool_until_updated_at_and_pinned_at(
@@ -31966,6 +31976,61 @@ def test_roles_state_rejects_nonfinite_and_bool_until_updated_at_and_pinned_at(
     }
     roles_mod._prune_roles_state(state_win, now_ts)
     assert [w["leadSessionId"] for w in state_win["spawnWindows"]] == ["lead-valid"]
+
+    # R118-TEST-N1: even at now=0.5 (< float(True) == 1.0), bool "until": True is still dropped.
+    state_bool_now: dict[str, Any] = {
+        "schemaVersion": 1,
+        "sessions": {},
+        "spawnWindows": [
+            {"leadSessionId": "lead-bool-true", "until": True},
+            {"leadSessionId": "lead-finite-keep", "until": 1.0},
+        ],
+    }
+    roles_mod._prune_roles_state(state_bool_now, 0.5)
+    assert [w["leadSessionId"] for w in state_bool_now["spawnWindows"]] == ["lead-finite-keep"]
+
+    # R118-COD-N1: _session_updated_at falls back to -inf so valid negative & 0.0 timestamps
+    # strictly outrank NaN/Infinity/bool/None entries during MAX_ROLES_ENTRIES pruning.
+    neg_sessions: dict[str, Any] = {
+        "valid-neg": {"role": "teammate", "updatedAt": -100.0},
+        "valid-zero": {"role": "teammate", "updatedAt": 0.0},
+    }
+    for i in range(cfg_mod.MAX_ROLES_ENTRIES - 2):
+        neg_sessions[f"valid-pos-{i:03d}"] = {"role": "teammate", "updatedAt": float(i + 1)}
+    for bad_key, bad_val in (
+        ("corrupt-nan", float("nan")),
+        ("corrupt-inf", float("inf")),
+        ("corrupt-true", True),
+        ("corrupt-none", None),
+    ):
+        neg_sessions[bad_key] = {"role": "teammate", "updatedAt": bad_val}
+    state_neg: dict[str, Any] = {
+        "schemaVersion": 1,
+        "sessions": neg_sessions,
+        "spawnWindows": [],
+    }
+    roles_mod._prune_roles_state(state_neg, now_ts)
+    assert len(state_neg["sessions"]) == cfg_mod.MAX_ROLES_ENTRIES
+    assert "valid-neg" in state_neg["sessions"]
+    assert "valid-zero" in state_neg["sessions"]
+    for bad_key in ("corrupt-nan", "corrupt-inf", "corrupt-true", "corrupt-none"):
+        assert bad_key not in state_neg["sessions"]
+
+    # R118-SEC-N1: _is_bootstrap_prompt_trigger enforces strict int invocationNum (rejecting 0.0/bool).
+    assert (
+        roles_mod._is_bootstrap_prompt_trigger(
+            {"invocationNum": 0, "lastUserInput": "/pact-bootstrap"}
+        )
+        is True
+    )
+    assert roles_mod._is_bootstrap_prompt_trigger({"lastUserInput": "/pact-bootstrap"}) is True
+    for bad_inv in (0.0, False, True, 1, "0"):
+        assert (
+            roles_mod._is_bootstrap_prompt_trigger(
+                {"invocationNum": bad_inv, "lastUserInput": "/pact-bootstrap"}
+            )
+            is False
+        ), bad_inv
 
     # 2) _prune_roles_state handles NaN/Infinity/bool/overflow updatedAt deterministically during
     #    MAX_ROLES_ENTRIES pruning without letting malformed entries evict recent valid sessions.

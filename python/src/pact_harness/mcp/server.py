@@ -56,24 +56,53 @@ _NATIVE_HOOKS_NO_BOARD_INSTRUCTIONS = (
     "and task tools."
 )
 
+_NATIVE_HOOKS_TOOL_DESCRIPTIONS: Mapping[str, str] = {
+    "pact_event": (
+        "Evaluate one canonical pact.event.v1 frame and return a pact.envelope.v1. "
+        "This MCP call is advisory; native platform hooks enforce active PACT gates."
+    ),
+    "pact_gate": (
+        "Pre-check a single tool call against PACT gates. This MCP call is advisory; "
+        "native platform hooks enforce active PACT gates on real tool invocations."
+    ),
+}
+
+
+def _adapter_has_native_hooks(adapter_id: str | None) -> bool:
+    """Return True iff ``adapter_id`` resolves to an adapter with native tool-veto hooks."""
+    if not isinstance(adapter_id, str):
+        return False
+    try:
+        adapter = get_adapter(adapter_id)
+    except (KeyError, NotImplementedError):
+        return False
+    return adapter.capabilities.has(Capability.CONTROL_TOOL_VETO)
+
 
 def _tools_for_adapter(adapter_id: str | None) -> list[dict[str, Any]]:
     """Return the advertised MCP tool definitions for ``adapter_id``."""
-    if board_supported_for_adapter(adapter_id):
-        return list(TOOL_DEFINITIONS)
-    return [tool for tool in TOOL_DEFINITIONS if tool["name"] not in BOARD_TOOL_NAMES]
+    has_board = board_supported_for_adapter(adapter_id)
+    has_native_hooks = _adapter_has_native_hooks(adapter_id)
+    base_tools = (
+        list(TOOL_DEFINITIONS)
+        if has_board
+        else [tool for tool in TOOL_DEFINITIONS if tool["name"] not in BOARD_TOOL_NAMES]
+    )
+    if not has_native_hooks:
+        return base_tools
+    return [
+        (
+            {**tool, "description": _NATIVE_HOOKS_TOOL_DESCRIPTIONS[tool["name"]]}
+            if tool["name"] in _NATIVE_HOOKS_TOOL_DESCRIPTIONS
+            else tool
+        )
+        for tool in base_tools
+    ]
 
 
 def _instructions_for_adapter(adapter_id: str | None) -> str:
     has_board = board_supported_for_adapter(adapter_id)
-    has_native_hooks = False
-    if isinstance(adapter_id, str):
-        try:
-            adapter = get_adapter(adapter_id)
-        except (KeyError, NotImplementedError):
-            has_native_hooks = False
-        else:
-            has_native_hooks = adapter.capabilities.has(Capability.CONTROL_TOOL_VETO)
+    has_native_hooks = _adapter_has_native_hooks(adapter_id)
     if has_native_hooks:
         return (
             _NATIVE_HOOKS_INSTRUCTIONS

@@ -5915,12 +5915,13 @@ def test_r5_b2_global_install_avoids_pact_home_split_brain_without_state_root(
         assert mcp_set["env"]["CLAUDE_CONFIG_DIR"] == str(pinned_state), mcp_scope
         assert ("PYTHONPATH" in mcp_set["env"]) is (mcp_scope == "global"), mcp_scope
 
-    # 3) COLD-R89-S2 / COLD-R92-S1: both rules/AGENTS.md and agents/pact-orchestrator.md keep
-    #    CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}" when unpinned (global & workspace) and emit
-    #    pinned shlex.quote(state_root) with safe CommonMark backtick fencing when --state-root
-    #    is pinned or preserved; --reset restores unpinned.
+    # 3) COLD-R89-S2 / COLD-R92-S1 / COLD-R118-N1: both rules/AGENTS.md (Direct CLI + MCP board
+    #    path) and agents/pact-orchestrator.md keep unpinned defaults when state_root is omitted
+    #    (global & workspace) and emit pinned paths with safe CommonMark backtick fencing when
+    #    --state-root is pinned or preserved; --reset restores unpinned.
     unpinned_rules = res_unpinned.rules_path.read_text(encoding="utf-8")
     assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' in unpinned_rules
+    assert "backed by `PACT_HOME/antigravity/board/`" in unpinned_rules
     assert staged_state not in unpinned_rules
     assert len(unpinned_rules.encode("utf-8")) <= MAX_RULE_BYTES
     unpinned_orch = (res_unpinned.plugin_dir / "agents" / "pact-orchestrator.md").read_text(
@@ -5930,7 +5931,12 @@ def test_r5_b2_global_install_avoids_pact_home_split_brain_without_state_root(
     assert staged_state not in unpinned_orch
 
     # Full default install (include_mcp=True, include_skills=True) WITH explicit --state-root
-    # must NOT reuse unpinned playbook.platform_notes (kills removing `and effective_state_root is None`).
+    # must NOT reuse unpinned playbook.platform_notes (kills removing `and effective_state_root is None`),
+    # and rules/AGENTS.md MCP server bullet cites the pinned board path instead of PACT_HOME.
+    pinned_rules = res_pinned.rules_path.read_text(encoding="utf-8")
+    assert f"backed by `{pinned_state}/antigravity/board/`" in pinned_rules
+    assert "PACT_HOME/antigravity/board/" not in pinned_rules
+    assert len(pinned_rules.encode("utf-8")) <= MAX_RULE_BYTES
     pinned_orch = (res_pinned.plugin_dir / "agents" / "pact-orchestrator.md").read_text(
         encoding="utf-8"
     )
@@ -5943,10 +5949,10 @@ def test_r5_b2_global_install_avoids_pact_home_split_brain_without_state_root(
     res_ws_unpinned = install_antigravity(
         source, scope="workspace", target=ws_unpinned_dir, include_skills=False
     )
-    assert (
-        'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"'
-        in res_ws_unpinned.rules_path.read_text(encoding="utf-8")
-    )
+    ws_unpinned_rules = res_ws_unpinned.rules_path.read_text(encoding="utf-8")
+    assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' in ws_unpinned_rules
+    assert "backed by `PACT_HOME/antigravity/board/`" in ws_unpinned_rules
+    assert staged_state not in ws_unpinned_rules
     ws_unpinned_orch = (res_ws_unpinned.plugin_dir / "agents" / "pact-orchestrator.md").read_text(
         encoding="utf-8"
     )
@@ -5966,6 +5972,8 @@ def test_r5_b2_global_install_avoids_pact_home_split_brain_without_state_root(
     spaced_rules = res_spaced.rules_path.read_text(encoding="utf-8")
     assert f"CLAUDE_CONFIG_DIR='{spaced_pinned_state}'" in spaced_rules
     assert f"pins `stateRoot` to `{spaced_pinned_state}`" in spaced_rules
+    assert f"backed by `{spaced_pinned_state}/antigravity/board/`" in spaced_rules
+    assert "PACT_HOME/antigravity/board/" not in spaced_rules
     assert "${PACT_HOME:-$HOME/.pact}" not in spaced_rules
     assert len(spaced_rules.encode("utf-8")) <= MAX_RULE_BYTES
     spaced_orch = (res_spaced.plugin_dir / "agents" / "pact-orchestrator.md").read_text(
@@ -5984,6 +5992,8 @@ def test_r5_b2_global_install_avoids_pact_home_split_brain_without_state_root(
     )
     preserved_rules = res_spaced_preserved.rules_path.read_text(encoding="utf-8")
     assert f"CLAUDE_CONFIG_DIR='{spaced_pinned_state}'" in preserved_rules
+    assert f"backed by `{spaced_pinned_state}/antigravity/board/`" in preserved_rules
+    assert "PACT_HOME/antigravity/board/" not in preserved_rules
     assert "${PACT_HOME:-$HOME/.pact}" not in preserved_rules
     preserved_orch = (
         res_spaced_preserved.plugin_dir / "agents" / "pact-orchestrator.md"
@@ -5991,7 +6001,7 @@ def test_r5_b2_global_install_avoids_pact_home_split_brain_without_state_root(
     assert f"CLAUDE_CONFIG_DIR='{spaced_pinned_state}'" in preserved_orch
     assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' not in preserved_orch
 
-    # --reset clears pinned stateRoot and restores ${PACT_HOME:-$HOME/.pact} in both files
+    # --reset clears pinned stateRoot and restores ${PACT_HOME:-$HOME/.pact} and PACT_HOME board path in both files
     res_spaced_reset = install_antigravity(
         source,
         scope="global",
@@ -6001,6 +6011,7 @@ def test_r5_b2_global_install_avoids_pact_home_split_brain_without_state_root(
     )
     reset_rules = res_spaced_reset.rules_path.read_text(encoding="utf-8")
     assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' in reset_rules
+    assert "backed by `PACT_HOME/antigravity/board/`" in reset_rules
     assert str(spaced_pinned_state) not in reset_rules
     reset_orch = (res_spaced_reset.plugin_dir / "agents" / "pact-orchestrator.md").read_text(
         encoding="utf-8"
@@ -6020,6 +6031,8 @@ def test_r5_b2_global_install_avoids_pact_home_split_brain_without_state_root(
     bt_rules = res_bt.rules_path.read_text(encoding="utf-8")
     assert f"``CLAUDE_CONFIG_DIR='{backtick_state}'``" in bt_rules
     assert f"``{backtick_state}``" in bt_rules
+    assert f"backed by ``{backtick_state}/antigravity/board/``" in bt_rules
+    assert "PACT_HOME/antigravity/board/" not in bt_rules
     assert "${PACT_HOME:-$HOME/.pact}" not in bt_rules
     assert len(bt_rules.encode("utf-8")) <= MAX_RULE_BYTES
     bt_orch = (res_bt.plugin_dir / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
@@ -6027,8 +6040,41 @@ def test_r5_b2_global_install_avoids_pact_home_split_brain_without_state_root(
     assert f"``{backtick_state}``" in bt_orch
     assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' not in bt_orch
 
+    # COLD-R118-N1 direct _render_rules_md edge cases: trailing slash, root "/", empty/None, --no-mcp
+    from pact_harness.install.antigravity import _render_agent_md, _render_rules_md
+
+    for raw_sr, expected_board in (
+        ("/custom/state/", "backed by `/custom/state/antigravity/board/`"),
+        ("/", "backed by `/antigravity/board/`"),
+        (None, "backed by `PACT_HOME/antigravity/board/`"),
+        ("", "backed by `PACT_HOME/antigravity/board/`"),
+    ):
+        edge_rules = _render_rules_md(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="unknown",
+            include_mcp=True,
+            coverage_counts=(21, 8, 29, 25, 10, 35, 20),
+            state_root=raw_sr,
+        )
+        assert expected_board in edge_rules, raw_sr
+        assert "//antigravity/board/" not in edge_rules, raw_sr
+        if raw_sr:
+            assert "PACT_HOME/antigravity/board/" not in edge_rules, raw_sr
+        assert len(edge_rules.encode("utf-8")) <= MAX_RULE_BYTES
+
+    no_mcp_pinned_rules = _render_rules_md(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="unknown",
+        include_mcp=False,
+        coverage_counts=(21, 8, 29, 25, 10, 35, 20),
+        state_root="/custom/state",
+    )
+    assert "antigravity/board/" not in no_mcp_pinned_rules
+    assert len(no_mcp_pinned_rules.encode("utf-8")) <= MAX_RULE_BYTES
+
     # _render_agent_md(..., platform_notes="", state_root=...) fallback forwards pinned stateRoot
-    from pact_harness.install.antigravity import _render_agent_md
 
     orch_stub_persona = Persona(
         name="pact-orchestrator", description="Orchestrator", body="Body.", source="orch.md"

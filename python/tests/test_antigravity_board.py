@@ -6355,10 +6355,12 @@ def test_cycle52_r52_c_b3_board_and_legacy_reject_lead_impersonation(
 
 def test_mcp_server_filters_board_tools_and_instructions_by_adapter_support(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """COLD-R117-S1: MCP tools/list and initialize.instructions match adapter board support."""
+    """COLD-R117-S1 / COLD-R118-S1 / R118-COD-N2: MCP tools/list, pact_gate, instructions, and board namespace ordering match adapter capabilities."""
     from pact_harness.mcp import board_tools as bt_mod
     from pact_harness.mcp import server as server_mod
+    from pact_harness.mcp import tools as tools_mod
     from pact_harness.mcp.tools import TOOL_DEFINITIONS
 
     project = tmp_path / "proj-r117-s1"
@@ -6375,6 +6377,16 @@ def test_mcp_server_filters_board_tools_and_instructions_by_adapter_support(
         "pact_memory_save",
         "pact_memory_search",
     }
+    native_event_desc = (
+        "Evaluate one canonical pact.event.v1 frame and return a pact.envelope.v1. "
+        "This MCP call is advisory; native platform hooks enforce active PACT gates."
+    )
+    native_gate_desc = (
+        "Pre-check a single tool call against PACT gates. This MCP call is advisory; "
+        "native platform hooks enforce active PACT gates on real tool invocations."
+    )
+    orig_defs_snapshot = [dict(tool) for tool in TOOL_DEFINITIONS]
+    orig_by_name = {tool["name"]: tool for tool in orig_defs_snapshot}
     assert len(bt_mod.BOARD_TOOL_NAMES) == 11
     assert len(TOOL_DEFINITIONS) == 19
 
@@ -6386,8 +6398,8 @@ def test_mcp_server_filters_board_tools_and_instructions_by_adapter_support(
             bt_mod.board_supported_for_adapter(unsupported_id) is False  # type: ignore[arg-type]
         ), unsupported_id
 
-    # Unsupported board adapters: 8 core tools only, honest no-board instructions,
-    # and defense-in-depth invalid_namespace on direct tools/call.
+    # Unsupported board adapters: 8 core tools only, capability-aware tool descriptions,
+    # honest no-board instructions, and invalid_namespace BEFORE schema validation on tools/call.
     for adapter_id, expect_native in (
         ("dsh", True),
         ("claude-code", True),
@@ -6415,34 +6427,48 @@ def test_mcp_server_filters_board_tools_and_instructions_by_adapter_support(
         assert list_resp is not None
         tools = list_resp["result"]["tools"]
         names = {t["name"] for t in tools}
+        by_name = {t["name"]: t for t in tools}
         assert len(tools) == 8, (adapter_id, sorted(names))
         assert names == core_expected, (adapter_id, sorted(names))
         assert names.isdisjoint(bt_mod.BOARD_TOOL_NAMES), (adapter_id, names & bt_mod.BOARD_TOOL_NAMES)
+        if expect_native:
+            assert by_name["pact_event"]["description"] == native_event_desc, adapter_id
+            assert by_name["pact_gate"]["description"] == native_gate_desc, adapter_id
+        else:
+            assert by_name["pact_event"] == orig_by_name["pact_event"], adapter_id
+            assert by_name["pact_gate"] == orig_by_name["pact_gate"], adapter_id
 
-        call_resp = srv.handle(
-            {
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {
-                    "name": "pact_team_create",
-                    "arguments": {
-                        "project_dir": str(project),
-                        "session_id": f"s-{adapter_id}",
-                        "team": "pact-denied",
-                    },
+        for call_id, tool_name, tool_args in (
+            (
+                3,
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": f"s-{adapter_id}",
+                    "team": "pact-denied",
                 },
-            }
-        )
-        assert call_resp is not None
-        call_res = call_resp["result"]
-        assert call_res["isError"] is True, (adapter_id, call_res)
-        assert call_res["structuredContent"]["error"]["code"] == "invalid_namespace", (
-            adapter_id,
-            call_res,
-        )
+            ),
+            # R118-COD-N2: empty arguments still fail with invalid_namespace before schema check.
+            (4, "pact_task_list", {}),
+        ):
+            call_resp = srv.handle(
+                {
+                    "jsonrpc": "2.0",
+                    "id": call_id,
+                    "method": "tools/call",
+                    "params": {"name": tool_name, "arguments": tool_args},
+                }
+            )
+            assert call_resp is not None
+            call_res = call_resp["result"]
+            assert call_res["isError"] is True, (adapter_id, tool_name, call_res)
+            assert call_res["structuredContent"]["error"]["code"] == "invalid_namespace", (
+                adapter_id,
+                tool_name,
+                call_res,
+            )
 
-    # Supported board adapters: all 19 tools + honest board-enabled instructions.
+    # Supported board adapters: all 19 tools + capability-aware copy & honest board-enabled instructions.
     for adapter_id, expect_native in (
         ("antigravity", True),
         ("kimi-code", True),
@@ -6473,5 +6499,60 @@ def test_mcp_server_filters_board_tools_and_instructions_by_adapter_support(
         list_resp = srv.handle({"jsonrpc": "2.0", "id": 11, "method": "tools/list"})
         assert list_resp is not None
         tools = list_resp["result"]["tools"]
+        by_name = {t["name"]: t for t in tools}
         assert len(tools) == 19, (adapter_id, len(tools))
-        assert tools == TOOL_DEFINITIONS, adapter_id
+        if expect_native:
+            assert by_name["pact_event"]["description"] == native_event_desc, adapter_id
+            assert by_name["pact_gate"]["description"] == native_gate_desc, adapter_id
+            for t in tools:
+                if t["name"] not in ("pact_event", "pact_gate"):
+                    assert t == orig_by_name[t["name"]], (adapter_id, t["name"])
+        else:
+            assert tools == TOOL_DEFINITIONS, adapter_id
+
+    # COLD-R118-S1: pact_gate banner and EventV1.adapter reflect adapter capabilities & normalization.
+    seen_gate_events: list[tuple[Any, str]] = []
+
+    def _fake_eval(event: Any, opts: ToolOptions) -> dict[str, Any]:
+        seen_gate_events.append((opts.adapter_id, event.adapter))
+        return {"v": 1, "meta": {"adapter": event.adapter}, "directives": []}
+
+    with monkeypatch.context() as mp_gate:
+        mp_gate.setattr(tools_mod, "_evaluate_event", _fake_eval)
+        for adapter_id, expect_native, expect_event_adapter in (
+            ("antigravity", True, "antigravity"),
+            ("dsh", True, "dsh"),
+            ("claude-code", True, "claude-code"),
+            ("kimi-code", True, "kimi-code"),
+            ("mcp", False, "mcp"),
+            ("generic", False, "mcp"),
+            (None, False, "mcp"),
+            ("unknown-adapter-r117", False, "unknown-adapter-r117"),
+        ):
+            res = tools_mod.call_tool(
+                "pact_gate",
+                {"tool": {"canonical": "Read", "input": {"file_path": str(project / "a.py")}}},
+                ToolOptions(adapter_id=adapter_id, state_root=state_root),  # type: ignore[arg-type]
+            )
+            assert res["isError"] is False, (adapter_id, res)
+            text = res["content"][0]["text"]
+            if expect_native:
+                assert (
+                    "Advisory MCP pre-check: native platform hooks enforce active PACT gates "
+                    "on real tool invocations."
+                ) in text, (adapter_id, text)
+                assert "Advisory only: this platform does not enforce PACT verdicts." not in text
+            else:
+                assert "Advisory only: this platform does not enforce PACT verdicts." in text, (
+                    adapter_id,
+                    text,
+                )
+                assert "Advisory MCP pre-check:" not in text
+            assert seen_gate_events[-1] == (adapter_id, expect_event_adapter)
+
+    assert tools_mod._gate_event({"tool": {"canonical": "Read"}}).adapter == "mcp"
+    assert tools_mod._gate_event({"tool": {"canonical": "Read"}}, " antigravity ").adapter == "antigravity"
+    assert tools_mod._gate_event({"tool": {"canonical": "Read"}}, "").adapter == "mcp"
+
+    # Module-level TOOL_DEFINITIONS must never be mutated in place.
+    assert TOOL_DEFINITIONS == orig_defs_snapshot

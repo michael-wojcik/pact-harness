@@ -367,8 +367,8 @@ def _board_namespace(options: Any) -> str:
 
 def call_board_tool(name: str, arguments: Mapping[str, Any], options: Any) -> dict[str, Any]:
     try:
-        _validate(arguments, _SCHEMAS[name])
         namespace = _board_namespace(options)
+        _validate(arguments, _SCHEMAS[name])
         board = Board(_state_root(options), namespace=namespace)
         if name == "pact_team_create":
             payload = board.create_team(

@@ -147,7 +147,7 @@ def _finite_number(value: Any) -> float | None:
 
 def _session_updated_at(item: tuple[str, dict[str, Any]]) -> float:
     updated = _finite_number(item[1].get("updatedAt"))
-    return updated if updated is not None else 0.0
+    return updated if updated is not None else float("-inf")
 
 
 def _prune_roles_state(state: dict[str, Any], now: float) -> None:
@@ -2022,7 +2022,9 @@ def _project_dir_from_payload(payload: Mapping[str, Any]) -> str | None:
 
 def _is_bootstrap_prompt_trigger(payload: Mapping[str, Any]) -> bool:
     inv_num = payload.get("invocationNum")
-    if inv_num is not None and (isinstance(inv_num, bool) or inv_num != 0):
+    if inv_num is not None and (
+        isinstance(inv_num, bool) or not isinstance(inv_num, int) or inv_num != 0
+    ):
         return False
     text = payload.get("lastUserInput")
     if not isinstance(text, str) or not text.strip():
