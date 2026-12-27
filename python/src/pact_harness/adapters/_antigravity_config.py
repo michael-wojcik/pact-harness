@@ -23,7 +23,7 @@ import sys
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence, TextIO
+from typing import Any, Callable, Mapping, Sequence, TextIO, TypeVar
 
 from ..contract import (
     Directive,
@@ -391,6 +391,32 @@ class AntigravityBridgeError(PactHarnessError):
 
 class UnsafeStatePathError(AntigravityBridgeError):
     """Raised when a harness state directory, file, or socket is unsafe."""
+
+
+class BridgeConfigFieldError(ValueError):
+    """Config validation error tagged with the canonical snake_case field name."""
+
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(message)
+        self.field = field
+
+
+_T = TypeVar("_T")
+
+
+def _call_field(
+    field_name: str,
+    fn: Callable[..., _T],
+    *args: Any,
+    **kwargs: Any,
+) -> _T:
+    """Invoke a field validator and tag any ``ValueError`` with ``BridgeConfigFieldError``."""
+    try:
+        return fn(*args, **kwargs)
+    except BridgeConfigFieldError:
+        raise
+    except ValueError as exc:
+        raise BridgeConfigFieldError(field_name, str(exc)) from exc
 
 
 def _utc_now_iso() -> str:
@@ -795,35 +821,47 @@ class BridgeConfig:
 
     def __post_init__(self) -> None:
         if not isinstance(self.mode, str) or self.mode not in GATE_MODES:
-            raise ValueError(
-                f"mode must be one of {sorted(GATE_MODES)}, got {self.mode!r}"
+            raise BridgeConfigFieldError(
+                "mode",
+                f"mode must be one of {sorted(GATE_MODES)}, got {self.mode!r}",
             )
         if not isinstance(self.default_role, str) or self.default_role not in DEFAULT_ROLES:
-            raise ValueError(
+            raise BridgeConfigFieldError(
+                "default_role",
                 f"default_role must be one of {sorted(DEFAULT_ROLES)}, "
-                f"got {self.default_role!r}"
+                f"got {self.default_role!r}",
             )
         if isinstance(self.enforce_gates, (str, bytes)) or not isinstance(
             self.enforce_gates, (tuple, list)
         ):
-            raise ValueError("enforce_gates must be a sequence of gate name strings")
+            raise BridgeConfigFieldError(
+                "enforce_gates",
+                "enforce_gates must be a sequence of gate name strings",
+            )
         normalized_enforced: list[str] = []
         for item in self.enforce_gates:
             if not isinstance(item, str) or not item.strip():
-                raise ValueError(f"invalid gate name in enforce_gates: {item!r}")
+                raise BridgeConfigFieldError(
+                    "enforce_gates",
+                    f"invalid gate name in enforce_gates: {item!r}",
+                )
             normalized_enforced.append(item.strip())
         object.__setattr__(self, "enforce_gates", tuple(normalized_enforced))
 
         if not isinstance(self.gates, Mapping):
-            raise ValueError("gates must be a mapping of gate name -> mode")
+            raise BridgeConfigFieldError(
+                "gates",
+                "gates must be a mapping of gate name -> mode",
+            )
         normalized_gates: dict[str, str] = {}
         for gate_name, gate_mode in self.gates.items():
             if not isinstance(gate_name, str) or not gate_name.strip():
-                raise ValueError(f"invalid gate key: {gate_name!r}")
+                raise BridgeConfigFieldError("gates", f"invalid gate key: {gate_name!r}")
             if not isinstance(gate_mode, str) or gate_mode not in GATE_MODES:
-                raise ValueError(
+                raise BridgeConfigFieldError(
+                    "gates",
                     f"gate {gate_name!r} mode must be one of {sorted(GATE_MODES)}, "
-                    f"got {gate_mode!r}"
+                    f"got {gate_mode!r}",
                 )
             normalized_gates[gate_name.strip()] = gate_mode
         object.__setattr__(self, "gates", normalized_gates)
@@ -831,7 +869,9 @@ class BridgeConfig:
         object.__setattr__(
             self,
             "plugin_root",
-            _optional_path(
+            _call_field(
+                "plugin_root",
+                _optional_path,
                 self.plugin_root,
                 "plugin_root",
                 reject_dot_segments=True,
@@ -842,7 +882,9 @@ class BridgeConfig:
         object.__setattr__(
             self,
             "state_root",
-            _optional_path(
+            _call_field(
+                "state_root",
+                _optional_path,
                 self.state_root,
                 "state_root",
                 reject_dot_segments=True,
@@ -853,7 +895,9 @@ class BridgeConfig:
         object.__setattr__(
             self,
             "warm_socket",
-            _optional_path(
+            _call_field(
+                "warm_socket",
+                _optional_path,
                 self.warm_socket,
                 "warm_socket",
                 reject_dot_segments=True,
@@ -862,13 +906,20 @@ class BridgeConfig:
                 require_absolute=True,
             ),
         )
-        object.__setattr__(self, "python", _normalize_python_setting(self.python))
+        object.__setattr__(
+            self,
+            "python",
+            _call_field("python", _normalize_python_setting, self.python),
+        )
         if not isinstance(self.warm_worker, bool):
-            raise ValueError(
-                f"warm_worker must be a bool, got {type(self.warm_worker).__name__}"
+            raise BridgeConfigFieldError(
+                "warm_worker",
+                f"warm_worker must be a bool, got {type(self.warm_worker).__name__}",
             )
         object.__setattr__(
-            self, "config_dir", _optional_path(self.config_dir, "config_dir")
+            self,
+            "config_dir",
+            _call_field("config_dir", _optional_path, self.config_dir, "config_dir"),
         )
 
 
@@ -979,7 +1030,9 @@ def parse_bridge_config(
     if env is not None:
         # R55-C-S2: pre-expand tilde paths against caller-supplied env before
         # BridgeConfig.__post_init__ runs so ambient os.environ["HOME"] is never consulted.
-        plugin_root = _optional_path(
+        plugin_root = _call_field(
+            "plugin_root",
+            _optional_path,
             plugin_root,
             "plugin_root",
             reject_dot_segments=True,
@@ -987,7 +1040,9 @@ def parse_bridge_config(
             require_absolute=True,
             env=env,
         )
-        state_root = _optional_path(
+        state_root = _call_field(
+            "state_root",
+            _optional_path,
             state_root,
             "state_root",
             reject_dot_segments=True,
@@ -995,7 +1050,9 @@ def parse_bridge_config(
             require_absolute=True,
             env=env,
         )
-        warm_socket = _optional_path(
+        warm_socket = _call_field(
+            "warm_socket",
+            _optional_path,
             warm_socket,
             "warm_socket",
             reject_dot_segments=True,
@@ -1004,8 +1061,10 @@ def parse_bridge_config(
             require_absolute=True,
             env=env,
         )
-        python = _normalize_python_setting(python, env=env)
-        config_dir = _optional_path(config_dir, "config_dir", env=env)
+        python = _call_field("python", _normalize_python_setting, python, env=env)
+        config_dir = _call_field(
+            "config_dir", _optional_path, config_dir, "config_dir", env=env
+        )
 
     return BridgeConfig(
         mode=mode,

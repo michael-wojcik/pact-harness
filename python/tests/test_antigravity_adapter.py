@@ -21611,6 +21611,26 @@ def test_r66_r67_r68_symlink_loop_resolve_nul_identity_and_trailing_space_warm(
                 elapsed_ping_r115 = time.monotonic() - t0_ping_r115
                 assert (ping_status_r115, ping_reply_r115) == ("busy", None)
                 assert elapsed_ping_r115 < 1.5, elapsed_ping_r115
+
+                # R116-SEC-N1: non-finite / non-positive timeout_s short-circuits cleanly
+                # to ("busy", None) before socket I/O without raising ValueError or hanging.
+                r116_idle_sock = Path(r115_short_raw) / "idle-ping.sock"
+                r116_idle_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                r116_idle_srv.bind(str(r116_idle_sock))
+                r116_idle_srv.listen(2)
+                try:
+                    for r116_bad_timeout in (
+                        float("nan"),
+                        float("inf"),
+                        float("-inf"),
+                        0.0,
+                        -1.0,
+                    ):
+                        assert _ag_warm_r112._ping_warm_socket_info(
+                            r116_idle_sock, timeout_s=r116_bad_timeout
+                        ) == ("busy", None), r116_bad_timeout
+                finally:
+                    r116_idle_srv.close()
             finally:
                 r115_ping_stop.set()
                 t_ping_r115.join(timeout=3.0)

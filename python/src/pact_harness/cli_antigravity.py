@@ -2175,27 +2175,6 @@ class _AntigravityPluginPaths:
     config_warm_socket: Path | None = None
 
 
-def _parse_cfg_err_for_path_field(parse_cfg_err: str | None, field_name: str) -> bool:
-    """True when ``parse_bridge_config()`` failed specifically on ``field_name`` (COLD-R115-S1).
-
-    Matches only the exact snake_case prefixes emitted by ``_optional_path()``,
-    ``_assert_no_dot_segments()``, and ``_expand_path_strict()`` in
-    ``adapters/_antigravity_config.py`` so unrelated ``errors`` entries (such as
-    manifest paths or sibling config values) never suppress field diagnostics.
-    """
-    if parse_cfg_err is None:
-        return False
-    return parse_cfg_err.startswith(
-        (
-            f"{field_name} ",
-            f"invalid {field_name}:",
-            f"invalid {field_name} path:",
-            f"invalid {field_name} parent path:",
-            f"refusing relative dot segment in {field_name}:",
-        )
-    )
-
-
 def _doctor_antigravity_plugin_with_paths(
     state_root: Path,
     env: Mapping[str, str] | None = None,
@@ -2491,7 +2470,11 @@ def _doctor_antigravity_plugin_with_paths(
             errors.append(f"antigravity_config_invalid: {cfg_err}")
             config_state_root_invalid = True
         else:
-            from .adapters.antigravity_bridge import optional_path, parse_bridge_config
+            from .adapters.antigravity_bridge import (
+                BridgeConfigFieldError,
+                optional_path,
+                parse_bridge_config,
+            )
             from .install.antigravity import (
                 AntigravityInstallError,
                 normalize_config_path,
@@ -2509,7 +2492,7 @@ def _doctor_antigravity_plugin_with_paths(
                 config_valid = False
 
             bridge_cfg = None
-            parse_cfg_err: str | None = None
+            parse_cfg_err_field: str | None = None
             try:
                 bridge_cfg = parse_bridge_config(
                     cfg_doc,
@@ -2518,37 +2501,32 @@ def _doctor_antigravity_plugin_with_paths(
                     env=environ,
                 )
             except (ValueError, OSError, PactHarnessError) as exc:
-                parse_cfg_err = str(exc)
+                parse_cfg_err_field = (
+                    exc.field if isinstance(exc, BridgeConfigFieldError) else None
+                )
                 errors.append(
-                    f"antigravity_config_invalid: {_sanitize_diagnostic_text(parse_cfg_err, bound=1024)}"
+                    f"antigravity_config_invalid: {_sanitize_diagnostic_text(str(exc), bound=1024)}"
                 )
                 config_valid = False
 
-            # COLD-R90-N1 / R91-SEC-N1 / COLD-R91-N4: surface invalid (or padded) mode even
-            # when parse_bridge_config() aborted earlier on an invalid path (e.g. warmSocket
-            # whose path contains "mode"), without duplicating when BridgeConfig already
-            # raised "mode must be one of ...".
+            # COLD-R90-N1 / R91-SEC-N1 / COLD-R91-N4 / R116-ARCH-N1: surface invalid (or padded)
+            # mode even when parse_bridge_config() aborted earlier on another field, without
+            # duplicating when BridgeConfig already raised BridgeConfigFieldError("mode", ...).
             if (
                 not missing_or_non_str_mode
                 and isinstance(raw_cfg_mode, str)
                 and raw_cfg_mode not in _ANTIGRAVITY_VALID_MODES
             ):
-                if parse_cfg_err is None or not parse_cfg_err.startswith("mode "):
+                if parse_cfg_err_field != "mode":
                     errors.append(
                         "antigravity_config_invalid: pact-config.json invalid mode "
                         f"{_forge_display_text(raw_cfg_mode)}"
                     )
                 config_valid = False
 
-            parse_state_root_failed = _parse_cfg_err_for_path_field(
-                parse_cfg_err, "state_root"
-            )
-            parse_warm_socket_failed = _parse_cfg_err_for_path_field(
-                parse_cfg_err, "warm_socket"
-            )
-            parse_plugin_root_failed = _parse_cfg_err_for_path_field(
-                parse_cfg_err, "plugin_root"
-            )
+            parse_state_root_failed = parse_cfg_err_field == "state_root"
+            parse_warm_socket_failed = parse_cfg_err_field == "warm_socket"
+            parse_plugin_root_failed = parse_cfg_err_field == "plugin_root"
 
             raw_cfg_state = (
                 cfg_doc["stateRoot"]
@@ -2751,10 +2729,7 @@ def _doctor_antigravity_plugin_with_paths(
             # effective_state_root is settled, inspecting raw value before .strip()).
             raw_cfg_python = cfg_doc.get("python")
             if raw_cfg_python is not None:
-                parse_python_failed = parse_cfg_err is not None and (
-                    parse_cfg_err.startswith("python ")
-                    or parse_cfg_err.startswith("invalid python path:")
-                )
+                parse_python_failed = parse_cfg_err_field == "python"
                 if not isinstance(raw_cfg_python, str):
                     if not parse_python_failed:
                         errors.append(

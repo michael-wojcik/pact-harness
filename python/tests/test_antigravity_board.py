@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -2137,7 +2138,7 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
     )
     assert r115_team1_cfg_path.read_bytes() == r115_team1_cfg_bytes
     assert not (r115_pre_empty / "teams" / "pact-r115-pre-2").exists()
-    _ok(
+    r115_pre_created_2 = _ok(
         call_board_tool(
             "pact_team_create",
             {
@@ -2150,6 +2151,57 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
         )
     )
     assert (r115_pre_empty / "teams" / "pact-r115-pre-2" / "config.json").is_file()
+
+    # R116-TEST-L2 (kills M13): on an already-bound legacy_root (_marker_preexisted=True),
+    # unlinking lock file(s) before a post-__enter__ fault makes __enter__ recreate them
+    # (_created_*_lock=True); rollback MUST preserve the recreated lock files, existing
+    # marker, and legacy_root binding rather than tearing them down.
+    r116_pre_state_file = (
+        r115_state_pre
+        / "antigravity"
+        / "board"
+        / "projects"
+        / r115_pre_created_2["project_id"]
+        / "state.json"
+    )
+    r115_ns_lock_path.unlink()
+    r115_shared_lock_path.unlink()
+    with monkeypatch.context() as mp_r116_m13:
+        mp_r116_m13.setattr("pact_harness.mcp.board._write_state", _fail_write_state)
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-r116-pre-3",
+                    "team": "pact-r116-pre-3",
+                    "legacy_root": str(r115_pre_empty),
+                },
+                r115_opts_pre,
+            ),
+            "board_io_error",
+        )
+    assert r115_ns_lock_path.is_file()
+    assert r115_shared_lock_path.is_file()
+    assert r115_marker_path.read_bytes() == r115_marker_bytes
+    assert (
+        json.loads(r116_pre_state_file.read_text(encoding="utf-8"))["project"]["legacy_root"]
+        == str(r115_pre_empty.resolve())
+    )
+    assert not (r115_pre_empty / "teams" / "pact-r116-pre-3").exists()
+    _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "s-r116-pre-3",
+                "team": "pact-r116-pre-3",
+                "legacy_root": str(r115_pre_empty),
+            },
+            r115_opts_pre,
+        )
+    )
+    assert (r115_pre_empty / "teams" / "pact-r116-pre-3" / "config.json").is_file()
 
     # (L) R115-SEC-N2: Re-using a root-owned OS platform-alias ancestor (e.g. /tmp -> /private/tmp)
     # matches stored canonical legacy_root without failing legacy_root_mismatch, while user-owned
@@ -2287,6 +2339,70 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
             assert not (tmp_path / "r115-diff-direct").exists()
             assert not (r115_private_tmp / "r115-diff-alias").exists()
             assert list(r115_diff_existing.iterdir()) == []
+
+            # (L4) R116-COD-N1: non-dir leaf parity via platform alias — a different non-dir
+            # leaf and a non-dir intermediate component both raise legacy_root_mismatch with
+            # zero mutation, while a bound legacy_root replaced on disk by a regular file
+            # raises unsafe_state identically via canonical path or root-owned platform alias.
+            r116_other_leaf_file = r115_private_tmp / "r116-other-leaf-file"
+            r116_other_leaf_file.write_text("other-leaf\n", encoding="utf-8")
+            for r116_nondir_diff in (
+                str(r115_alias_tmp / "r116-other-leaf-file"),
+                str(r115_alias_tmp / "r116-other-leaf-file" / "nested"),
+            ):
+                _error(
+                    call_board_tool(
+                        "pact_team_create",
+                        {
+                            "project_dir": str(project),
+                            "session_id": "s-r116-nondir-diff",
+                            "team": "pact-r116-nondir-diff",
+                            "legacy_root": r116_nondir_diff,
+                        },
+                        r115_alias_opts,
+                    ),
+                    "legacy_root_mismatch",
+                )
+            assert r116_other_leaf_file.is_file()
+            assert r116_other_leaf_file.read_text(encoding="utf-8") == "other-leaf\n"
+
+            r116_tamper_state = tmp_path / "state-r116-tamper"
+            r116_tamper_opts = ToolOptions(
+                adapter_id="antigravity", state_root=r116_tamper_state
+            )
+            r116_tamper_alias = r115_alias_tmp / "r116-tamper-root"
+            r116_tamper_canonical = (r115_private_tmp / "r116-tamper-root").resolve()
+            _ok(
+                call_board_tool(
+                    "pact_team_create",
+                    {
+                        "project_dir": str(project),
+                        "session_id": "s-r116-tamper-1",
+                        "team": "pact-r116-tamper-1",
+                        "legacy_root": str(r116_tamper_alias),
+                    },
+                    r116_tamper_opts,
+                )
+            )
+            shutil.rmtree(r116_tamper_canonical)
+            r116_tamper_canonical.write_text("replaced-by-file\n", encoding="utf-8")
+            for r116_tamper_req in (str(r116_tamper_canonical), str(r116_tamper_alias)):
+                tamper_err = _error(
+                    call_board_tool(
+                        "pact_team_create",
+                        {
+                            "project_dir": str(project),
+                            "session_id": "s-r116-tamper-2",
+                            "team": "pact-r116-tamper-2",
+                            "legacy_root": r116_tamper_req,
+                        },
+                        r116_tamper_opts,
+                    ),
+                    "unsafe_state",
+                )
+                assert "directory" in tamper_err["message"]
+            assert r116_tamper_canonical.is_file()
+            assert r116_tamper_canonical.read_text(encoding="utf-8") == "replaced-by-file\n"
 
 
 def test_bridge_adoption_hardening_rejects_cross_project_missing_cwd_and_foreign_artifacts(

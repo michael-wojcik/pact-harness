@@ -737,11 +737,11 @@ class LegacyTransaction:
                         "legacy_root must not traverse or target symlinks",
                     )
 
-                if not stat.S_ISDIR(entry_stat.st_mode):
-                    return None
-
                 if is_final:
                     return candidate
+
+                if not stat.S_ISDIR(entry_stat.st_mode):
+                    return None
 
                 try:
                     next_fd = os.open(name, _dir_flags(), dir_fd=cur_fd)

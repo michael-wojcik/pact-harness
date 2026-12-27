@@ -14,6 +14,7 @@ import contextlib
 import errno
 import hashlib
 import json
+import math
 import os
 import signal
 import socket
@@ -571,11 +572,13 @@ def _ping_warm_socket_info(
       - ``"busy"``: socket exists and timed out or backlog-throttled (live worker)
       - ``"dead"``: socket refused connection or vanished (safe to reap if PID dead)
     """
+    if not math.isfinite(timeout_s) or timeout_s <= 0:
+        return "busy", None
     try:
         deadline = time.monotonic() + timeout_s
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if not (remaining > 0):
                 return "busy", None
             client.settimeout(remaining)
             client.connect(str(socket_path))
@@ -584,7 +587,7 @@ def _ping_warm_socket_info(
             total_bytes = 0
             while True:
                 remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                if not (remaining > 0):
                     return "busy", None
                 client.settimeout(remaining)
                 chunk = client.recv(4096)

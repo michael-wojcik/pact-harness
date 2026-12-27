@@ -88,6 +88,7 @@ from ._antigravity_config import (
     ACTIVATION_FILENAME,  # noqa: F401  # re-export: backward-compatible bridge facade
     AntigravityBridgeError,  # noqa: F401  # re-export: backward-compatible bridge facade
     BridgeConfig,
+    BridgeConfigFieldError,  # noqa: F401  # re-export: backward-compatible bridge facade
     DEFAULT_ENFORCE_GATES,  # noqa: F401  # re-export: backward-compatible bridge facade
     DEFAULT_MODE,  # noqa: F401  # re-export: backward-compatible bridge facade
     DEFAULT_ROLE,  # noqa: F401  # re-export: backward-compatible bridge facade
@@ -2900,6 +2901,7 @@ __all__ = [
     "WARM_START_LOCK_FILENAME",
     "AntigravityBridgeError",
     "BridgeConfig",
+    "BridgeConfigFieldError",
     "UnsafeStatePathError",
     "any_gate_enforced",
     "append_shadow_log",

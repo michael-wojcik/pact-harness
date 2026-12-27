@@ -2547,6 +2547,60 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
                 "pact-config.json warmSocket must be a string" in e for e in errs_r115_b3
             ), errs_r115_b3
 
+            # R116-TEST-L1 Scenario B: sibling config fields containing "pluginRoot" must NEVER
+            # suppress genuine pluginRoot (or sibling) errors, and emit exact error counts.
+            r88_cfg_path.write_text(
+                json.dumps(
+                    {
+                        **r88_orig_cfg,
+                        "mode": "pluginRoot",
+                        "pluginRoot": 123,
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rc_r116_b1 = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_r116_b1 = json.loads(capsys.readouterr().out)
+            assert rc_r116_b1 == cli.EXIT_PROBLEM, doc_r116_b1
+            errs_r116_b1 = [
+                e for e in doc_r116_b1["errors"] if e.startswith("antigravity_config_invalid:")
+            ]
+            assert len(errs_r116_b1) == 2, errs_r116_b1
+            assert any(
+                "plugin_root must be a path string or None" in e for e in errs_r116_b1
+            ), errs_r116_b1
+            assert any(
+                "pact-config.json invalid mode pluginRoot" in e for e in errs_r116_b1
+            ), errs_r116_b1
+
+            r88_cfg_path.write_text(
+                json.dumps(
+                    {
+                        **r88_orig_cfg,
+                        "stateRoot": "/tmp/pluginRoot/../bad",
+                        "pluginRoot": 123,
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rc_r116_b2 = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_r116_b2 = json.loads(capsys.readouterr().out)
+            assert rc_r116_b2 == cli.EXIT_PROBLEM, doc_r116_b2
+            errs_r116_b2 = [
+                e for e in doc_r116_b2["errors"] if e.startswith("antigravity_config_invalid:")
+            ]
+            assert len(errs_r116_b2) == 2, errs_r116_b2
+            assert any(
+                "plugin_root must be a path string or None" in e for e in errs_r116_b2
+            ), errs_r116_b2
+            assert any(
+                "refusing relative dot segment in stateRoot" in e for e in errs_r116_b2
+            ), errs_r116_b2
+
             # COLD-R115-S1 positive dedup: genuine parse_bridge_config() failures on
             # stateRoot/warmSocket/pluginRoot emit exactly 1 antigravity_config_invalid error.
             for r115_dedup_lbl, r115_override in (
@@ -2572,19 +2626,87 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
                     e for e in doc_dd["errors"] if e.startswith("antigravity_config_invalid:")
                 ]
                 assert len(dd_errs) == 1, (r115_dedup_lbl, dd_errs)
+
+            # R116-TEST-N1 (closes M21): ELOOP on warmSocket (real symlink loop) and on
+            # warmSocket.parent ("invalid warm_socket parent path:" in parse_bridge_config())
+            # each emit exactly 1 deduplicated antigravity_config_invalid error in pact doctor.
+            import errno as _errno_r116
+
+            from pact_harness.adapters import _antigravity_config as _agy_cfg_r116
+
+            r116_ws_loop_a = tmp_path / "r116-ws-loop-a"
+            r116_ws_loop_b = tmp_path / "r116-ws-loop-b"
+            r116_ws_loop_a.symlink_to(r116_ws_loop_b)
+            r116_ws_loop_b.symlink_to(r116_ws_loop_a)
+            r88_cfg_path.write_text(
+                json.dumps(
+                    {**r88_orig_cfg, "warmSocket": str(r116_ws_loop_a / "sub" / "w.sock")},
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rc_r116_loop = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_r116_loop = json.loads(capsys.readouterr().out)
+            assert rc_r116_loop == cli.EXIT_PROBLEM, doc_r116_loop
+            loop_errs = [
+                e for e in doc_r116_loop["errors"] if e.startswith("antigravity_config_invalid:")
+            ]
+            assert len(loop_errs) == 1, loop_errs
+            assert "invalid warm_socket path:" in loop_errs[0], loop_errs
+
+            r116_parent_eloop_dir = tmp_path / "r116-eloop-parent"
+            r116_parent_eloop_sock = r116_parent_eloop_dir / "w.sock"
+            r88_cfg_path.write_text(
+                json.dumps(
+                    {**r88_orig_cfg, "warmSocket": str(r116_parent_eloop_sock)},
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            orig_cfg_is_sym = _agy_cfg_r116.is_symlink_strict
+
+            def _fake_parent_eloop_is_sym(path_arg: Path) -> bool:
+                if path_arg == r116_parent_eloop_sock:
+                    return False
+                if path_arg == r116_parent_eloop_dir:
+                    raise OSError(
+                        _errno_r116.ELOOP,
+                        os.strerror(_errno_r116.ELOOP),
+                        str(path_arg),
+                    )
+                return orig_cfg_is_sym(path_arg)
+
+            with monkeypatch.context() as mp_r116_eloop:
+                mp_r116_eloop.setattr(
+                    _agy_cfg_r116, "is_symlink_strict", _fake_parent_eloop_is_sym
+                )
+                rc_r116_p_eloop = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                doc_r116_p_eloop = json.loads(capsys.readouterr().out)
+            assert rc_r116_p_eloop == cli.EXIT_PROBLEM, doc_r116_p_eloop
+            p_eloop_errs = [
+                e
+                for e in doc_r116_p_eloop["errors"]
+                if e.startswith("antigravity_config_invalid:")
+            ]
+            assert len(p_eloop_errs) == 1, p_eloop_errs
+            assert "invalid warm_socket parent path:" in p_eloop_errs[0], p_eloop_errs
         finally:
             r88_cfg_path.write_text(
                 json.dumps(r88_orig_cfg, indent=2) + "\n", encoding="utf-8"
             )
 
-    # COLD-R115-S1 Scenario A: plugin dir ancestor path containing warm_socket / state_root
-    # with missing plugin.json must emit BOTH antigravity_plugin_manifest_missing AND
-    # antigravity_config_invalid for warmSocket / stateRoot.
+    # COLD-R115-S1 / R116-TEST-L1 Scenario A: plugin dir ancestor path containing
+    # warm_socket / state_root / plugin_root with missing plugin.json must emit BOTH
+    # antigravity_plugin_manifest_missing AND antigravity_config_invalid for that field.
     r115_reg_state = tmp_path / "r115-reg-state-file"
     r115_reg_state.write_text("not-a-dir\n", encoding="utf-8")
     for r115_anc, r115_patch, r115_expected_sub in (
         ("warm_socket", {"warmSocket": "/etc/evil.sock"}, "warmSocket"),
         ("state_root", {"stateRoot": str(r115_reg_state)}, "not a directory"),
+        ("plugin_root", {"pluginRoot": "/tmp/a/../bad-plugin"}, "plugin_root"),
+        ("plugin_root_int", {"pluginRoot": 123}, "plugin_root must be a path string or None"),
     ):
         r115_agy = tmp_path / f"r115_{r115_anc}" / "agy"
         r115_st = tmp_path / f"r115_st_{r115_anc}"
@@ -2620,10 +2742,59 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
             e.startswith("antigravity_plugin_manifest_missing:") and r115_anc in e
             for e in doc_r115_a["errors"]
         ), (r115_anc, doc_r115_a["errors"])
-        assert any(
-            e.startswith("antigravity_config_invalid:") and r115_expected_sub in e
-            for e in doc_r115_a["errors"]
-        ), (r115_anc, doc_r115_a["errors"])
+        r115_cfg_errs = [
+            e for e in doc_r115_a["errors"] if e.startswith("antigravity_config_invalid:")
+        ]
+        assert any(r115_expected_sub in e for e in r115_cfg_errs), (
+            r115_anc,
+            doc_r115_a["errors"],
+        )
+        assert len(r115_cfg_errs) == 1, (r115_anc, r115_cfg_errs)
+
+    # R116-ARCH-N1: BridgeConfigFieldError(ValueError) public facade export, exact .field
+    # attribution across all BridgeConfig fields, and removal of prefix-scraping helper.
+    from pact_harness import cli_antigravity as _cli_ag_r116
+    from pact_harness.adapters import antigravity_bridge as _bridge_r116
+    from pact_harness.adapters.antigravity_bridge import (
+        BridgeConfig,
+        BridgeConfigFieldError,
+        parse_bridge_config,
+    )
+
+    assert "BridgeConfigFieldError" in _bridge_r116.__all__
+    assert issubclass(BridgeConfigFieldError, ValueError)
+    assert not hasattr(_cli_ag_r116, "_parse_cfg_err_for_path_field")
+
+    for r116_field, r116_cfg_payload, r116_cfg_dir in (
+        ("mode", {"mode": "bogus"}, None),
+        ("default_role", {"defaultRole": "root"}, None),
+        ("enforce_gates", {"enforceGates": "not-a-seq"}, None),
+        ("gates", {"gates": {"git_commit_check": "bogus"}}, None),
+        ("plugin_root", {"pluginRoot": "/tmp/a/../bad"}, None),
+        ("state_root", {"stateRoot": "/tmp/a/../bad"}, None),
+        ("warm_socket", {"warmSocket": "/tmp/a/../bad.sock"}, None),
+        ("python", {"python": "~nonexistent_user_r116/python3"}, None),
+        ("warm_worker", {"warmWorker": "yes"}, None),
+        ("config_dir", {}, "/tmp/bad\x00dir"),
+    ):
+        for r116_env in (None, {}):
+            with pytest.raises(BridgeConfigFieldError) as r116_field_exc:
+                parse_bridge_config(
+                    r116_cfg_payload, config_dir=r116_cfg_dir, env=r116_env
+                )
+            assert isinstance(r116_field_exc.value, ValueError)
+            assert r116_field_exc.value.field == r116_field, (
+                r116_field,
+                r116_env,
+                r116_field_exc.value.field,
+            )
+    with pytest.raises(BridgeConfigFieldError) as r116_direct_exc:
+        BridgeConfig(mode="bogus")
+    assert r116_direct_exc.value.field == "mode"
+    assert str(r116_direct_exc.value) == "mode must be one of ['enforce', 'off', 'shadow'], got 'bogus'"
+    with pytest.raises(ValueError) as r116_doc_exc:
+        parse_bridge_config("not-a-mapping")  # type: ignore[arg-type]
+    assert not isinstance(r116_doc_exc.value, BridgeConfigFieldError)
 
     # COLD-R93-B2 Scenarios 1 & 3: unpinned install with trailing-space PACT_HOME keeps
     # resolve_state_root, live hooks (activation record), and pact doctor in exact agreement,
