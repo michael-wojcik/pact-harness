@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+from collections.abc import Iterable
 from pathlib import Path
 import sys
 
@@ -16,6 +17,29 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from tools.parity_evidence import archive, boundaries, frozen_fixture, receipts
+
+REAL_HOST_PREREQUISITE_ERROR_PREFIX = "real installed-host parity prerequisites unavailable: "
+
+
+def _path_exists(path: str | os.PathLike[str]) -> bool:
+    return os.path.exists(path)
+
+
+def _missing_prerequisites(
+    required: Iterable[tuple[str, str | os.PathLike[str]]],
+) -> list[str]:
+    """Name only absent prerequisites; content/hash/execution faults must fail tests."""
+    return [name for name, path in required if not _path_exists(path)]
+
+
+def _require_prerequisites(
+    required: Iterable[tuple[str, str | os.PathLike[str]]],
+) -> None:
+    """Raise RuntimeError for absent prerequisites; never skip or probe content."""
+    missing = _missing_prerequisites(required)
+    if missing:
+        raise RuntimeError(REAL_HOST_PREREQUISITE_ERROR_PREFIX + ", ".join(missing))
+
 
 def _json(path: Path):
     return json.loads(path.read_text(encoding="utf-8"))
@@ -31,14 +55,18 @@ def _seed_a23_links(target: Path, *, mode: str, frozen_root: Path | None = None)
     audit fixture or from the genuine read-only frozen worktree (git inspected).
     """
     if mode not in ("verified_fixture_extraction", "real_read_only_worktree"):
-        raise ValueError(mode)
+        raise ValueError(f"invalid provenance mode: {mode!r}")
     if mode == "verified_fixture_extraction":
         frozen = frozen_fixture.materialized_fixture_root()
     else:
         if frozen_root is None:
             raise ValueError("frozen_root is required for real_read_only_worktree")
         frozen = frozen_root
-        assert frozen.is_dir(), "read-only frozen analysis worktree must be available for real-mode tests"
+        if not frozen.is_dir():
+            raise ValueError(
+                "frozen_root must be an existing directory for real_read_only_worktree: "
+                f"{frozen}"
+            )
     namespace = frozen / receipts.OLD_NAMESPACE / "probes/l8-tasks-handoff-wake"
     recorder = namespace / "scripts/record.mjs"
     archived = archive.archive_script(recorder.read_bytes(), target, source_path="frozen/scripts/record.mjs")

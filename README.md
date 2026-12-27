@@ -494,8 +494,10 @@ PYTHONPATH=python/src python3 -m pytest python/evidence/test_real_host_boundarie
 ```
 
 That lane fails closed: absent prerequisites raise fixture setup errors (never
-skips), and a present-but-mismatched installed ASAR hash raises the existing
-`BoundaryContractError` instead of passing or re-pinning hashes.
+skips), and a present-but-mismatched installed ASAR hash is rejected instead of
+passing or re-pinning hashes. The direct boundary validator raises the existing
+`BoundaryContractError`; the documented pytest lane fails closed and may surface
+that same error carried by the `probe_fork` CLI broker's `RuntimeError`.
 
 Those are portable examples, not a promise that ambient user state is isolated.
 Hermetic acceptance runs require a clean isolated environment with scratch

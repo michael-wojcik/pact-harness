@@ -4,8 +4,10 @@ This module is deliberately outside python/tests (and pyproject testpaths) so th
 default Python regression suite stays hermetic and never depends on the ambient
 auto-updating DSH desktop install. It is opt-in evidence reproduction, not
 default CI: prerequisites must exist and be valid. Missing prerequisites raise a
-fail-closed RuntimeError during fixture setup (never pytest.skip); a present but
-mismatched installed ASAR hash raises the existing BoundaryContractError.
+fail-closed RuntimeError during fixture setup (never pytest.skip). A present
+but mismatched installed ASAR hash is rejected by the direct boundary validator
+with the existing BoundaryContractError; the documented pytest lane fails
+closed and may surface that error carried by the probe_fork broker's RuntimeError.
 """
 from __future__ import annotations
 
@@ -25,47 +27,46 @@ for _entry in (ROOT, ROOT / "python" / "src", ROOT / "python" / "tests"):
         sys.path.insert(0, str(_entry))
 
 from tools.parity_evidence import archive, boundaries, frozen_fixture, receipts
+import parity_boundary_support
 from parity_boundary_support import (
+    REAL_HOST_PREREQUISITE_ERROR_PREFIX,
     _assert_a23_absence_contract,
     _json,
+    _require_prerequisites,
     _seed_a23_links,
 )
 
 REAL_FROZEN_ANALYSIS = Path("/Users/mj/Sites/pact-harness/.worktrees/dsh-behavioral-parity-analysis-2026-12-16")
-REAL_HOST_PREREQUISITE_ERROR_PREFIX = "real installed-host parity prerequisites unavailable: "
-
-
-def _missing_real_host_prerequisites() -> list[str]:
-    """Name only absent prerequisites; content/hash/execution faults must fail tests."""
-    required = (
-        ("installed-host ASAR", boundaries.ASAR_PATH),
-        ("installed-host dsh executable", Path("/usr/local/bin/dsh")),
-        ("runtime node executable", Path(boundaries.NODE)),
-        ("runtime pinned Python executable", Path(boundaries.PINNED_PYTHON)),
-        ("read-only frozen analysis worktree", REAL_FROZEN_ANALYSIS),
-    )
-    return [name for name, path in required if not os.path.exists(path)]
+REAL_HOST_PREREQUISITES = (
+    ("installed-host ASAR", boundaries.ASAR_PATH),
+    ("installed-host dsh executable", Path("/usr/local/bin/dsh")),
+    ("runtime node executable", Path(boundaries.NODE)),
+    ("runtime pinned Python executable", Path(boundaries.PINNED_PYTHON)),
+    ("read-only frozen analysis worktree", REAL_FROZEN_ANALYSIS),
+)
 
 
 def _require_real_host_prerequisites() -> None:
-    missing = _missing_real_host_prerequisites()
-    if missing:
-        raise RuntimeError(REAL_HOST_PREREQUISITE_ERROR_PREFIX + ", ".join(missing))
+    _require_prerequisites(REAL_HOST_PREREQUISITES)
 
 
 def test_real_host_prerequisite_gate_fails_closed_when_paths_are_missing(monkeypatch):
-    monkeypatch.setattr(sys.modules[__name__], "_missing_real_host_prerequisites", lambda: [])
+    monkeypatch.setattr(parity_boundary_support, "_path_exists", lambda path: True)
     _require_real_host_prerequisites()
-    monkeypatch.setattr(sys.modules[__name__], "_missing_real_host_prerequisites", lambda: ["runtime node executable"])
-    with pytest.raises(RuntimeError, match=REAL_HOST_PREREQUISITE_ERROR_PREFIX + "runtime node executable"):
+    monkeypatch.setattr(parity_boundary_support, "_path_exists", lambda path: False)
+    missing = [name for name, _path in REAL_HOST_PREREQUISITES]
+    assert len(missing) == 5
+    with pytest.raises(RuntimeError) as raised:
         _require_real_host_prerequisites()
+    assert str(raised.value) == REAL_HOST_PREREQUISITE_ERROR_PREFIX + ", ".join(missing)
 
 
 @pytest.fixture(scope="module")
 def boundary_run(tmp_path_factory):
     # Explicit evidence lane: absence must fail closed as a setup error, never
-    # skip. Present-but-corrupt prerequisites run and raise the existing typed
-    # boundary contract errors.
+    # skip. Present-but-invalid prerequisites run and fail closed: the direct
+    # validator raises BoundaryContractError, while the probe_fork CLI broker
+    # may surface that refusal as RuntimeError.
     _require_real_host_prerequisites()
     root = tmp_path_factory.mktemp("boundary-proof-a28") / "evidence"
     _seed_a23_links(root, mode="real_read_only_worktree", frozen_root=REAL_FROZEN_ANALYSIS)
@@ -1051,4 +1052,3 @@ def test_boundary_ext_evidence_links_a23_absence_without_fabricating_bytes(bound
     target.write_bytes(b"fabricated script bytes posing as the missing declared hash")
     with pytest.raises(boundaries.BoundaryContractError, match="unexpectedly present|absent"):
         boundaries.validate_ext_evidence(forged, copy.deepcopy(original))
-

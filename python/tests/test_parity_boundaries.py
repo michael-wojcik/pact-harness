@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import json
-import math
 import os
 from pathlib import Path
 import shutil
@@ -26,7 +24,79 @@ from tools.parity_evidence import archive, boundaries, frozen_fixture, probe_for
 _TESTS_DIR = Path(__file__).resolve().parent
 if str(_TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(_TESTS_DIR))
-from parity_boundary_support import _assert_a23_absence_contract, _json, _seed_a23_links
+import parity_boundary_support
+from parity_boundary_support import (
+    REAL_HOST_PREREQUISITE_ERROR_PREFIX,
+    _assert_a23_absence_contract,
+    _json,
+    _missing_prerequisites,
+    _require_prerequisites,
+    _seed_a23_links,
+)
+
+_MOCK_REAL_HOST_PREREQUISITES = (
+    ("installed-host ASAR", "/mock/installed-host.asar"),
+    ("installed-host dsh executable", "/mock/dsh"),
+    ("runtime node executable", "/mock/node"),
+    ("runtime pinned Python executable", "/mock/python"),
+    ("read-only frozen analysis worktree", "/mock/frozen-analysis"),
+)
+
+
+def _require_prerequisites_runtime_error(required) -> RuntimeError:
+    try:
+        _require_prerequisites(required)
+    except RuntimeError as exc:
+        return exc
+    except BaseException as exc:
+        pytest.fail(f"expected RuntimeError, got {type(exc).__name__}: {exc}")
+    pytest.fail("missing prerequisites must raise RuntimeError")
+
+
+def test_missing_real_host_prerequisites_raise_runtime_error_never_skip(monkeypatch):
+    monkeypatch.setattr(parity_boundary_support, "_path_exists", lambda path: False)
+    missing = [name for name, _path in _MOCK_REAL_HOST_PREREQUISITES]
+    assert len(missing) == 5
+    assert _missing_prerequisites(_MOCK_REAL_HOST_PREREQUISITES) == missing
+    error = _require_prerequisites_runtime_error(_MOCK_REAL_HOST_PREREQUISITES)
+    assert str(error) == REAL_HOST_PREREQUISITE_ERROR_PREFIX + ", ".join(missing)
+
+
+def test_each_real_host_prerequisite_is_checked_and_reported_individually(monkeypatch):
+    for name, absent_path in _MOCK_REAL_HOST_PREREQUISITES:
+        monkeypatch.setattr(
+            parity_boundary_support,
+            "_path_exists",
+            lambda candidate, absent_path=absent_path: candidate != absent_path,
+        )
+        assert _missing_prerequisites(_MOCK_REAL_HOST_PREREQUISITES) == [name]
+        error = _require_prerequisites_runtime_error(_MOCK_REAL_HOST_PREREQUISITES)
+        assert str(error) == REAL_HOST_PREREQUISITE_ERROR_PREFIX + name
+    monkeypatch.setattr(parity_boundary_support, "_path_exists", lambda path: True)
+    assert _missing_prerequisites(_MOCK_REAL_HOST_PREREQUISITES) == []
+    _require_prerequisites(_MOCK_REAL_HOST_PREREQUISITES)
+
+
+def test_seed_a23_links_rejects_invalid_mode_and_bad_real_root(tmp_path):
+    target = tmp_path / "evidence"
+    with pytest.raises(ValueError, match="invalid provenance mode"):
+        _seed_a23_links(target, mode="bogus")
+    with pytest.raises(ValueError, match="frozen_root is required"):
+        _seed_a23_links(target, mode="real_read_only_worktree")
+    with pytest.raises(ValueError, match="frozen_root must be an existing directory"):
+        _seed_a23_links(
+            target,
+            mode="real_read_only_worktree",
+            frozen_root=tmp_path / "missing-frozen-root",
+        )
+    not_a_directory = tmp_path / "frozen-root-file"
+    not_a_directory.write_text("not a directory\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="frozen_root must be an existing directory"):
+        _seed_a23_links(
+            target,
+            mode="real_read_only_worktree",
+            frozen_root=not_a_directory,
+        )
 
 
 # ---------------------------------------------------------------- A24 unit controls
