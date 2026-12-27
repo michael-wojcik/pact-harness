@@ -11835,7 +11835,7 @@ def test_rem07_warm_worker_isolation_identity_mode_sunpath_idle_timeout_and_retr
                     break
                 try:
                     st_txt = proc_status_path.read_text(encoding="utf-8")
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):
                     break
                 if "\nState:\tZ" in ("\n" + st_txt):
                     time.sleep(0.05)
@@ -11844,7 +11844,7 @@ def test_rem07_warm_worker_isolation_identity_mode_sunpath_idle_timeout_and_retr
             if proc_status_path.exists():
                 try:
                     final_txt = proc_status_path.read_text(encoding="utf-8")
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):
                     final_txt = ""
                 assert "\nState:\tZ" not in ("\n" + final_txt), final_txt
             gc.collect()
@@ -18955,11 +18955,205 @@ def test_cycle21_track1_regressions(
         with pytest.raises(warm_mod.WarmTransportError, match="cannot resolve default state root"):
             warm_mod._default_state_root()
 
-    # ── 3. _normalize_team_cwd & adapters/antigravity.py below-1225 sweep ──
+    # ── 3. _normalize_team_cwd (R21-S2 / COLD-R121-N1) & adapters/antigravity.py below-1225 sweep ──
+    from pact_harness.adapters import _antigravity_team as team_mod
+
+    expected_c21_cwd = str(Path.cwd().resolve())
     norm_tilde = bridge_mod._normalize_team_cwd("~no_such_user_xyz/repo")
-    assert isinstance(norm_tilde, str) and norm_tilde.endswith("~no_such_user_xyz/repo")
+    assert norm_tilde == expected_c21_cwd
+    assert "~no_such_user_xyz" not in norm_tilde
     norm_nul = bridge_mod._normalize_team_cwd("bad\x00dir")
-    assert isinstance(norm_nul, str)
+    assert norm_nul == expected_c21_cwd
+    assert "\x00" not in norm_nul
+
+    # COLD-R121-N1: _normalize_team_cwd rejects controls/surrogates/non-ASCII whitespace,
+    # bad HOME/~//abs, ELOOP loops, and symlinks to non-UTF-8/control targets without ever
+    # falling back to os.path.abspath(raw), while preserving ASCII spaces and valid paths.
+    c121_cwd = tmp_path / "c121-safe-cwd"
+    c121_cwd.mkdir()
+    c121_space_dir = tmp_path / "c121 space dir "
+    c121_space_dir.mkdir()
+    c121_home = tmp_path / "c121-home"
+    (c121_home / "proj").mkdir(parents=True)
+    c121_loop_a = tmp_path / "c121-loop-a"
+    c121_loop_b = tmp_path / "c121-loop-b"
+    os.symlink(c121_loop_b, c121_loop_a)
+    os.symlink(c121_loop_a, c121_loop_b)
+    c121_ctrl_target = tmp_path / "c121-ctrl\x07target"
+    c121_ctrl_target.mkdir()
+    c121_ctrl_link = tmp_path / "c121-ctrl-link"
+    os.symlink(c121_ctrl_target, c121_ctrl_link)
+
+    c121_nonutf8_link: Path | None = tmp_path / "c121-clean-nonutf8-link"
+    c121_nonutf8_dangling: Path | None = tmp_path / "c121-dangling-nonutf8-link"
+    c121_nonutf8_target = os.fsencode(tmp_path) + b"/c121-proj-\xff"
+    c121_nonutf8_missing = os.fsencode(tmp_path) + b"/c121-missing-\xff"
+    try:
+        os.makedirs(c121_nonutf8_target, exist_ok=True)
+        os.symlink(c121_nonutf8_target, os.fsencode(c121_nonutf8_link))
+        os.symlink(c121_nonutf8_missing, os.fsencode(c121_nonutf8_dangling))
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+        c121_nonutf8_link = None
+        c121_nonutf8_dangling = None
+
+    with monkeypatch.context() as mp_c121:
+        mp_c121.chdir(c121_cwd)
+        safe_cwd_str = str(c121_cwd.resolve())
+        bad_cwds: list[str] = [
+            "/tmp/proj\x07dir",
+            "/tmp/proj\x00dir",
+            "/tmp/proj\ndir",
+            "/tmp/proj\x7fdir",
+            "/tmp/proj\x85dir",
+            "/tmp/proj\u2028dir",
+            "/tmp/proj\u202edir",
+            "/tmp/proj\ud800dir",
+            "/tmp/proj\udcffdir",
+            "/tmp/proj\u00a0dir",
+            "/tmp/proj\u3000dir",
+            "~no_such_user_xyz/repo",
+            str(c121_loop_a),
+            str(c121_loop_a / "sub"),
+            str(c121_ctrl_link),
+        ]
+        if c121_nonutf8_link is not None:
+            bad_cwds.append(str(c121_nonutf8_link))
+        if c121_nonutf8_dangling is not None:
+            bad_cwds.append(str(c121_nonutf8_dangling))
+        for bad_cwd in bad_cwds:
+            assert bridge_mod._normalize_team_cwd(bad_cwd) == safe_cwd_str, repr(bad_cwd)
+
+        # Bad/relative/surrogate HOME fails closed to safe_cwd_str on ~/proj and ~//abs.
+        for bad_home in ("", "rel/home", "/tmp/bad\x07home", "/tmp/bad\udcffhome"):
+            mp_c121.setenv("HOME", bad_home)
+            assert bridge_mod._normalize_team_cwd("~/proj") == safe_cwd_str
+            assert bridge_mod._normalize_team_cwd("~//abs") == safe_cwd_str
+
+        # Valid ASCII-space, relative, tilde, and non-existent paths remain preserved.
+        mp_c121.setenv("HOME", str(c121_home))
+        assert bridge_mod._normalize_team_cwd(str(c121_space_dir)) == str(c121_space_dir.resolve())
+        assert bridge_mod._normalize_team_cwd("sub dir") == str((c121_cwd / "sub dir").resolve())
+        assert bridge_mod._normalize_team_cwd("~/proj") == str((c121_home / "proj").resolve())
+        missing_abs = tmp_path / "c121-future-dir"
+        assert bridge_mod._normalize_team_cwd(str(missing_abs)) == str(missing_abs.resolve())
+
+        # ensure_team & record_team_member never persist contaminated cwd into config.json.
+        st_c121_team = tmp_path / "st-c121-team"
+        ensured_c121 = ensure_team(
+            st_c121_team,
+            team_name="session-c1210001",
+            session_id="c1210001",
+            cwd="/tmp/proj\x07dir",
+        )
+        assert ensured_c121 is not None
+        assert ensured_c121["members"][0]["cwd"] == safe_cwd_str
+        updated_c121 = record_team_member(
+            st_c121_team,
+            team_name="session-c1210001",
+            session_id="c1210001",
+            cwd=str(c121_nonutf8_link) if c121_nonutf8_link is not None else "/tmp/proj\udcffdir",
+            name="coder-c121",
+            agent_type="pact-backend-coder",
+        )
+        assert updated_c121 is not None
+        raw_team_cfg = (st_c121_team / "teams" / "session-c1210001" / "config.json").read_text(
+            encoding="utf-8"
+        )
+        assert "\x07" not in raw_team_cfg and "\ufffd" not in raw_team_cfg
+        assert all(m["cwd"] == safe_cwd_str for m in json.loads(raw_team_cfg)["members"])
+
+        # _is_same_session_antigravity_board_team fails closed on invalid non-empty cwd even
+        # when process cwd IS canonical_project, while still allowing empty cwd and valid cwd.
+        st_c121_own = tmp_path / "st-c121-own"
+        st_c121_own.mkdir(mode=0o700)
+        os.chmod(st_c121_own, 0o700)
+        (st_c121_own / "antigravity").mkdir(mode=0o700)
+        os.chmod(st_c121_own / "antigravity", 0o700)
+        c121_marker = st_c121_own / "antigravity" / "legacy-project.json"
+        c121_marker.write_text(
+            json.dumps(
+                {
+                    "v": 1,
+                    "project_id": "proj-c121",
+                    "namespace": "antigravity",
+                    "canonical_path": safe_cwd_str,
+                    "legacy_root": str(st_c121_own.resolve()),
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.chmod(c121_marker, 0o600)
+        c121_own_team = st_c121_own / "teams" / "session-c121own"
+        c121_own_team.mkdir(parents=True, mode=0o700)
+        os.chmod(st_c121_own / "teams", 0o700)
+        os.chmod(c121_own_team, 0o700)
+        c121_own_cfg = c121_own_team / "config.json"
+        c121_own_cfg.write_text(
+            json.dumps(
+                {
+                    "name": "session-c121own",
+                    "leadSessionId": "c121own-1111",
+                    "members": [{"name": "team-lead", "cwd": safe_cwd_str}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.chmod(c121_own_cfg, 0o600)
+        assert (
+            bridge_mod._is_same_session_antigravity_board_team(
+                st_c121_own, "session-c121own", session_id="c121own-1111", cwd=safe_cwd_str
+            )
+            == c121_cwd.resolve()
+        )
+        assert (
+            bridge_mod._is_same_session_antigravity_board_team(
+                st_c121_own, "session-c121own", session_id="c121own-1111", cwd=""
+            )
+            == c121_cwd.resolve()
+        )
+        for bad_own_cwd in (
+            "/tmp/proj\x07dir",
+            "/tmp/proj\udcffdir",
+            "~no_such_user_xyz/repo",
+            str(c121_loop_a),
+            str(c121_ctrl_link),
+            *(
+                [str(c121_nonutf8_link)]
+                if c121_nonutf8_link is not None
+                else []
+            ),
+        ):
+            assert (
+                bridge_mod._is_same_session_antigravity_board_team(
+                    st_c121_own, "session-c121own", session_id="c121own-1111", cwd=bad_own_cwd
+                )
+                is None
+            ), repr(bad_own_cwd)
+
+        # Fallback returns "." when Path.cwd() itself fails or contains surrogates/controls.
+        def _boom_cwd() -> Path:
+            raise OSError("cwd gone")
+
+        mp_c121.setattr(team_mod.Path, "cwd", staticmethod(_boom_cwd))
+        assert bridge_mod._normalize_team_cwd("") == "."
+        assert bridge_mod._normalize_team_cwd("/tmp/proj\x07dir") == "."
+        mp_c121.setattr(team_mod.Path, "cwd", staticmethod(lambda: Path("/tmp/bad_\udcff")))
+        assert bridge_mod._normalize_team_cwd("") == "."
+        assert bridge_mod._normalize_team_cwd("/tmp/proj\x07dir") == "."
+        mp_c121.setattr(team_mod.Path, "cwd", staticmethod(lambda: Path("/tmp/bad\x07cwd")))
+        assert bridge_mod._normalize_team_cwd("") == "."
+        assert bridge_mod._normalize_team_cwd("/tmp/proj\udcffdir") == "."
+
+    # Real Linux surrogate-bearing process cwd -> "." even for ".", empty, relative, and invalid cwds.
+    if c121_nonutf8_link is not None:
+        with monkeypatch.context() as mp_sur_cwd:
+            mp_sur_cwd.chdir(os.fsdecode(c121_nonutf8_target))
+            assert bridge_mod._normalize_team_cwd("") == "."
+            assert bridge_mod._normalize_team_cwd(".") == "."
+            assert bridge_mod._normalize_team_cwd("rel_sub") == "."
+            assert bridge_mod._normalize_team_cwd("/tmp/proj\x07dir") == "."
 
     with pytest.raises(ag_mod.ClaudeMdSimulationError, match="unexpandable home path"):
         ag_mod._resolve_simulation_target("~no_such_user_xyz/CLAUDE.md", str(repo))
@@ -32131,3 +32325,158 @@ def test_roles_state_rejects_nonfinite_and_bool_until_updated_at_and_pinned_at(
         doc = json.loads(roles_file.read_text(encoding="utf-8"))
         assert len(doc["spawnWindows"]) == 1
         assert doc["spawnWindows"][0]["until"] == win_now
+
+    # 4) COLD-R121-S1: _normalize_project_key & _sanitize_project_dir reject raw/post-resolve
+    #    controls, surrogates, non-ASCII whitespace, and ELOOP loops without clobbering valid dirs.
+    for bad_proj in (
+        "/tmp/bad\x00proj",
+        "/tmp/bad\x07proj",
+        "/tmp/bad\nproj",
+        "/tmp/bad\x7fproj",
+        "/tmp/bad\x85proj",
+        "/tmp/bad\u2028proj",
+        "/tmp/bad\u202eproj",
+        "/tmp/bad\u00a0proj",
+        "/tmp/bad\u3000proj",
+        "/tmp/bad\ud800proj",
+        "/tmp/bad\udcffproj",
+        "relative/proj",
+        "/tmp/a/../escape",
+        ".",
+        "   ",
+    ):
+        assert cfg_mod._sanitize_project_dir(bad_proj) is None, repr(bad_proj)
+        assert roles_mod._normalize_project_key(bad_proj) is None, repr(bad_proj)
+
+    loop_a = tmp_path / "r121-proj-loop-a"
+    loop_b = tmp_path / "r121-proj-loop-b"
+    os.symlink(loop_b, loop_a)
+    os.symlink(loop_a, loop_b)
+    assert roles_mod._normalize_project_key(str(loop_a)) is None
+    assert roles_mod._normalize_project_key(str(loop_a / "child")) is None
+
+    # Clean ASCII symlinks pointing to control/bidi/NBSP targets are rejected post-resolve.
+    for tag, target_name in (
+        ("ctrl", "r121-target\x07dir"),
+        ("bidi", "r121-target\u202edir"),
+        ("nbsp", "r121-target\u00a0dir"),
+    ):
+        bad_target = tmp_path / target_name
+        bad_target.mkdir()
+        clean_link = tmp_path / f"r121-clean-{tag}-link"
+        os.symlink(bad_target, clean_link)
+        assert roles_mod._normalize_project_key(str(clean_link)) is None, tag
+
+    # Positive controls: valid existing, non-existent, and ASCII-space absolute paths still work.
+    valid_existing = tmp_path / "r121-valid-proj"
+    valid_existing.mkdir()
+    valid_space = tmp_path / "r121 my proj "
+    valid_space.mkdir()
+    valid_missing = tmp_path / "r121-nonexistent-proj"
+    assert roles_mod._normalize_project_key(str(valid_existing)) == str(valid_existing.resolve())
+    assert roles_mod._normalize_project_key(str(valid_space)) == str(valid_space.resolve())
+    assert cfg_mod._sanitize_project_dir(str(valid_space)) == str(valid_space)
+    assert roles_mod._normalize_project_key(str(valid_missing)) == str(valid_missing.resolve())
+
+    # Clean ASCII symlink -> non-UTF-8 POSIX bytes (existing & dangling) returns None instead of \udcff.
+    sur_target_bytes = os.fsencode(tmp_path) + b"/r121-proj-\xff"
+    sur_missing_bytes = os.fsencode(tmp_path) + b"/r121-missing-\xff"
+    clean_sur_link: Path | None = tmp_path / "r121-clean-sur-link"
+    dangling_sur_link: Path | None = tmp_path / "r121-dangling-sur-link"
+    try:
+        os.makedirs(sur_target_bytes, exist_ok=True)
+        os.symlink(sur_target_bytes, os.fsencode(clean_sur_link))
+        os.symlink(sur_missing_bytes, os.fsencode(dangling_sur_link))
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+        clean_sur_link = None
+        dangling_sur_link = None
+
+    if clean_sur_link is not None:
+        assert roles_mod._normalize_project_key(str(clean_sur_link)) is None
+    if dangling_sur_link is not None:
+        assert roles_mod._normalize_project_key(str(dangling_sur_link)) is None
+
+    # Scenario (a): record_spawn_window + _resolve_conversation_identity with clean_link -> proj_\xff
+    # persists projectDir=None (no fabricated \ufffd) and pins the child conversation as "teammate".
+    st_r121 = tmp_path / "state-r121-s1"
+    hostile_proj = str(clean_sur_link) if clean_sur_link is not None else "/tmp/r121-bad-\udcff"
+    roles_mod.record_spawn_window(
+        st_r121,
+        lead_session_id="lead-r121-win",
+        project_dir=hostile_proj,
+        agent_type="pact-backend-coder",
+        window_seconds=10.0,
+        now=now_ts,
+    )
+    r121_roles_file = roles_mod.roles_state_path(st_r121)
+    r121_doc = json.loads(r121_roles_file.read_text(encoding="utf-8"))
+    assert "\ufffd" not in r121_roles_file.read_text(encoding="utf-8")
+    assert r121_doc["spawnWindows"][-1]["projectDir"] is None
+
+    child_ident = roles_mod._resolve_conversation_identity(
+        st_r121,
+        session_id="child-r121-win",
+        project_dir=hostile_proj,
+        default_role="unknown",
+        now=now_ts + 1.0,
+    )
+    assert child_ident.role == "teammate"
+    assert child_ident.agent_type == "pact-backend-coder"
+    assert child_ident.project_dir is None
+    assert "\ufffd" not in r121_roles_file.read_text(encoding="utf-8")
+
+    # Scenario (b): claim_lead_role & record_spawned_children preserve valid existing_proj/root_proj
+    # rather than clobbering them with fabricated \ufffd when given surrogate/symlink/ELOOP project_dir.
+    expected_valid_proj = str(valid_existing.resolve())
+    roles_mod.claim_lead_role(
+        st_r121,
+        session_id="lead-r121-keep",
+        project_dir=str(valid_existing),
+        now=now_ts + 2.0,
+    )
+    for bad_reclaim_proj in ("/tmp/bad-\udcff", hostile_proj, str(loop_a)):
+        roles_mod.claim_lead_role(
+            st_r121,
+            session_id="lead-r121-keep",
+            project_dir=bad_reclaim_proj,
+            now=now_ts + 3.0,
+        )
+        lead_doc = json.loads(r121_roles_file.read_text(encoding="utf-8"))
+        assert lead_doc["sessions"]["lead-r121-keep"]["projectDir"] == expected_valid_proj
+        assert "\ufffd" not in r121_roles_file.read_text(encoding="utf-8")
+
+    recorded_c121 = roles_mod.record_spawned_children(
+        st_r121,
+        root_session_id="lead-r121-keep",
+        child_specs=[{"subagent_type": "pact-backend-coder", "name": "coder-keep"}],
+        result_text={"conversationId": "child-r121-keep"},
+        project_dir=hostile_proj,
+        now=now_ts + 4.0,
+    )
+    assert recorded_c121 == ["child-r121-keep"]
+    child_doc = json.loads(r121_roles_file.read_text(encoding="utf-8"))
+    assert child_doc["sessions"]["child-r121-keep"]["projectDir"] == expected_valid_proj
+    assert "\ufffd" not in r121_roles_file.read_text(encoding="utf-8")
+
+    # Also verify existing_proj preservation on record_spawned_children when root has no projectDir.
+    roles_mod.record_spawned_children(
+        st_r121,
+        root_session_id="lead-r121-norootproj",
+        child_specs=[{"subagent_type": "pact-backend-coder", "name": "coder-exist"}],
+        result_text={"conversationId": "child-r121-exist"},
+        project_dir=str(valid_existing),
+        now=now_ts + 5.0,
+    )
+    roles_mod.record_spawned_children(
+        st_r121,
+        root_session_id="lead-r121-norootproj",
+        child_specs=[{"subagent_type": "pact-backend-coder", "name": "coder-exist"}],
+        result_text={"conversationId": "child-r121-exist"},
+        project_dir="/tmp/bad-\udcff",
+        now=now_ts + 6.0,
+    )
+    exist_doc = json.loads(r121_roles_file.read_text(encoding="utf-8"))
+    assert exist_doc["sessions"]["child-r121-exist"]["projectDir"] == expected_valid_proj
+    assert "\ufffd" not in r121_roles_file.read_text(encoding="utf-8")

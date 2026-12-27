@@ -23,7 +23,7 @@ from typing import Any, Iterator, Mapping, Sequence, TextIO
 from ..contract import EventV1
 from ..errors import PactHarnessError
 from ..mcp.board import is_lead_impersonating_value
-from ..paths import is_symlink_strict
+from ..paths import is_symlink_strict, resolve_reject_eloop
 from .antigravity import TEAMMATE_FALLBACK_AGENT_TYPE
 from ._antigravity_config import (
     AntigravityBridgeError,
@@ -38,6 +38,7 @@ from ._antigravity_config import (
     _UNSAFE_SLUG_CHARS_RE,
     _VENDORED_SESSION_TEAM_RE,
     _expand_path_strict,
+    _has_unsafe_path_chars,
     _is_synthetic_session_key,
     _normalize_member_name,
     _open_read_regular_safe,
@@ -331,11 +332,22 @@ def _is_same_session_antigravity_board_team(
         or not Path(legacy_root_raw).is_absolute()
     ):
         return None
+    raw_cwd = cwd if isinstance(cwd, str) else ""
     try:
         if Path(legacy_root_raw).resolve(strict=True) != root.resolve(strict=True):
             return None
         canonical_project = Path(canonical_raw).resolve(strict=True)
-        resolved_cwd = Path(_normalize_team_cwd(cwd)).resolve(strict=True)
+        if not raw_cwd.strip():
+            resolved_cwd = Path.cwd().resolve(strict=True)
+        else:
+            if _has_unsafe_path_chars(raw_cwd):
+                return None
+            expanded_cwd = _expand_path_strict(raw_cwd, label="cwd")
+            if _has_unsafe_path_chars(str(expanded_cwd)):
+                return None
+            resolved_cwd = expanded_cwd.resolve(strict=True)
+        if _has_unsafe_path_chars(str(resolved_cwd)):
+            return None
     except (OSError, RuntimeError, ValueError):
         return None
     if not canonical_project.is_dir() or not resolved_cwd.is_dir():
@@ -398,21 +410,45 @@ def _acquire_legacy_projection_lock(state_root: Path) -> Iterator[None]:
             yield
 
 
-def _normalize_team_cwd(cwd: str | None) -> str:
-    """Resolve empty or relative team member ``cwd`` to an absolute path without stripping spaces (R6-B2 / R60-C-S1)."""
-    raw = cwd if isinstance(cwd, str) else ""
-    if not raw.strip():
-        try:
-            return str(Path.cwd().resolve())
-        except (OSError, RuntimeError):
-            return "."
+def _safe_cwd_fallback() -> str:
+    """Return a validated canonical ``Path.cwd()`` or ``"."`` if process cwd is unsafe or unresolvable."""
     try:
-        return str(_expand_path_strict(raw, label="cwd").resolve())
+        resolved = resolve_reject_eloop(Path.cwd())
     except (OSError, ValueError, RuntimeError):
-        try:
-            return os.path.abspath(raw)
-        except OSError:
-            return raw
+        return "."
+    resolved_str = str(resolved)
+    if (
+        not resolved_str.strip()
+        or _has_unsafe_path_chars(resolved_str)
+        or not resolved.is_absolute()
+        or ".." in resolved.parts
+    ):
+        return "."
+    return resolved_str
+
+
+def _normalize_team_cwd(cwd: str | None) -> str:
+    """Resolve empty or relative team member ``cwd`` to a validated absolute path without stripping spaces (R6-B2 / R60-C-S1 / COLD-R121-N1)."""
+    raw = cwd if isinstance(cwd, str) else ""
+    if not raw.strip() or _has_unsafe_path_chars(raw):
+        return _safe_cwd_fallback()
+    try:
+        expanded = _expand_path_strict(raw, label="cwd")
+        expanded_str = str(expanded)
+        if not expanded_str.strip() or _has_unsafe_path_chars(expanded_str):
+            return _safe_cwd_fallback()
+        resolved = resolve_reject_eloop(expanded)
+    except (OSError, ValueError, RuntimeError):
+        return _safe_cwd_fallback()
+    resolved_str = str(resolved)
+    if (
+        not resolved_str.strip()
+        or _has_unsafe_path_chars(resolved_str)
+        or not resolved.is_absolute()
+        or ".." in resolved.parts
+    ):
+        return _safe_cwd_fallback()
+    return resolved_str
 
 
 def _ensure_team_locked(

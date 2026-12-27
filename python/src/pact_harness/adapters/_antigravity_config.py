@@ -479,6 +479,22 @@ def _assert_no_control_chars_in_path(raw: str, name: str) -> None:
             )
 
 
+def _has_unsafe_path_chars(raw: str) -> bool:
+    """Return True when ``raw`` contains NUL/C0/DEL/C1, line-separator/bidi controls, lone UTF-16 surrogates, or non-ASCII-space whitespace (COLD-R121-S1 / COLD-R121-N1)."""
+    for ch in raw:
+        code = ord(ch)
+        if (
+            code < 0x20
+            or code == 0x7F
+            or 0x80 <= code <= 0x9F
+            or 0xD800 <= code <= 0xDFFF
+            or ch in _FORBIDDEN_PATH_UNICODE_CONTROLS
+            or (ch != " " and ch.isspace())
+        ):
+            return True
+    return False
+
+
 def _safe_path_text(value: Path | str) -> str:
     """Return string form of ``value`` with lone UTF-16 surrogates replaced by ``U+FFFD``."""
     return scrub_surrogates(str(value))
@@ -1255,13 +1271,10 @@ def _is_synthetic_session_key(raw_session_id: str | None, session_key: str) -> b
 
 
 def _sanitize_project_dir(value: Any) -> str | None:
-    """Return a validated absolute project directory string without control chars, lone surrogates, or ``..``, or None (R36-S2 / R60-C-S1 / R105-COD-S1)."""
+    """Return a validated absolute project directory string without unsafe controls, lone surrogates, non-ASCII whitespace, or ``..``, or None (R36-S2 / R60-C-S1 / R105-COD-S1 / COLD-R121-S1)."""
     if not isinstance(value, str) or not value.strip():
         return None
-    if value == "." or any(
-        ord(ch) < 32 or ord(ch) == 127 or 0xD800 <= ord(ch) <= 0xDFFF
-        for ch in value
-    ):
+    if value == "." or _has_unsafe_path_chars(value):
         return None
     try:
         path = Path(value)

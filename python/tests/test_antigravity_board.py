@@ -6396,6 +6396,93 @@ def test_cycle52_r52_c_b3_board_and_legacy_reject_lead_impersonation(
         assert legacy_mod._is_cwd_or_home(valid_home) is True
         assert legacy_mod._is_cwd_or_home(work_cwd) is True
 
+    # 6) COLD-R121-N1: ensure_team / record_team_member with control, surrogate, ELOOP, or
+    #    symlink-to-non-UTF-8 cwd falls back to validated Path.cwd() so pact_team_create adopts cleanly.
+    from pact_harness.adapters.antigravity_bridge import record_team_member
+
+    c121_root = tmp_path / "adopt-c121-n1"
+    c121_team = "session-c1210001"
+    c121_loop_a = tmp_path / "c121-board-loop-a"
+    c121_loop_b = tmp_path / "c121-board-loop-b"
+    os.symlink(c121_loop_b, c121_loop_a)
+    os.symlink(c121_loop_a, c121_loop_b)
+
+    c121_sur_link: Path | None = tmp_path / "c121-board-sur-link"
+    c121_sur_target = os.fsencode(tmp_path) + b"/c121-board-proj-\xff"
+    try:
+        os.makedirs(c121_sur_target, exist_ok=True)
+        os.symlink(c121_sur_target, os.fsencode(c121_sur_link))
+    except OSError:
+        if sys.platform.startswith("linux"):
+            raise
+        c121_sur_link = None
+
+    with monkeypatch.context() as mp_c121:
+        mp_c121.chdir(canonical_proj)
+        assert (
+            ensure_team(
+                c121_root,
+                team_name=c121_team,
+                session_id="c1210001",
+                cwd="/tmp/proj\x07dir",
+            )
+            is not None
+        )
+        assert (
+            record_team_member(
+                c121_root,
+                team_name=c121_team,
+                session_id="c1210001",
+                cwd="/tmp/proj\udcffdir",
+                name="coder-sur",
+                agent_type="pact-backend-coder",
+            )
+            is not None
+        )
+        assert (
+            record_team_member(
+                c121_root,
+                team_name=c121_team,
+                session_id="c1210001",
+                cwd=str(c121_loop_a),
+                name="coder-loop",
+                agent_type="pact-backend-coder",
+            )
+            is not None
+        )
+        if c121_sur_link is not None:
+            assert (
+                record_team_member(
+                    c121_root,
+                    team_name=c121_team,
+                    session_id="c1210001",
+                    cwd=str(c121_sur_link),
+                    name="coder-link",
+                    agent_type="pact-backend-coder",
+                )
+                is not None
+            )
+
+    c121_cfg_path = c121_root / "teams" / c121_team / "config.json"
+    c121_raw_cfg = c121_cfg_path.read_text(encoding="utf-8")
+    assert "\x07" not in c121_raw_cfg and "\ufffd" not in c121_raw_cfg
+    c121_cfg_doc = json.loads(c121_raw_cfg)
+    assert all(m.get("cwd") == str(canonical_proj) for m in c121_cfg_doc["members"])
+
+    adopted_c121 = Board(c121_root, namespace="antigravity").create_team(
+        canonical_proj,
+        "c1210001",
+        c121_team,
+        legacy_root=str(c121_root),
+    )
+    assert adopted_c121["team"]["name"] == c121_team
+    merged_c121 = json.loads(c121_cfg_path.read_text(encoding="utf-8"))
+    assert "mirroredBy" not in merged_c121
+    assert any(m.get("name") == "coder-sur" for m in merged_c121["members"])
+    assert any(m.get("name") == "coder-loop" for m in merged_c121["members"])
+    if c121_sur_link is not None:
+        assert any(m.get("name") == "coder-link" for m in merged_c121["members"])
+
 
 def test_mcp_server_filters_board_tools_and_instructions_by_adapter_support(
     tmp_path: Path,

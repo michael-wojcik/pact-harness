@@ -24,6 +24,7 @@ from ..paths import (
     is_symlink_strict,
     plugin_dir,
     resolve_plugin_root,
+    resolve_reject_eloop,
     resolve_safe_home,
 )
 from .antigravity import (
@@ -83,20 +84,15 @@ def _roles_lock_path(state_root: Path) -> Path:
 
 
 def _normalize_project_key(project_dir: str | None) -> str | None:
-    if not isinstance(project_dir, str) or not project_dir.strip():
-        return None
-    if project_dir == "." or any(ord(ch) < 32 or ord(ch) == 127 for ch in project_dir):
-        return None
-    try:
-        candidate = Path(project_dir)
-    except (OSError, ValueError):
-        return None
-    if not candidate.is_absolute() or ".." in candidate.parts:
+    """Return a canonicalized, validated absolute project key without unsafe controls/surrogates, ``..``, or symlink loops (COLD-R121-S1)."""
+    sanitized = _sanitize_project_dir(project_dir)
+    if sanitized is None:
         return None
     try:
-        return str(candidate.resolve())
+        resolved = resolve_reject_eloop(Path(sanitized))
     except (OSError, RuntimeError, ValueError):
-        return project_dir
+        return None
+    return _sanitize_project_dir(str(resolved))
 
 
 def _projects_match(window_project: str | None, incoming_project: str | None) -> bool:
