@@ -208,16 +208,18 @@ inventory and its set equality byte-identical. Re-measured on 2026-12-09:
 100.44 s), and the default run → 898 passed, 1 skipped (90.09 s); the default tuple did not change
 and was not re-pinned.
 
-## 7. Current-tree census (2026-12-25 UTC, v0.12.2 standalone DSH fix branch based on main, after remediation cycle 1)
+## 7. Current-tree census (2026-12-27 UTC, v0.12.4 host-evidence-lane branch fix/host-evidence-lane-2026-12-27 based on main, after the boundary-lane split and portable prerequisite-policy coverage)
 
 This is a dated Tier-2 current-tree collection measurement, not a delivered tuple, a
-pass count or a claim of official evidence. On 2026-12-25 UTC in the
-v0.12.2 standalone DSH fix branch fix/dsh-standalone-compat based on
-main (which includes origin/main v4.9.9 and the PR #65 merge), after remediation
-cycle 1 added its readiness and recapture tests, a fresh
-`pytest --collect-only -q python/tests -p no:cacheprovider` measured 2441 collected
+pass count or a claim of official evidence. On 2026-12-27 UTC in the
+host-evidence-lane branch fix/host-evidence-lane-2026-12-27 based on
+main (which includes origin/main v4.9.9 and the PR #65 merge), after the seven
+real-installed-host boundary witnesses and their fail-closed prerequisite gate moved
+out of `python/tests` into the explicit `python/evidence` lane and portable
+prerequisite-policy controls were added to the default suite, a fresh
+`pytest --collect-only -q python/tests -p no:cacheprovider` measured 2436 collected
 tests. The Tier-2 `P8_COLLECTED` pin in
-`python/tests/test_docs_evidence_ledger.py` records 2441, and the declared default-firing
+`python/tests/test_docs_evidence_ledger.py` records 2436, and the declared default-firing
 skip registry remains its single existing opt-in entry. The delivered tuple in
 sections 1-6 and every historical count recorded there remain dated history and are
 not rewritten by this current-tree census.
