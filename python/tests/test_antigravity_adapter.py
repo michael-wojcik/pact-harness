@@ -5376,6 +5376,110 @@ def test_r61_r62_r67_python_setting_cli_override_and_claude_md_posix_whitespace(
 # ─── Cycle 3 Regression Coverage ─────────────────────────────────────────────
 
 
+def _run_cli_strict_utf8(
+    argv_list: list[str], raw_json_str: str
+) -> tuple[int, dict[str, Any], str]:
+    in_w = io.TextIOWrapper(io.BytesIO(raw_json_str.encode("utf-8")), encoding="utf-8")
+    out_b = io.BytesIO()
+    err_b = io.BytesIO()
+    out_w = io.TextIOWrapper(out_b, encoding="utf-8", errors="strict")
+    err_w = io.TextIOWrapper(err_b, encoding="utf-8", errors="strict")
+    try:
+        rc_val = run_cli_hook(
+            argv_list,
+            stdin=in_w,
+            stdout=out_w,
+            stderr=err_w,
+        )
+        out_w.flush()
+        err_w.flush()
+        return (
+            rc_val,
+            json.loads(out_b.getvalue().decode("utf-8")),
+            err_b.getvalue().decode("utf-8"),
+        )
+    finally:
+        in_w.close()
+        out_w.close()
+        err_w.close()
+
+
+def _r105_subprocess_env() -> dict[str, str]:
+    sub_env = dict(os.environ)
+    sub_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    src_dir = str(Path(__file__).resolve().parents[1] / "src")
+    existing_pp = sub_env.get("PYTHONPATH", "")
+    sub_env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing_pp}" if existing_pp else src_dir
+    return sub_env
+
+
+def _r106_relative_claude_md_tool_calls() -> tuple[dict[str, Any], ...]:
+    return (
+        {
+            "id": "tc-r106-write-append",
+            "name": "write_file",
+            "args": {"Path": "CLAUDE.md", "Content": "pin line\n", "Append": True},
+        },
+        {
+            "id": "tc-r106-edit-single",
+            "name": "edit_file",
+            "args": {"Path": "CLAUDE.md", "Target": "a", "Replacement": "b"},
+        },
+        {
+            "id": "tc-r106-edit-multi",
+            "name": "edit_file",
+            "args": {
+                "Path": "CLAUDE.md",
+                "Edits": [
+                    {"Target": "a", "Replacement": "b"},
+                    {"Target": "c", "Replacement": "d"},
+                ],
+            },
+        },
+        {
+            "id": "tc-r106-replace-ranged",
+            "name": "replace_file_content",
+            "args": {
+                "TargetFile": "CLAUDE.md",
+                "StartLine": 1,
+                "EndLine": 2,
+                "TargetContent": "a",
+                "ReplacementContent": "b",
+            },
+        },
+        {
+            "id": "tc-r106-replace-unranged",
+            "name": "replace_file_content",
+            "args": {
+                "TargetFile": "CLAUDE.md",
+                "TargetContent": "a",
+                "ReplacementContent": "b",
+            },
+        },
+        {
+            "id": "tc-r106-multi-replace",
+            "name": "multi_replace_file_content",
+            "args": {
+                "TargetFile": "CLAUDE.md",
+                "ReplacementChunks": [
+                    {
+                        "StartLine": 1,
+                        "EndLine": 1,
+                        "TargetContent": "a",
+                        "ReplacementContent": "b",
+                    },
+                    {
+                        "StartLine": 2,
+                        "EndLine": 2,
+                        "TargetContent": "c",
+                        "ReplacementContent": "d",
+                    },
+                ],
+            },
+        },
+    )
+
+
 def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) -> None:
     """R03-BLK-01: invalid UTF-8 bytes and lone surrogates fail closed on PreToolUse at exit 0."""
     enforced_cfg = tmp_path / "enforced.json"
@@ -5466,9 +5570,13 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
     sub_parsed = json.loads(proc.stdout.decode("utf-8").strip())
     assert sub_parsed["decision"] == "deny"
 
+
+def test_r101_r102_surrogate_pretooluse_scrubbing_and_shadow_fallback(tmp_path: Path) -> None:
+    """R101-SEC-B1 / COLD-R102-B1: surrogate PreToolUse scrubbing and default-shadow fallback."""
     # 6. R101-SEC-B1: Pure-JSON PreToolUse write_file with Path="/tmp/\uD800/CLAUDE.md"
     # + Append=True under enforced pin_caps_gate fails closed at exit 0 in BOTH
     # run_cli_hook() and rendered scripts/pact-hook.py with \ud800 scrubbed to \ufffd.
+    src_root = str(Path(__file__).resolve().parents[1] / "src")
     from pact_harness.adapters import _antigravity_config as agy_cfg_mod
     from pact_harness.adapters import antigravity_bridge as bridge_mod
     from pact_harness.install.antigravity import _render_hook_shim
@@ -5663,37 +5771,6 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
     # 9. COLD-R102-B1 / R102-COD-B1: default-shadow CLAUDE.md fallback and benign
     # PreToolUse calls carrying JSON-escaped lone surrogates allow cleanly (never
     # crash inside AntigravityAdapter.legacy_stdin() and never fail closed).
-    import hashlib
-    from pact_harness.adapters import _antigravity_state as agy_state_mod
-    from pact_harness.adapters.antigravity import ClaudeMdSimulationError
-
-    def _run_cli_strict_utf8(
-        argv_list: list[str], raw_json_str: str
-    ) -> tuple[int, dict[str, Any], str]:
-        in_w = io.TextIOWrapper(io.BytesIO(raw_json_str.encode("utf-8")), encoding="utf-8")
-        out_b = io.BytesIO()
-        err_b = io.BytesIO()
-        out_w = io.TextIOWrapper(out_b, encoding="utf-8", errors="strict")
-        err_w = io.TextIOWrapper(err_b, encoding="utf-8", errors="strict")
-        try:
-            rc_val = run_cli_hook(
-                argv_list,
-                stdin=in_w,
-                stdout=out_w,
-                stderr=err_w,
-            )
-            out_w.flush()
-            err_w.flush()
-            return (
-                rc_val,
-                json.loads(out_b.getvalue().decode("utf-8")),
-                err_b.getvalue().decode("utf-8"),
-            )
-        finally:
-            in_w.close()
-            out_w.close()
-            err_w.close()
-
     r102_shadow_state = tmp_path / "state-r102-default-shadow"
     r102_shadow_cfg = tmp_path / "r102-default-shadow.json"
     r102_shadow_cfg.write_text(
@@ -5750,6 +5827,28 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
     )
     assert rc_bc == 0
     assert parsed_bc == {"decision": "allow"}, (parsed_bc, err_bc)
+
+
+def test_r102_enforced_preinvocation_stop_and_role_surrogate_scrubbing(tmp_path: Path) -> None:
+    """R102-SEC-B1/B2 / COLD-R102-B2: enforced PreInvocation/Stop and role/state surrogate scrubbing."""
+    import hashlib
+    from pact_harness.adapters import _antigravity_config as agy_cfg_mod
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    r102_shadow_state = tmp_path / "state-r102-default-shadow"
+    r102_shadow_cfg = tmp_path / "r102-default-shadow.json"
+    r102_shadow_cfg.write_text(
+        json.dumps(
+            {
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "pluginRoot": str(plugin_root()),
+                "stateRoot": str(r102_shadow_state),
+                "warmWorker": False,
+            }
+        ),
+        encoding="utf-8",
+    )
 
     # 10. R102-SEC-B1 / R102-COD-B1: enforced PreInvocation (bootstrap_gate) and
     # Stop (stop_background_gate) never fail open when inputs contain lone surrogates.
@@ -5999,6 +6098,15 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
     assert "role lookup skipped" in err_f1201
     assert "UnicodeEncodeError" not in err_f1201
 
+
+def test_r102_r103_surrogate_unit_kills_socket_path_and_optional_path(tmp_path: Path) -> None:
+    """R102-TST-S2 / R102-SEC-N1 / R103-SEC-S1: surrogate unit kills, socket path, and _optional_path."""
+    import hashlib
+    from pact_harness.adapters import _antigravity_config as agy_cfg_mod
+    from pact_harness.adapters import _antigravity_state as agy_state_mod
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+    from pact_harness.adapters.antigravity import ClaudeMdSimulationError
+
     # 12. R102-TST-S2 direct unit kills (C18-02 & C18-04c).
     with pytest.raises(ClaudeMdSimulationError) as sim_exc_info:
         AntigravityAdapter().normalize(
@@ -6122,6 +6230,12 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
     assert type(parent_val_exc.value) is ValueError
     assert "\ud800" not in str(parent_val_exc.value)
     assert "\ufffd" in str(parent_val_exc.value)
+
+
+def test_r104_python_config_and_run_command_cwd_surrogate_parity(tmp_path: Path) -> None:
+    """Cycle 103 (R104-COD-B1/B2/B3): Path 1 vs Path 4 surrogate parity and run_command Cwd."""
+    from unittest.mock import patch
+    from pact_harness.adapters import _antigravity_config as agy_cfg_mod
 
     # 15. Cycle 103 (R104-COD-B1 / R104-COD-B2 / R104-COD-B3):
     # Path 1 _normalize_python_setting, load_bridge_config, _open_read_regular_safe,
@@ -6371,11 +6485,49 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
     assert "\ud800" not in str(stat_val_exc.value)
     assert "\ufffd" in str(stat_val_exc.value)
 
+
+def test_r105_broken_pipe_stderr_config_symlink_and_cwd_hardening(tmp_path: Path) -> None:
+    """Cycle 104 (R105-COD-B1/N1/S1, R105-SEC-M1/L1, R105-TEST-B1/B2): stderr BrokenPipe and CWD hardening."""
+    from unittest.mock import patch
+    from pact_harness.adapters import _antigravity_config as agy_cfg_mod
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+    from pact_harness.adapters.antigravity import RunCommandCwdError
+
+    off_cfg_r104 = tmp_path / "r104-off.json"
+    off_cfg_r104.write_text(json.dumps({"mode": "off"}) + "\n", encoding="utf-8")
+    pre_frame_json = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "c103-parity",
+            "cwd": str(tmp_path),
+            "toolCall": {"name": "read_file", "args": {"Path": str(tmp_path / "f.txt")}},
+        }
+    )
+    post_cwd_frame = {
+        "hookEventName": "PostToolUse",
+        "conversationId": "c103-cwd-post",
+        "cwd": str(tmp_path),
+        "toolCall": {
+            "id": "tc-c103-post",
+            "name": "run_command",
+            "args": {"CommandLine": "echo hi", "Cwd": "/tmp/\ud800"},
+        },
+        "result": {"stdout": "hi\n", "stderr": "", "exitCode": 0},
+    }
+    pre_cwd_frame = {
+        "hookEventName": "PreToolUse",
+        "conversationId": "c103-cwd-pre",
+        "cwd": str(tmp_path),
+        "toolCall": {
+            "id": "tc-c103-pre",
+            "name": "run_command",
+            "args": {"CommandLine": "echo hi", "Cwd": "/tmp/\ud800"},
+        },
+    }
+
     # 16. Cycle 104 (R105-COD-B1 / R105-COD-N1 / R105-SEC-M1 / R105-COD-S1 /
     #     R105-SEC-L1 / R105-TEST-B1 / R105-TEST-B2):
     from pact_harness.adapters import antigravity as ag_mod_r105
-    from pact_harness.adapters.antigravity import ClaudeMdSimulationError
-    from pact_harness.adapters.base import AdapterContext
 
     # 16a. R105-COD-B1: _stderr_log handles BrokenPipeError cleanly in-process AND
     # in real subprocesses with closed stderr pipes without CPython exit-120 flush.
@@ -6393,13 +6545,7 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
     agy_cfg_mod._stderr_log(_BrokenPipeStream(fail_unicode_first=False), "diag \u2014 line")
     agy_cfg_mod._stderr_log(_BrokenPipeStream(fail_unicode_first=True), "diag \u2014 line")
 
-    r105_sub_env = dict(os.environ)
-    r105_sub_env["PYTHONDONTWRITEBYTECODE"] = "1"
-    r105_src_dir = str(Path(__file__).resolve().parents[1] / "src")
-    existing_pp = r105_sub_env.get("PYTHONPATH", "")
-    r105_sub_env["PYTHONPATH"] = (
-        f"{r105_src_dir}{os.pathsep}{existing_pp}" if existing_pp else r105_src_dir
-    )
+    r105_sub_env = _r105_subprocess_env()
 
     # Real subprocess (a): pact antigravity hook --config <off.json> --event PreToolUse
     # with malformed stdin and closed stderr pipe exits rc=0 with valid JSON stdout.
@@ -6591,6 +6737,36 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
     )
     assert (ev_sur_ws_cwd.session.cwd, ev_sur_ws_cwd.session.project_dir) == (".", ".")
 
+
+def test_r105_empty_workspace_surrogate_cwd_and_post_realpath_symlink(tmp_path: Path) -> None:
+    """R105-SEC-M1 / R105-COD-S1 / R105-SEC-L1: empty workspacePaths surrogate cwd and post-realpath symlink."""
+    from pact_harness.adapters import _antigravity_config as agy_cfg_mod
+    from pact_harness.adapters import antigravity as ag_mod_r105
+    from pact_harness.adapters.antigravity import ClaudeMdSimulationError, RunCommandCwdError
+    from pact_harness.adapters.base import AdapterContext
+
+    post_cwd_frame = {
+        "hookEventName": "PostToolUse",
+        "conversationId": "c103-cwd-post",
+        "cwd": str(tmp_path),
+        "toolCall": {
+            "id": "tc-c103-post",
+            "name": "run_command",
+            "args": {"CommandLine": "echo hi", "Cwd": "/tmp/\ud800"},
+        },
+        "result": {"stdout": "hi\n", "stderr": "", "exitCode": 0},
+    }
+    pre_cwd_frame = {
+        "hookEventName": "PreToolUse",
+        "conversationId": "c103-cwd-pre",
+        "cwd": str(tmp_path),
+        "toolCall": {
+            "id": "tc-c103-pre",
+            "name": "run_command",
+            "args": {"CommandLine": "echo hi", "Cwd": "/tmp/\ud800"},
+        },
+    }
+
     # 16e. R105-SEC-M1 + R105-COD-S1:
     # - Empty workspacePaths + lone-surrogate/control frame["cwd"]:
     #   * PreToolUse run_command WITH valid explicit Cwd allows cleanly (CLAUDE_PROJECT_DIR=".").
@@ -6747,6 +6923,22 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
         assert len(l1_post_events) == 1
         assert l1_post_events[0].session.cwd == str(tmp_path)
 
+
+def test_r106_r107_cwd_surrogate_and_relative_claude_md_fail_closed(tmp_path: Path) -> None:
+    """Cycle 105-106 (R106-SEC-M2 / R106-TEST-B1/B3/S2/S3/S6 / R107-SEC-M1): CWD and relative CLAUDE.md fail closed."""
+    from unittest.mock import patch
+    from pact_harness.adapters import _antigravity_config as agy_cfg_mod
+    from pact_harness.adapters import antigravity as ag_mod_r105
+    from pact_harness.adapters.antigravity import ClaudeMdSimulationError, RunCommandCwdError
+
+    r105_m1_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        plugin_root=plugin_root(),
+        state_root=tmp_path / "r105-m1-state",
+        warm_worker=False,
+    )
+
     # 17. Cycle 105 (R106-SEC-M1 / R106-SEC-M2 / R106-COD-M1 / R106-COD-N1 /
     #     R106-TEST-B1 / R106-TEST-B3 / R106-TEST-S1 / R106-TEST-S2 /
     #     R106-TEST-S3 / R106-TEST-S6):
@@ -6872,70 +7064,7 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
         state_root=tmp_path / "r106-m2-state",
         warm_worker=False,
     )
-    r106_rel_tool_calls = (
-        {
-            "id": "tc-r106-write-append",
-            "name": "write_file",
-            "args": {"Path": "CLAUDE.md", "Content": "pin line\n", "Append": True},
-        },
-        {
-            "id": "tc-r106-edit-single",
-            "name": "edit_file",
-            "args": {"Path": "CLAUDE.md", "Target": "a", "Replacement": "b"},
-        },
-        {
-            "id": "tc-r106-edit-multi",
-            "name": "edit_file",
-            "args": {
-                "Path": "CLAUDE.md",
-                "Edits": [
-                    {"Target": "a", "Replacement": "b"},
-                    {"Target": "c", "Replacement": "d"},
-                ],
-            },
-        },
-        {
-            "id": "tc-r106-replace-ranged",
-            "name": "replace_file_content",
-            "args": {
-                "TargetFile": "CLAUDE.md",
-                "StartLine": 1,
-                "EndLine": 2,
-                "TargetContent": "a",
-                "ReplacementContent": "b",
-            },
-        },
-        {
-            "id": "tc-r106-replace-unranged",
-            "name": "replace_file_content",
-            "args": {
-                "TargetFile": "CLAUDE.md",
-                "TargetContent": "a",
-                "ReplacementContent": "b",
-            },
-        },
-        {
-            "id": "tc-r106-multi-replace",
-            "name": "multi_replace_file_content",
-            "args": {
-                "TargetFile": "CLAUDE.md",
-                "ReplacementChunks": [
-                    {
-                        "StartLine": 1,
-                        "EndLine": 1,
-                        "TargetContent": "a",
-                        "ReplacementContent": "b",
-                    },
-                    {
-                        "StartLine": 2,
-                        "EndLine": 2,
-                        "TargetContent": "c",
-                        "ReplacementContent": "d",
-                    },
-                ],
-            },
-        },
-    )
+    r106_rel_tool_calls = _r106_relative_claude_md_tool_calls()
     for bad_claude_cwd in (
         "/tmp/repo\udc80",
         "/tmp/repo\n",
@@ -7084,6 +7213,23 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
                 ws_md_frame, r106_pin_cfg, stderr=io.StringIO()
             )
             assert ws_md_deny["decision"] == "deny", (bad_ws_val, ws_md_tc["id"], ws_md_deny)
+
+
+def test_r107_r108_relative_edit_contrasts_and_malformed_cwd_workspace_paths(
+    tmp_path: Path,
+) -> None:
+    """R107-TEST-S2 / R108-COD-B1 / R108-SEC-M1: relative edit contrasts and malformed cwd/workspacePaths."""
+    from unittest.mock import patch
+    from pact_harness.adapters.antigravity import ClaudeMdSimulationError, RunCommandCwdError
+
+    r105_m1_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        plugin_root=plugin_root(),
+        state_root=tmp_path / "r105-m1-state",
+        warm_worker=False,
+    )
+    r106_rel_tool_calls = _r106_relative_claude_md_tool_calls()
 
     # Contrasts for R106-SEC-M2 / R107-SEC-M1 / R107-TEST-S2:
     # valid workspacePaths + omitted/valid cwd, valid absolute cwd overriding bad workspacePaths,
@@ -7449,6 +7595,14 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
         }
     )
     assert r108_valid_tuple_ev.session.cwd == str(tmp_path)
+
+
+def test_r106_stderr_ebadf_neutralization_and_fd_safety(tmp_path: Path) -> None:
+    """R106-SEC-M1 / R106-COD-M1/N1 / R106-TEST-S1: closed-fd stderr neutralization and fd safety."""
+    from unittest.mock import patch
+    from pact_harness.adapters import _antigravity_config as agy_cfg_mod
+
+    r105_sub_env = _r105_subprocess_env()
 
     # 17g. R106-SEC-M1 / R106-COD-M1 / R106-COD-N1 / R106-TEST-S1 (B04):
     # (i) Real subprocess where fd 2 is closed (EBADF) exits rc=0 (not 120) with valid JSON stdout.
@@ -20588,28 +20742,21 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
                 os.chmod(target_p, restore_m)
 
 
-def test_r66_r67_r68_symlink_loop_resolve_nul_identity_and_trailing_space_warm(
-    tmp_path: Path,
-) -> None:
-    """R66-Cold-S2/N1, R67-N1/RN1/RN2, and R68-Cold-RS1: symlink-loop Path.resolve() guards, NUL JSON catches, and trailing-space warm worker reuse."""
+def _make_r66_symlink_loop(parent: Path) -> tuple[Path, Path]:
+    loop_root = parent / "r66-loop"
+    loop_root.mkdir(parents=True, mode=0o700)
+    loop_a = loop_root / "a"
+    loop_b = loop_root / "b"
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+    return loop_root, loop_a
+
+
+def test_r110_python_and_optional_path_lstat_eloop_eacces_parity(tmp_path: Path) -> None:
+    """R110-SEC-L1 / R110-COD-S2 / R110-COD-B1: lstat ELOOP/EACCES parity in config validators."""
     from pact_harness.adapters import antigravity_bridge as bridge_mod
 
-    r29_root = tmp_path / "r66-68"
-    st_board_r29, repo_r29, marker_r29, _team_dir_r29, _board_cfg_r29 = _make_r29_board_team_fixture(r29_root)
-
-    # R66-Cold-S2 / R66-Cold-N1 / proactive Path.resolve() RuntimeError parity:
-    from pact_harness import paths as paths_mod
-    from pact_harness import state_contract as sc_mod
-    from pact_harness.runtime import warm as warm_mod
-
-    r66_loop_root = r29_root / "r66-loop"
-    r66_loop_root.mkdir(mode=0o700)
-    r66_loop_a = r66_loop_root / "a"
-    r66_loop_b = r66_loop_root / "b"
-    r66_loop_a.symlink_to(r66_loop_b)
-    r66_loop_b.symlink_to(r66_loop_a)
-    with pytest.raises((OSError, RuntimeError)):
-        (r66_loop_a / "proj").resolve(strict=True)
+    r66_loop_root, r66_loop_a = _make_r66_symlink_loop(tmp_path)
 
     # R110-SEC-L1 / R110-COD-S2 / R110-COD-B1: _normalize_python_setting and _optional_path
     # probe via os.lstat (failing closed on ELOOP and 0o000 EACCES parents, including under
@@ -20706,6 +20853,13 @@ def test_r66_r67_r68_symlink_loop_resolve_nul_identity_and_trailing_space_warm(
         assert bypass_cfg_err is not None and "invalid --config path:" in bypass_cfg_err
     finally:
         os.chmod(r110_noexec_dir, 0o700)
+
+
+def test_r111_roles_and_team_symlink_eacces_eloop_py314_parity(tmp_path: Path) -> None:
+    """R111-SEC-M2 / R111-SEC-L2: roles/team/bridge fail closed under 0o000 EACCES and ELOOP."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    r66_loop_root, r66_loop_a = _make_r66_symlink_loop(tmp_path)
 
     # R111-SEC-M2 & R111-SEC-L2: _antigravity_roles (_bootstrap_allowed_plugin_roots,
     # _is_bootstrap_read_trigger), _antigravity_team (_is_kimi_legacy_owned), and
@@ -21018,6 +21172,15 @@ def test_r66_r67_r68_symlink_loop_resolve_nul_identity_and_trailing_space_warm(
             except OSError:
                 pass
 
+
+def test_r112_4301_digit_int_and_eloop_eacces_state_warm_guards(tmp_path: Path) -> None:
+    """Cycle 112: >4300-digit integer JSON fail-closed and ELOOP/EACCES state/warm guards."""
+    from unittest import mock as _mock_r111
+    from pact_harness.adapters import _antigravity_team as _ag_team_r111
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    r66_loop_root, r66_loop_a = _make_r66_symlink_loop(tmp_path)
+
     # Cycle 112 regressions & Round r112 mutation kills:
     # COLD-R112-B1, COLD-R112-S2, COLD-R112-N1, R112-TEST-S1, R112-TEST-N2,
     # R112-SEC-L3, R112-SEC-N2, and proactive decode/conformance 4301-digit sweeps.
@@ -21327,6 +21490,38 @@ def test_r66_r67_r68_symlink_loop_resolve_nul_identity_and_trailing_space_warm(
         r112_huge_matrix.write_text(f'{{"schemaVersion":{big_int_4301}}}\n', encoding="utf-8")
         with pytest.raises(_gates_r112.GateMatrixError, match="gate matrix unreadable:"):
             _gates_r112.load_matrix(r112_huge_matrix)
+    finally:
+        for locked_p in r112_chmod_restore:
+            try:
+                os.chmod(locked_p, 0o700)
+            except OSError:
+                pass
+
+
+def test_r113_to_r116_non_pretool_event_state_symlink_and_ping_deadline_guards(
+    tmp_path: Path,
+) -> None:
+    """Cycles 113-116: non-PreToolUse --event safety, state/warm symlink guards, and ping deadlines."""
+    from unittest import mock as _mock_r111
+    from pact_harness.adapters import _antigravity_warm as _ag_warm_r112
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    r66_loop_root, r66_loop_a = _make_r66_symlink_loop(tmp_path)
+    r112_dir = r66_loop_root / "r113-remediation"
+    r112_dir.mkdir(mode=0o700)
+    r112_chmod_restore: list[Path] = []
+    try:
+        big_int_4301 = "9" * 4301
+        r112_ok_root = r112_dir / "ok-plugin"
+        r112_ok_root.mkdir(mode=0o700)
+        r112_sym_target = r112_dir / "sym-target.json"
+        r112_sym_target.write_text("{}\n", encoding="utf-8")
+        r112_sym_json = r112_dir / "sym-state.json"
+        r112_sym_json.symlink_to(r112_sym_target)
+        r112_locked_dir = r112_dir / "locked-000"
+        (r112_locked_dir / "sub").mkdir(parents=True)
+        os.chmod(r112_locked_dir, 0o000)
+        r112_chmod_restore.append(r112_locked_dir)
 
         # (9) COLD-R113-S1: explicit non-PreToolUse --event (PostToolUse / Stop) MUST NOT
         #     emit illegal PreToolUse {"decision":"deny"} when oversized (>8 MiB) or 4301-digit
@@ -21641,6 +21836,26 @@ def test_r66_r67_r68_symlink_loop_resolve_nul_identity_and_trailing_space_warm(
                 os.chmod(locked_p, 0o700)
             except OSError:
                 pass
+
+
+def test_r66_r67_r68_symlink_loop_resolve_nul_identity_and_trailing_space_warm(
+    tmp_path: Path,
+) -> None:
+    """R66-Cold-S2/N1, R67-N1/RN1/RN2, and R68-Cold-RS1: symlink-loop Path.resolve() guards, NUL JSON catches, and trailing-space warm worker reuse."""
+    from pact_harness import paths as paths_mod
+    from pact_harness import state_contract as sc_mod
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+    from pact_harness.runtime import warm as warm_mod
+
+    r29_root = tmp_path / "r66-68"
+    st_board_r29, repo_r29, marker_r29, _team_dir_r29, _board_cfg_r29 = (
+        _make_r29_board_team_fixture(r29_root)
+    )
+
+    # R66-Cold-S2 / R66-Cold-N1 / proactive Path.resolve() RuntimeError parity:
+    _r66_loop_root, r66_loop_a = _make_r66_symlink_loop(r29_root)
+    with pytest.raises((OSError, RuntimeError)):
+        (r66_loop_a / "proj").resolve(strict=True)
 
     # (1) _is_same_session_antigravity_board_team returns None cleanly on symlink-loop cwd
     #     AND on symlink-loop canonical_path in legacy-project.json.
@@ -31602,3 +31817,242 @@ def test_turn_stop_envelope_v2_warm_vs_cold_parity(tmp_path: Path) -> None:
         assert received_requests[0].get("required_capabilities") == ["turn_stop"]
         assert res_u == {"decision": "continue", "reason": "Keep going"}, res_u
         assert "pact-antigravity: turn_stop_unattributed" in err_u.getvalue()
+
+
+def test_default_antigravity_socket_path_rejects_eloop_plugin_root_and_canonicalizes_noncyclic(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """COLD-R117-S2: default_antigravity_socket_path uses resolve_reject_eloop so cyclic symlinks fall back cleanly."""
+    import hashlib
+    from pact_harness.adapters import _antigravity_warm as warm_mod
+
+    state_root = tmp_path / "state"
+    real_plugin = tmp_path / "real-plugin"
+    real_plugin.mkdir()
+    valid_link = tmp_path / "link-plugin"
+    valid_link.symlink_to(real_plugin, target_is_directory=True)
+
+    # Non-cyclic symlink canonicalizes identically to the real directory.
+    assert default_antigravity_socket_path(state_root, valid_link) == (
+        default_antigravity_socket_path(state_root, real_plugin)
+    )
+
+    # Cyclic symlink triggers resolve_reject_eloop -> ELOOP/RuntimeError fallback to normpath(abspath).
+    loop_a = tmp_path / "loop-a"
+    loop_b = tmp_path / "loop-b"
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+
+    seen_eloop: list[Path] = []
+    real_resolve = warm_mod.resolve_reject_eloop
+
+    def _spy_resolve(candidate: Path) -> Path:
+        try:
+            return real_resolve(candidate)
+        except (OSError, RuntimeError, ValueError):
+            seen_eloop.append(candidate)
+            raise
+
+    monkeypatch.setattr(warm_mod, "resolve_reject_eloop", _spy_resolve)
+
+    for loop_candidate in (loop_a, loop_a / "sub"):
+        sock = default_antigravity_socket_path(state_root, loop_candidate)
+        expected_key = os.path.normpath(os.path.abspath(str(loop_candidate)))
+        expected_tag = hashlib.sha256(os.fsencode(expected_key)).hexdigest()[:12]
+        assert sock == warm_mod.harness_state_dir(state_root) / f"ag-{expected_tag}.sock"
+
+    assert seen_eloop == [loop_a, loop_a / "sub"]
+
+    # Fallback normpath(abspath(...)) collapses dot segments deterministically on cyclic paths.
+    assert default_antigravity_socket_path(state_root, loop_a / "x" / ".." / "sub") == (
+        default_antigravity_socket_path(state_root, loop_a / "sub")
+    )
+
+
+def test_spawn_warm_worker_detached_ignores_bool_errno_from_launcher(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """COLD-R117-N2: bool errno from warm launcher must NOT become OSError(EPERM/0, ...)."""
+    import errno as errno_mod
+    from pact_harness.adapters import _antigravity_warm as warm_mod
+
+    state_root = tmp_path / "state"
+    plugin = tmp_path / "plugin"
+    plugin.mkdir()
+    sock = state_root / "pact-harness" / "ag.sock"
+
+    def _make_fake_popen(payload_obj: dict[str, Any], rc: int = 1) -> Any:
+        raw_out = (json.dumps(payload_obj) + "\n").encode("utf-8")
+
+        class _FakeLauncher:
+            def __init__(self, *_a: Any, **_kw: Any) -> None:
+                self.returncode = rc
+
+            def __enter__(self) -> _FakeLauncher:
+                return self
+
+            def __exit__(self, *_a: Any) -> None:
+                return None
+
+            def communicate(
+                self, input: bytes | None = None, timeout: float | None = None
+            ) -> tuple[bytes, None]:
+                return raw_out, None
+
+        return _FakeLauncher
+
+    for bad_bool_errno, msg in ((True, "boom"), (False, "boom-false")):
+        monkeypatch.setattr(
+            warm_mod.subprocess,
+            "Popen",
+            _make_fake_popen({"errno": bad_bool_errno, "error": msg}, rc=1),
+        )
+        with pytest.raises(OSError) as exc_info:
+            warm_mod._spawn_warm_worker_detached(
+                python_exe=sys.executable,
+                plugin_root=plugin,
+                state_root=state_root,
+                socket_path=sock,
+            )
+        assert exc_info.value.errno is None, (bad_bool_errno, exc_info.value)
+        assert str(exc_info.value) == msg
+
+    # Real integer errno continues to populate OSError.errno accurately.
+    monkeypatch.setattr(
+        warm_mod.subprocess,
+        "Popen",
+        _make_fake_popen({"errno": errno_mod.EACCES, "error": "Permission denied"}, rc=1),
+    )
+    with pytest.raises(OSError) as real_errno_exc:
+        warm_mod._spawn_warm_worker_detached(
+            python_exe=sys.executable,
+            plugin_root=plugin,
+            state_root=state_root,
+            socket_path=sock,
+        )
+    assert real_errno_exc.value.errno == errno_mod.EACCES
+
+    # _wait_for_socket_release short-circuits cleanly on non-finite / non-positive waits.
+    for bad_wait in (float("inf"), float("-inf"), float("nan"), 0.0, -1.0):
+        warm_mod._wait_for_socket_release(sock, max_wait_s=bad_wait)
+
+
+def test_roles_state_rejects_nonfinite_and_bool_until_updated_at_and_pinned_at(
+    tmp_path: Path,
+) -> None:
+    """COLD-R117-N2: non-finite/bool until, updatedAt, and pinnedAt never poison spawn windows or pruning."""
+    import math as math_mod
+    from pact_harness.adapters import _antigravity_config as cfg_mod
+    from pact_harness.adapters import _antigravity_roles as roles_mod
+
+    now_ts = 1_700_000_000.0
+
+    # 1) _prune_roles_state drops non-finite, bool, and overflow-int spawnWindows; keeps valid finite.
+    state_win: dict[str, Any] = {
+        "schemaVersion": 1,
+        "sessions": {},
+        "spawnWindows": [
+            {"leadSessionId": "lead-inf", "until": float("inf")},
+            {"leadSessionId": "lead-ninf", "until": float("-inf")},
+            {"leadSessionId": "lead-nan", "until": float("nan")},
+            {"leadSessionId": "lead-true", "until": True},
+            {"leadSessionId": "lead-false", "until": False},
+            {"leadSessionId": "lead-huge", "until": 10**400},
+            {"leadSessionId": "lead-expired", "until": now_ts - 1.0},
+            {"leadSessionId": "lead-valid", "until": now_ts + 5.0},
+        ],
+    }
+    roles_mod._prune_roles_state(state_win, now_ts)
+    assert [w["leadSessionId"] for w in state_win["spawnWindows"]] == ["lead-valid"]
+
+    # 2) _prune_roles_state handles NaN/Infinity/bool/overflow updatedAt deterministically during
+    #    MAX_ROLES_ENTRIES pruning without letting malformed entries evict recent valid sessions.
+    sessions: dict[str, Any] = {
+        f"valid-{i:03d}": {"role": "teammate", "updatedAt": now_ts + float(i)}
+        for i in range(cfg_mod.MAX_ROLES_ENTRIES)
+    }
+    malformed_keys = {
+        "bad-nan": float("nan"),
+        "bad-inf": float("inf"),
+        "bad-ninf": float("-inf"),
+        "bad-true": True,
+        "bad-false": False,
+        "bad-huge": 10**400,
+    }
+    for k, bad_ts in malformed_keys.items():
+        sessions[k] = {"role": "teammate", "updatedAt": bad_ts}
+    state_sess: dict[str, Any] = {
+        "schemaVersion": 1,
+        "sessions": sessions,
+        "spawnWindows": [],
+    }
+    roles_mod._prune_roles_state(state_sess, now_ts)
+    assert len(state_sess["sessions"]) == cfg_mod.MAX_ROLES_ENTRIES
+    assert set(state_sess["sessions"].keys()) == {
+        f"valid-{i:03d}" for i in range(cfg_mod.MAX_ROLES_ENTRIES)
+    }
+
+    # 3) On-disk antigravity-roles.json with Infinity/NaN/true "until" NEVER keeps a spawn window
+    #    open in resolve_conversation_role(), and malformed updatedAt/pinnedAt are healed on write.
+    state_root = tmp_path / "state-roles-n2"
+    state_dir = roles_mod.harness_state_dir(state_root)
+    state_dir.mkdir(parents=True, mode=0o700)
+    os.chmod(state_root, 0o700)
+    os.chmod(state_dir, 0o700)
+    roles_file = roles_mod.roles_state_path(state_root)
+    roles_file.write_text(
+        '{"schemaVersion":1,'
+        '"sessions":{"lead-1":{"role":"lead","agentType":"pact-orchestrator",'
+        '"identitySource":"lead_claim","rootSessionId":"lead-1","rootRoleKey":"lead-1",'
+        '"pinnedAt":Infinity,"updatedAt":NaN,"resolved":true,"bootstrappedSessionInit":true}},'
+        '"spawnWindows":['
+        '{"leadSessionId":"lead-1","until":Infinity},'
+        '{"leadSessionId":"lead-1","until":NaN},'
+        '{"leadSessionId":"lead-1","until":true}'
+        "]}\n",
+        encoding="utf-8",
+    )
+    os.chmod(roles_file, 0o600)
+
+    # Malformed spawn windows do NOT pin a fresh unknown child conversation.
+    role_fresh, agent_fresh, _ = roles_mod.resolve_conversation_role(
+        state_root,
+        session_id="fresh-conv-r117",
+        default_role="unknown",
+        now=now_ts,
+    )
+    assert role_fresh == "unknown"
+    assert agent_fresh is None
+
+    # Reading lead-1 heals its NaN updatedAt to finite now_ts (rather than suppressing refresh).
+    role_lead, _, _ = roles_mod.resolve_conversation_role(
+        state_root,
+        session_id="lead-1",
+        default_role="unknown",
+        now=now_ts,
+    )
+    assert role_lead == "lead"
+    healed_after_read = json.loads(roles_file.read_text(encoding="utf-8"))
+    assert healed_after_read["sessions"]["lead-1"]["updatedAt"] == now_ts
+    assert healed_after_read["spawnWindows"] == []
+
+    # Re-claiming lead-1 heals its Infinity pinnedAt to finite now_ts.
+    roles_mod.claim_lead_role(state_root, session_id="lead-1", now=now_ts + 10.0)
+    healed_after_claim = json.loads(roles_file.read_text(encoding="utf-8"))
+    assert healed_after_claim["sessions"]["lead-1"]["pinnedAt"] == now_ts + 10.0
+    assert math_mod.isfinite(healed_after_claim["sessions"]["lead-1"]["pinnedAt"])
+
+    # record_spawn_window with non-finite or bool window_seconds clamps to finite 0.0 duration.
+    for idx, bad_window_s in enumerate((float("inf"), float("nan"), True)):
+        win_now = now_ts + 20.0 + float(idx)
+        roles_mod.record_spawn_window(
+            state_root,
+            lead_session_id="lead-1",
+            window_seconds=bad_window_s,  # type: ignore[arg-type]
+            now=win_now,
+        )
+        doc = json.loads(roles_file.read_text(encoding="utf-8"))
+        assert len(doc["spawnWindows"]) == 1
+        assert doc["spawnWindows"][0]["until"] == win_now

@@ -2045,18 +2045,53 @@ def test_r56_r57_roundtrip_recovery_and_deep_json_recursion_guards(
             assert "warm worker unreachable:" in str(rst_eval.get("error", "")), rst_eval
 
 
+def _wait_for_warm_socket(
+    sock: Path,
+    *,
+    timeout_s: float = 5.0,
+    clock: Any | None = None,
+) -> None:
+    """Poll until a warm worker's UNIX socket and identity record both exist."""
+    import time
+
+    from pact_harness.runtime.worker_identity import identity_record_path
+
+    now = time.monotonic if clock is None else clock
+    deadline = now() + timeout_s
+    while now() < deadline:
+        if sock.exists() and identity_record_path(sock).exists():
+            return
+        time.sleep(0.01)
+
+
+def _warm_fd_count() -> int | None:
+    """Return open FD count on Linux (/proc/self/fd), or None if procfs is unavailable."""
+    proc_fd = Path("/proc/self/fd")
+    return len(os.listdir(proc_fd)) if proc_fd.is_dir() else None
+
+
+def _make_warm_script_fixture(
+    short_root: Path, name: str = "r111-h1"
+) -> tuple[Path, Path, Path]:
+    """Create an isolated plugin dir containing ok.py and r112_sleeper.py test scripts."""
+    plugin_dir = short_root / name / "plugin"
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    ok_script = plugin_dir / "ok.py"
+    ok_script.write_text("print('r111-ok')\n", encoding="utf-8")
+    sleeper = plugin_dir / "r112_sleeper.py"
+    sleeper.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+    return plugin_dir, ok_script, sleeper
+
 
 def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """R58-C-S1, NIT-R59-01 (M18/M19), R67-Cold-S2, and R67-S1: pre-handle SIGTERM, ping echo, malformed JSON recovery, and cyclic plugin_root."""
+    """R58-C-S1, NIT-R59-01 (M18/M19), R67-Cold-S2, R67-S1, and R110-COD-S1/SEC-N1: pre-handle SIGTERM, ping echo, malformed JSON recovery, and cyclic plugin_root."""
     import gc
     import socket
     import threading
-    import time
 
     from pact_harness.runtime.warm import WarmTransport
-    from pact_harness.runtime.worker_identity import identity_record_path
 
     with tempfile.TemporaryDirectory(prefix="warm-r67-", dir="/tmp") as short_raw:
         short_root = Path(short_raw)
@@ -2106,11 +2141,7 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
             pre_thread = threading.Thread(target=_run_pre_serve, daemon=True)
             pre_thread.start()
             try:
-                dl = time.monotonic() + 5.0
-                while time.monotonic() < dl:
-                    if pre_sig_sock.exists() and identity_record_path(pre_sig_sock).exists():
-                        break
-                    time.sleep(0.01)
+                _wait_for_warm_socket(pre_sig_sock)
                 assert pre_sig_sock.exists(), pre_exc
                 pre_res = WarmTransport(pre_sig_sock).evaluate(
                     {"kind": "tool.pre", "marker": "r58-pre-sigterm"}
@@ -2149,11 +2180,7 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
             post_thread = threading.Thread(target=_run_post_serve, daemon=True)
             post_thread.start()
             try:
-                dl = time.monotonic() + 5.0
-                while time.monotonic() < dl:
-                    if post_sig_sock.exists() and identity_record_path(post_sig_sock).exists():
-                        break
-                    time.sleep(0.01)
+                _wait_for_warm_socket(post_sig_sock)
                 assert post_sig_sock.exists(), post_exc
                 post_res = WarmTransport(post_sig_sock).evaluate({"kind": "tool.pre"})
             finally:
@@ -2205,11 +2232,7 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
             m18_thread.start()
             m18_client = None
             try:
-                dl = time.monotonic() + 5.0
-                while time.monotonic() < dl:
-                    if m18_sock.exists() and identity_record_path(m18_sock).exists():
-                        break
-                    time.sleep(0.01)
+                _wait_for_warm_socket(m18_sock)
                 assert m18_sock.exists(), m18_exc
                 m18_client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 m18_client.settimeout(5.0)
@@ -2243,11 +2266,7 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
         m19_thread.start()
         m19_client = None
         try:
-            dl = time.monotonic() + 5.0
-            while time.monotonic() < dl:
-                if m19_sock.exists() and identity_record_path(m19_sock).exists():
-                    break
-                time.sleep(0.01)
+            _wait_for_warm_socket(m19_sock)
             assert m19_sock.exists(), m19_exc
             m19_client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             m19_client.settimeout(5.0)
@@ -2304,11 +2323,7 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
             s2_thread.start()
             s2_client = None
             try:
-                dl = real_monotonic() + 5.0
-                while real_monotonic() < dl:
-                    if s2_sock.exists() and identity_record_path(s2_sock).exists():
-                        break
-                    time.sleep(0.01)
+                _wait_for_warm_socket(s2_sock, clock=real_monotonic)
                 assert s2_sock.exists(), s2_exc
                 s2_ready.set()
                 s2_client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -2373,6 +2388,15 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
             assert "script is outside the plugin root:" in str(
                 refused.get("launch_error", "")
             ), (bad_script, refused)
+        gc.collect()
+
+
+def test_r111_r112_warm_script_confinement_canonical_resolution_and_error_formatting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R111-SEC-H1, R112-TEST-S2, and R112-TEST-N1: confine script execution to canonical regular files inside plugin_root and format errors consistently."""
+    with tempfile.TemporaryDirectory(prefix="warm-r111-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
 
         # R111-SEC-H1: warm._resolve_script_inside / _inside / _handle confine execution to
         # existing regular files strictly inside plugin_root and pass canonical resolved_script
@@ -2505,16 +2529,29 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
             == "script is outside the plugin root: /outside/not_in_root.py"
         )
 
+
+def test_r112_r114_warm_timeout_validation_wire_inputs_nan_constants_and_idle_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R112-SEC-M1, R113-COD-S1/R114-COD-N2, and R113-SEC-N2: pre-fork timeout_s validation, wire stdin/env validation, post-fork cleanup, non-finite JSON rejection, and idle_timeout_s cap."""
+    import gc
+    import socket
+    import threading
+
+    from pact_harness.runtime.warm import WarmTransport
+
+    with tempfile.TemporaryDirectory(prefix="warm-r112-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+        tree_root = _make_minimal_warm_tree(short_root)
+        monkeypatch.setattr(warm, "warm_import", lambda _hooks_dir: 0)
+        h1_plugin, h1_ok, _h1_sleeper = _make_warm_script_fixture(short_root, "r112")
+
         # R112-SEC-M1: run_forked() validates timeout_s pre-pipe/pre-fork (0 pipes, 0 forks, 0 FD leak),
         # _handle() rejects invalid wire stdin/env/timeout_s, serve() rejects NaN/Infinity/-Infinity
         # via parse_constant, and post-fork errors close all parent FDs and SIGKILL+reap child PID.
         import select as _select_r112
 
-        def _fd_count_r112() -> int | None:
-            proc_fd = Path("/proc/self/fd")
-            return len(os.listdir(proc_fd)) if proc_fd.is_dir() else None
-
-        fds_before_bad_timeout = _fd_count_r112()
+        fds_before_bad_timeout = _warm_fd_count()
         pipe_calls_r112: list[int] = []
         fork_calls_r112: list[int] = []
         real_pipe_r112 = os.pipe
@@ -2565,7 +2602,7 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
                 ), (bad_timeout, wt_bad_t)
         assert pipe_calls_r112 == [] and fork_calls_r112 == []
         if fds_before_bad_timeout is not None:
-            assert _fd_count_r112() == fds_before_bad_timeout
+            assert _warm_fd_count() == fds_before_bad_timeout
 
         # Invalid wire stdin / env types in _handle return clean launch_error without crashing.
         for bad_req, expected_err in (
@@ -2591,7 +2628,7 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
         def _boom_select_r112(*_args: Any, **_kwargs: Any) -> Any:
             raise RuntimeError("r112-boom-select")
 
-        fds_before_post_fork = _fd_count_r112()
+        fds_before_post_fork = _warm_fd_count()
         with monkeypatch.context() as mp_r112_post:
             mp_r112_post.setattr(os, "fork", _capture_fork_r112)
             mp_r112_post.setattr(_select_r112, "select", _boom_select_r112)
@@ -2601,7 +2638,7 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
         with pytest.raises(ChildProcessError):
             os.waitpid(spawned_pids_r112[0], os.WNOHANG)
         if fds_before_post_fork is not None:
-            assert _fd_count_r112() == fds_before_post_fork
+            assert _warm_fd_count() == fds_before_post_fork
 
         # warm.serve() rejects non-finite JSON constants (NaN/Infinity/-Infinity) and keeps serving.
         r112_sock = short_root / "r112-nan.sock"
@@ -2616,11 +2653,7 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
         r112_srv_thread = threading.Thread(target=_run_r112_srv, daemon=True)
         r112_srv_thread.start()
         try:
-            r112_dl = time.monotonic() + 5.0
-            while time.monotonic() < r112_dl:
-                if r112_sock.exists() and identity_record_path(r112_sock).exists():
-                    break
-                time.sleep(0.01)
+            _wait_for_warm_socket(r112_sock)
             assert r112_sock.exists(), r112_srv_err
             for bad_const_raw in (
                 b'{"type":"ping","timeout_s":NaN}\n',
@@ -2661,7 +2694,7 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
         # R113-COD-S1 + R114-COD-N2: warm.serve() enforces MAX_IDLE_TIMEOUT_S pre-bind (0 socket/FD leak
         # on huge floats) and consistently reports <= 86400s across bool/type/overflow/range errors.
         assert warm.MAX_IDLE_TIMEOUT_S == 86400.0
-        fds_before_idle = _fd_count_r112()
+        fds_before_idle = _warm_fd_count()
         for bad_idle in (
             True,
             "5",
@@ -2678,12 +2711,34 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
                 warm.serve(bad_idle_sock, tree_root, idle_timeout_s=bad_idle)  # type: ignore[arg-type]
             assert not bad_idle_sock.exists()
         if fds_before_idle is not None:
-            assert _fd_count_r112() == fds_before_idle
+            assert _warm_fd_count() == fds_before_idle
+
+        # R113-SEC-N2: _handle() rejects non-str env keys or values without coercing or leaking values.
+        for bad_env_map in ({"K": 123}, {"SECRET_TOK": None}, {1: "val"}, {"A": ["x"]}):
+            h_bad_env = warm._handle({"script": str(h1_ok), "env": bad_env_map}, h1_plugin)
+            assert h_bad_env["exit"] is None
+            assert "invalid env: keys and values must be strings" in str(
+                h_bad_env.get("launch_error", "")
+            ), (bad_env_map, h_bad_env)
+            assert "SECRET_TOK" not in str(h_bad_env.get("launch_error", ""))
+        gc.collect()
+
+
+def test_r113_r114_run_forked_nonblocking_stdin_mux_and_sigterm_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R113-SEC-L2, R114-TEST-S1, R113-COD-N1, and R113-SEC-L3: non-blocking stdin/stdout multiplexing and child/FD/tempfile cleanup on SystemExit."""
+    import time
+
+    with tempfile.TemporaryDirectory(prefix="warm-r113-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+        h1_plugin, _h1_ok, h1_sleeper = _make_warm_script_fixture(short_root, "r113")
+        real_fork_r112 = os.fork
 
         # R113-SEC-L2: run_forked() multiplexes non-blocking stdin writes with stdout/stderr reads
         # inside the deadline-bounded select() loop (>64 KiB pipe buffer never deadlocks).
         big_stdin_payload = b"X" * (256 * 1024)
-        fds_before_mux = _fd_count_r112()
+        fds_before_mux = _warm_fd_count()
         t0_stall = time.monotonic()
         res_stall_big = warm.run_forked(h1_sleeper, big_stdin_payload, env={}, timeout_s=0.3)
         elapsed_stall = time.monotonic() - t0_stall
@@ -2691,7 +2746,7 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
         assert res_stall_big["exit"] is None
         assert elapsed_stall < 2.0, elapsed_stall
         if fds_before_mux is not None:
-            assert _fd_count_r112() == fds_before_mux
+            assert _warm_fd_count() == fds_before_mux
 
         h1_stdout_first = h1_plugin / "r113_stdout_first.py"
         h1_stdout_first.write_text(
@@ -2712,7 +2767,7 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
         assert res_stdout_first["stdout"].startswith(b"O" * (128 * 1024))
         assert res_stdout_first["stdout"].endswith(f"LEN={len(big_stdin_payload)}\n".encode("ascii"))
         if fds_before_mux is not None:
-            assert _fd_count_r112() == fds_before_mux
+            assert _warm_fd_count() == fds_before_mux
 
         # R114-TEST-S1: kill surviving mutant C31-M12-warm-nonblock-stdin (deleting os.set_blocking(in_w, False)).
         # Child drains 4096 bytes (freeing >= PIPE_BUF so select() marks in_w writable) then sleeps 30s;
@@ -2733,7 +2788,7 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
         assert res_partial_big["exit"] is None, res_partial_big
         assert elapsed_partial < 2.0, elapsed_partial
         if fds_before_mux is not None:
-            assert _fd_count_r112() == fds_before_mux
+            assert _warm_fd_count() == fds_before_mux
 
         # R113-COD-N1: run_forked() closes all remaining child+parent FDs and kills+reaps child
         # even if SystemExit (SIGTERM) lands during the initial child_fds close loop.
@@ -2754,7 +2809,7 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
                 raise SystemExit(0)
             real_close_r113(fd)
 
-        fds_before_child_close = _fd_count_r112()
+        fds_before_child_close = _warm_fd_count()
         with monkeypatch.context() as mp_r113_close:
             mp_r113_close.setattr(os, "fork", _capture_fork_r113_close)
             mp_r113_close.setattr(os, "close", _sigterm_on_first_close)
@@ -2764,7 +2819,7 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
         with pytest.raises(ChildProcessError):
             os.waitpid(spawned_child_close_pids[0], os.WNOHANG)
         if fds_before_child_close is not None:
-            assert _fd_count_r112() == fds_before_child_close
+            assert _warm_fd_count() == fds_before_child_close
 
         # R113-SEC-L3: _fork_call() kills+reaps child and unlinks temp file on SystemExit mid-poll.
         fc_spawned_pids: list[int] = []
@@ -2796,14 +2851,20 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
             os.waitpid(fc_spawned_pids[0], os.WNOHANG)
         assert not Path(fc_created_paths[0]).exists()
 
-        # R113-SEC-N2: _handle() rejects non-str env keys or values without coercing or leaking values.
-        for bad_env_map in ({"K": 123}, {"SECRET_TOK": None}, {1: "val"}, {"A": ["x"]}):
-            h_bad_env = warm._handle({"script": str(h1_ok), "env": bad_env_map}, h1_plugin)
-            assert h_bad_env["exit"] is None
-            assert "invalid env: keys and values must be strings" in str(
-                h_bad_env.get("launch_error", "")
-            ), (bad_env_map, h_bad_env)
-            assert "SECRET_TOK" not in str(h_bad_env.get("launch_error", ""))
+
+def test_r114_r115_warm_transport_frame_cap_trickle_deadline_and_broken_pipe_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R114-SEC-L3 and R115-SEC-L2/COD-N2: WarmTransport._roundtrip enforces MAX_FRAME_BYTES and cumulative deadlines on normal and BrokenPipe stale-tree recovery reads."""
+    import gc
+    import socket
+    import threading
+    import time
+
+    from pact_harness.runtime.warm import WarmTransport
+
+    with tempfile.TemporaryDirectory(prefix="warm-r114-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
 
         # R114-SEC-L3: WarmTransport._roundtrip() caps cumulative response bytes at MAX_FRAME_BYTES
         # and refreshes per-recv timeout against the cumulative deadline across trickled chunks.
@@ -2995,6 +3056,17 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
         finally:
             t_rec_over.join(timeout=3.0)
             r115_rec_over_srv.close()
+        gc.collect()
+
+
+def test_r114_r115_run_forked_closed_stdio_fd_relocation_in_fresh_subprocess() -> None:
+    """R114-SEC-N1 and R115-TEST-S1: run_forked() relocates child pipe FDs in {0, 1, 2} cleanly when stdio FDs are closed pre-fork."""
+    import gc
+
+    with tempfile.TemporaryDirectory(prefix="warm-r114-fd-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+        h1_plugin = short_root / "r114-stdio" / "plugin"
+        h1_plugin.mkdir(parents=True)
 
         # R114-SEC-N1 + R115-TEST-S1: run_forked() relocates child pipe FDs in {0, 1, 2} above 2
         # before dup2/close so stdin/stdout/stderr and launch_w work cleanly even when FDs 0/1/2

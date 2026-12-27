@@ -8,7 +8,8 @@ Summary: Validates MCP tool arguments against strict JSON schemas and routes
          ``"kimi-code"``, ``"mcp"`` including its ``"generic"`` alias, or
          ``None``; raises ``BoardError("invalid_namespace", ...)`` for other
          adapters).
-Used by: pact_harness.mcp.tools (TOOL_DEFINITIONS, call_tool).
+Used by: pact_harness.mcp.tools (TOOL_DEFINITIONS, call_tool),
+         pact_harness.mcp.server (board_supported_for_adapter, BOARD_TOOL_NAMES).
 """
 
 from __future__ import annotations
@@ -343,11 +344,19 @@ _ADAPTER_BOARD_NAMESPACES: Mapping[str | None, str] = {
 }
 
 
+def board_supported_for_adapter(adapter_id: str | None) -> bool:
+    """Return True iff ``adapter_id`` resolves to a supported MCP board namespace."""
+    canonical: Any = (
+        normalize_adapter_id(adapter_id) if isinstance(adapter_id, str) else adapter_id
+    )
+    return (canonical is None or isinstance(canonical, str)) and (
+        canonical in _ADAPTER_BOARD_NAMESPACES
+    )
+
+
 def _board_namespace(options: Any) -> str:
     adapter_id = _normalized_adapter_id(options)
-    if (adapter_id is not None and not isinstance(adapter_id, str)) or (
-        adapter_id not in _ADAPTER_BOARD_NAMESPACES
-    ):
+    if not board_supported_for_adapter(adapter_id):
         safe_adapter = _scrub_json_surrogates(adapter_id)
         raise BoardError(
             "invalid_namespace",

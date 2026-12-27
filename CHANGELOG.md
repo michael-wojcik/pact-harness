@@ -12,7 +12,7 @@
 
 - **Warm-worker, identity & cross-Python launch hardening.** Adds plugin-root-scoped warm socket hashing (`ag-<sha256(resolved_plugin_root)[:12]>.sock` with legacy `antigravity.sock` fallback), deterministic worker identity checks, and cross-Python launch validation across `pact_harness.runtime`.
 - **DSH `~//x` containment parity.** Hardens `adapters/dsh/lib/forge_readiness.js` against `~//x` path traversal spellings with focused regression coverage in `adapters/dsh/test/forge_readiness.test.js`.
-- **Conformance matrices & `pact doctor --adapter antigravity`.** Ships all 5 validated Antigravity JSON artifacts under `docs/conformance/antigravity-*.json` (claim, gate, parity, tool-catalog, witness-bindings), updates `docs/architecture/abi.md`, `docs/state-contract.md`, and `README.md`, and synchronizes the Tier-2 current-tree census (`P8_COLLECTED = 2909`) without altering frozen historical evidence or archived PR #64/65/66/67 records.
+- **Conformance matrices & `pact doctor --adapter antigravity`.** Ships all 5 validated Antigravity JSON artifacts under `docs/conformance/antigravity-*.json` (claim, gate, parity, tool-catalog, witness-bindings), updates `docs/architecture/abi.md`, `docs/state-contract.md`, and `README.md`, and synchronizes the Tier-2 current-tree census (`P8_COLLECTED = 2953`) without altering frozen historical evidence or archived PR #64/65/66/67 records.
 - **Release-lane Python 3.12 framing portability.** Guards `http.client.HTTPResponse.begin()` in `tools/release_lane.py` on patched CPython 3.12 (`conflicting Content-Length` backport) so leading-zero equivalent lengths normalize and true conflicts remain permanent `ReleaseError`.
 
 ## v0.12.4: Explicit real-installed-host boundary evidence lane

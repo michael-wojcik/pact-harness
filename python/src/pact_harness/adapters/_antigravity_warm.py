@@ -172,7 +172,7 @@ def default_antigravity_socket_path(
     """
     if plugin_root is not None:
         try:
-            resolved_plugin_key = str(Path(plugin_root).resolve())
+            resolved_plugin_key = str(resolve_reject_eloop(Path(plugin_root)))
         except (OSError, RuntimeError, ValueError):
             try:
                 resolved_plugin_key = os.path.normpath(
@@ -955,7 +955,7 @@ def _spawn_warm_worker_detached(
     if launcher_rc != 0 or "error" in info:
         err_msg = str(info.get("error") or f"launcher exited {launcher_rc}")
         err_no = info.get("errno")
-        if isinstance(err_no, int):
+        if isinstance(err_no, int) and not isinstance(err_no, bool):
             raise OSError(err_no, err_msg)
         raise OSError(err_msg)
     raw_pid = info.get("pid")
@@ -977,7 +977,9 @@ def _wait_for_socket_release(
     previous_inode: tuple[int, int] | None = None,
 ) -> None:
     """Wait briefly for an exiting warm worker to unlink or rotate ``socket_path`` (R56-C-B1)."""
-    deadline = time.monotonic() + max(max_wait_s, 0.0)
+    if not math.isfinite(max_wait_s) or max_wait_s <= 0:
+        return
+    deadline = time.monotonic() + max_wait_s
     while time.monotonic() < deadline:
         try:
             cur_st = os.lstat(str(socket_path))

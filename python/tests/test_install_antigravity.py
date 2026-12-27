@@ -3628,30 +3628,29 @@ def test_f01_copy_skill_tree_rejects_escaping_symlink_in_unwrapped_skill(tmp_pat
         _copy_skill_tree(src_skill, tmp_path / "dst-escape")
 
 
-def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
-    tmp_path: Path,
-) -> None:
-    """F-02 & REM-01: scripts/pact-hook.py mirrors load_bridge_config() fail-closed rules, redacts secrets/controls, honors --config, and peeks stdin when --event omitted."""
-    from pact_harness.install.antigravity import _render_hook_shim
+class _F02BrokenShimHarness:
+    """Isolated broken-import pact-hook.py shim workspace for F-02 tests."""
 
-    plugin_dir = tmp_path / "broken-plugin"
-    (plugin_dir / "scripts").mkdir(parents=True)
-    shim_path = plugin_dir / "scripts" / "pact-hook.py"
-    shim_path.write_text(_render_hook_shim(None), encoding="utf-8")
-    shim_path.chmod(0o755)
-    config_path = plugin_dir / CONFIG_NAME
+    def __init__(self, tmp_path: Path) -> None:
+        self.plugin_dir = tmp_path / "broken-plugin"
+        (self.plugin_dir / "scripts").mkdir(parents=True)
+        shim_path = self.plugin_dir / "scripts" / "pact-hook.py"
+        shim_path.write_text(_render_hook_shim(None), encoding="utf-8")
+        shim_path.chmod(0o755)
+        self.config_path = self.plugin_dir / CONFIG_NAME
 
-    broken_pkg_root = tmp_path / "broken-src"
-    (broken_pkg_root / "pact_harness").mkdir(parents=True)
-    broken_init = broken_pkg_root / "pact_harness" / "__init__.py"
-    broken_init.write_text(
-        'raise ImportError("simulated broken pact_harness\\nsecond line")\n',
-        encoding="utf-8",
-    )
-    broken_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-    broken_env["PYTHONPATH"] = str(broken_pkg_root)
+        broken_pkg_root = tmp_path / "broken-src"
+        (broken_pkg_root / "pact_harness").mkdir(parents=True)
+        self.broken_init = broken_pkg_root / "pact_harness" / "__init__.py"
+        self.broken_init.write_text(
+            'raise ImportError("simulated broken pact_harness\\nsecond line")\n',
+            encoding="utf-8",
+        )
+        self.broken_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        self.broken_env["PYTHONPATH"] = str(broken_pkg_root)
 
-    def _invoke(
+    def invoke(
+        self,
         event: str | None = "PreToolUse",
         *,
         extra_args: list[str] | None = None,
@@ -3671,14 +3670,24 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
             input=stdin_text,
             capture_output=True,
             text=True,
-            cwd=str(plugin_dir),
-            env=broken_env,
+            cwd=str(self.plugin_dir),
+            env=self.broken_env,
             timeout=15,
         )
         assert proc.returncode == 0, f"expected exit 0, got {proc.returncode}: {proc.stderr}"
         line = proc.stdout.strip()
         assert "\n" not in line, f"stdout must be single-line JSON: {proc.stdout!r}"
         return proc.returncode, json.loads(line), proc.stderr
+
+
+def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
+    tmp_path: Path,
+) -> None:
+    """F-02 & REM-01: scripts/pact-hook.py mirrors load_bridge_config() fail-closed rules, redacts secrets/controls, honors --config, and peeks stdin when --event omitted."""
+    shim = _F02BrokenShimHarness(tmp_path)
+    config_path = shim.config_path
+    broken_init = shim.broken_init
+    _invoke = shim.invoke
 
     # 1) Default shadow + enforceGates=["git_commit_check"] -> PreToolUse DENY (both --event and --event=)
     config_path.write_text(
@@ -3859,13 +3868,25 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
             assert sensitive_val not in text, f"unredacted secret in {channel_name}: {text!r}"
             assert "[REDACTED]" in text, f"missing [REDACTED] marker in {channel_name}: {text!r}"
 
-    # 11) R101-SEC-B1: broken-import startup exception containing "\ud800" fails closed
-    # at exit 0 with valid JSON deny and \ufffd under both UTF-8 and ASCII stdout,
-    # and _antigravity_hook_shim._emit() falls back to ensure_ascii=True on ASCII stdout.
-    import io
+
+def test_f02_hook_shim_surrogates_ascii_stdout_and_fallback_exceptions(
+    tmp_path: Path,
+) -> None:
+    """R101-SEC-B1 / R102-TST-S2 / R103-SEC-B1 / R104: pure-stdlib hook shim scrubs lone surrogates under UTF-8 and strict ASCII stdout/stderr, fails closed on surrogate config/CLI paths and fallback exceptions, and rejects surrogateescape paths."""
     from unittest import mock
 
     from pact_harness.install import _antigravity_hook_shim as shim_mod
+
+    shim = _F02BrokenShimHarness(tmp_path)
+    plugin_dir = shim.plugin_dir
+    config_path = shim.config_path
+    broken_init = shim.broken_init
+    broken_env = shim.broken_env
+    _invoke = shim.invoke
+
+    # 11) R101-SEC-B1: broken-import startup exception containing "\ud800" fails closed
+    # at exit 0 with valid JSON deny and \ufffd under both UTF-8 and ASCII stdout,
+    # and _antigravity_hook_shim._emit() falls back to ensure_ascii=True on ASCII stdout.
 
     config_path.write_text(json.dumps({"mode": "enforce"}), encoding="utf-8")
     broken_init.write_text(
@@ -4121,14 +4142,23 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
     ):
         assert shim_mod._valid_python_setting(sys.executable) is False
 
+
+def test_f02_hook_shim_eloop_enotdir_and_eacces_path_hardening(
+    tmp_path: Path,
+) -> None:
+    """R110-SEC-M1 / R110-COD-B1 / R110-TEST-B1 / R110-SEC-L1 / R110-COD-S2 / R111-SEC-N1: standalone shim _resolve_reject_eloop matches paths._realpath_allow_missing_fallback byte-for-byte, enforces 40-hop ELOOP and EACCES/ENOTDIR fail-closed across shim validators."""
+    import errno as _errno_r111
+    import inspect as _inspect_r111
+    from unittest import mock
+
+    from pact_harness.install import _antigravity_hook_shim as shim_mod
+
     # (c2) R110-SEC-M1 / R110-COD-B1 / R110-TEST-B1 / R110-SEC-L1 / R110-COD-S2 / R111-SEC-N1:
     #      standalone shim _resolve_reject_eloop is unified with paths.py (no _NATIVE_ALLOW_MISSING
     #      split), matches paths._realpath_allow_missing_fallback byte-for-byte, enforces
     #      _MAX_SYMLINK_HOPS=40 and missing/../locked_0000/.. EACCES, and hardens
     #      _valid_python_setting, _is_symlink_strict, _safe_expand_config_path,
     #      _validate_cli_overrides, _valid_optional_path, and _stdlib_pretooluse_enforced.
-    import errno as _errno_r111
-    import inspect as _inspect_r111
 
     assert not hasattr(shim_mod, "_NATIVE_ALLOW_MISSING")
     assert shim_mod._MAX_SYMLINK_HOPS == paths._MAX_SYMLINK_HOPS == 40
@@ -4418,6 +4448,21 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
     finally:
         os.chmod(r110_noaccess_shim, 0o700)
 
+
+def test_f02_hook_shim_broken_pipe_ebadf_and_shared_stderr_fd_resilience(
+    tmp_path: Path,
+) -> None:
+    """R104-COD-N1 / R105-COD-B1 / R106-SEC-M1 / R107-SEC-L1: BrokenPipeError, closed stderr pipe, EBADF fd 2, shared stdout/stderr pipe fd, and Python-closed sys.stderr never abort fail-closed PreToolUse deny JSON emission."""
+    from unittest import mock
+
+    from pact_harness.install import _antigravity_hook_shim as shim_mod
+
+    shim = _F02BrokenShimHarness(tmp_path)
+    plugin_dir = shim.plugin_dir
+    config_path = shim.config_path
+    broken_init = shim.broken_init
+    broken_env = shim.broken_env
+
     # (d) R104-COD-N1: BrokenPipeError on sys.stderr.write (both primary write and ASCII fallback)
     #     must NEVER abort fail-closed PreToolUse deny JSON emission on stdout.
     config_path.write_text(json.dumps({"mode": "enforce"}) + "\n", encoding="utf-8")
@@ -4602,6 +4647,47 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
             if pipe_w >= 0:
                 os.close(pipe_w)
             os.close(pipe_r)
+
+    # End-to-end startup failure via scripts/pact-hook.py with Python-closed sys.stderr -> rc=0 + valid JSON deny
+    broken_init.write_text(
+        'raise ImportError("simulated broken pact_harness r107 closed py stderr")\n',
+        encoding="utf-8",
+    )
+    proc_closed_py_stderr = subprocess.run(
+        [
+            sys.executable,
+            "-P",
+            "-c",
+            (
+                "import runpy, sys; "
+                "sys.stderr.close(); "
+                "sys.argv = ['./scripts/pact-hook.py', '--event', 'PreToolUse']; "
+                "runpy.run_path('./scripts/pact-hook.py', run_name='__main__')"
+            ),
+        ],
+        input=b"{}",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=str(plugin_dir),
+        env=broken_env,
+        timeout=15,
+    )
+    assert proc_closed_py_stderr.returncode == 0, (
+        f"expected rc=0 with Python-closed sys.stderr, got {proc_closed_py_stderr.returncode}; "
+        f"stderr={proc_closed_py_stderr.stderr!r}"
+    )
+    closed_py_line = proc_closed_py_stderr.stdout.decode("utf-8").strip()
+    assert "\n" not in closed_py_line, closed_py_line
+    closed_py_doc = json.loads(closed_py_line)
+    assert closed_py_doc["decision"] == "deny", closed_py_doc
+    assert closed_py_doc["reason"].startswith("PACT harness unavailable:"), closed_py_doc
+
+
+def test_f02_hook_shim_write_stderr_best_effort_stream_edge_cases() -> None:
+    """R106-COD-M1 / R106-COD-N1 / COLD-R106-S1 / R107-SEC-L1 / R108-TEST-S3: _write_stderr_best_effort guards protected stdin/stdout/low/bool fds, devnull_fd == fd, Python-closed streams, non-callable/missing flush, and odd fileno errors."""
+    from unittest import mock
+
+    from pact_harness.install import _antigravity_hook_shim as shim_mod
 
     class _FailingFdStream:
         def __init__(self, fd_val: object) -> None:
@@ -4922,36 +5008,6 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
     finally:
         os.close(odd_pipe_w)
         os.close(odd_pipe_r)
-
-    # End-to-end startup failure via scripts/pact-hook.py with Python-closed sys.stderr -> rc=0 + valid JSON deny
-    proc_closed_py_stderr = subprocess.run(
-        [
-            sys.executable,
-            "-P",
-            "-c",
-            (
-                "import runpy, sys; "
-                "sys.stderr.close(); "
-                "sys.argv = ['./scripts/pact-hook.py', '--event', 'PreToolUse']; "
-                "runpy.run_path('./scripts/pact-hook.py', run_name='__main__')"
-            ),
-        ],
-        input=b"{}",
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        cwd=str(plugin_dir),
-        env=broken_env,
-        timeout=15,
-    )
-    assert proc_closed_py_stderr.returncode == 0, (
-        f"expected rc=0 with Python-closed sys.stderr, got {proc_closed_py_stderr.returncode}; "
-        f"stderr={proc_closed_py_stderr.stderr!r}"
-    )
-    closed_py_line = proc_closed_py_stderr.stdout.decode("utf-8").strip()
-    assert "\n" not in closed_py_line, closed_py_line
-    closed_py_doc = json.loads(closed_py_line)
-    assert closed_py_doc["decision"] == "deny", closed_py_doc
-    assert closed_py_doc["reason"].startswith("PACT harness unavailable:"), closed_py_doc
 
 
 def test_f07_workspace_install_is_portable_with_no_machine_local_paths(tmp_path: Path) -> None:
@@ -7309,12 +7365,62 @@ def test_r41_c_s1_preserved_config_rejects_trailing_space_symlinks_relative_stat
     assert reset_after_r41.state_root is None
     assert reset_after_r41.warm_socket is None
 
-    # R111-SEC-M1 / R111-ARCH-N2: _assert_not_symlink, _assert_absent_or_real_dir,
-    # _assert_absent_or_non_dir_file, _preflight_destination_entries, preflight_install_destination,
-    # _audit_wrapped_skill_target, and _has_symlink_ancestor_within fail closed on 0000/ELOOP
-    # with ZERO partial writes even when Path.is_symlink/exists/is_dir return False (Py3.14).
+
+def _py314_under_root_false(root: Path, orig_fn):
+    """Simulate Python 3.14 Path.is_*/exists returning False under root."""
+
+    def _wrapped(self: Path) -> bool:
+        try:
+            if self == root or self.is_relative_to(root):
+                return False
+        except ValueError:
+            pass
+        return orig_fn(self)
+
+    return _wrapped
+
+
+def _make_r112_synthetic_plugin_src(root: Path) -> Path:
+    """Build a self-contained synthetic plugin source tree with optional subtrees."""
+    src_plugin = root / "src-plugin"
+    (src_plugin / "hooks" / "sub").mkdir(parents=True)
+    (src_plugin / "hooks" / "hooks.json").write_text('{"hooks":{}}\n', encoding="utf-8")
+    (src_plugin / "hooks" / "sub" / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (src_plugin / ".claude-plugin").mkdir(parents=True)
+    (src_plugin / ".claude-plugin" / "plugin.json").write_text(
+        '{"name":"pact","version":"1.0.0"}\n', encoding="utf-8"
+    )
+    (src_plugin / "agents").mkdir(parents=True)
+    (src_plugin / "agents" / "pact-orchestrator.md").write_text(
+        "---\nname: pact-orchestrator\ndescription: Orch\n---\nBody\n", encoding="utf-8"
+    )
+    (src_plugin / "commands").mkdir(parents=True)
+    (src_plugin / "commands" / "demo.md").write_text(
+        "---\nname: demo\ndescription: Demo cmd\n---\nRun demo\n", encoding="utf-8"
+    )
+    (src_plugin / "protocols" / "sub").mkdir(parents=True)
+    (src_plugin / "protocols" / "sub" / "proto.md").write_text("# Proto\n", encoding="utf-8")
+    (src_plugin / "reference").mkdir(parents=True)
+    (src_plugin / "reference" / "ref.md").write_text("# Ref\n", encoding="utf-8")
+    (src_plugin / "skills" / "demo-skill" / "references").mkdir(parents=True)
+    (src_plugin / "skills" / "demo-skill" / "SKILL.md").write_text(
+        "---\nname: demo-skill\ndescription: Demo skill\n---\n" + ("word " * 6000) + "\n",
+        encoding="utf-8",
+    )
+    (src_plugin / "skills" / "demo-skill" / "references" / "extra.md").write_text(
+        "# Extra\n", encoding="utf-8"
+    )
+    return src_plugin
+
+
+def test_r111_sec_m1_fs_preflight_and_audit_fail_closed_under_py314_mocks(
+    tmp_path: Path,
+) -> None:
+    """R111-SEC-M1 / R111-ARCH-N2: _assert_not_symlink, _assert_absent_or_real_dir, _assert_absent_or_non_dir_file, _preflight_destination_entries, preflight_install_destination, _audit_wrapped_skill_target, and _has_symlink_ancestor_within fail closed on 0000/ELOOP with ZERO partial writes under Py3.14 mocks."""
     from unittest import mock as _mock_r111
     from pact_harness.install import _antigravity_fs as _ag_fs_r111
+
+    source = pin_plugin_root()
 
     r111_root = tmp_path / "r111-sec-m1"
     r111_root.mkdir(mode=0o700)
@@ -7424,15 +7530,7 @@ def test_r41_c_s1_preserved_config_rejects_trailing_space_symlinks_relative_stat
         _orig_is_dir_r111 = Path.is_dir
 
         def _py314_dest_false(orig_fn):
-            def _wrapped(self: Path) -> bool:
-                try:
-                    if self == r111_dest or self.is_relative_to(r111_dest):
-                        return False
-                except ValueError:
-                    pass
-                return orig_fn(self)
-
-            return _wrapped
+            return _py314_under_root_false(r111_dest, orig_fn)
 
         # (a) destination itself is mode 0000 -> preflight & install fail with zero writes
         r111_before_names = sorted(p.name for p in r111_dest.iterdir())
@@ -7517,80 +7615,31 @@ def test_r41_c_s1_preserved_config_rejects_trailing_space_symlinks_relative_stat
         finally:
             os.chmod(r111_cmd_refs, 0o755)
 
-    # R112-SEC-M2 (subsuming R112-ARCH-N2 & R112-COD-S1): fail-closed os.lstat preflight across
-    # nested destination subtrees (protocols/sub, skills/<name>, skills/<name>/references, agents,
-    # hooks, skills), optional source subtrees (protocols, reference, hooks/sub, agents, commands,
-    # .claude-plugin, skills, skills/<name>, skills/<name>/references), and symmetric
-    # _audit_wrapped_skill_target(is_command=False/True) under Py3.12 & Py3.14-simulated mocks
-    # with ZERO partial writes on disk.
-    r112_root = tmp_path / "r112-sec-m2"
+        # Empty chmod 0000 destination subdir with no tracked entries still fails closed via _assert_dir_searchable
+        r112_empty_locked = r111_dest / "hooks"
+        r112_empty_locked.mkdir(exist_ok=True)
+        os.chmod(r112_empty_locked, 0o000)
+        try:
+            with pytest.raises(AntigravityInstallError, match="is invalid"):
+                preflight_install_destination(scope="global", antigravity_home=r111_agy)
+        finally:
+            os.chmod(r112_empty_locked, 0o755)
+            r112_empty_locked.rmdir()
+
+
+def test_r112_sec_m2_audit_wrapped_skill_target_symmetric_fail_closed_under_py314_mocks(
+    tmp_path: Path,
+) -> None:
+    """R112-SEC-M2 / R112-ARCH-N2 / R112-COD-S1: _audit_wrapped_skill_target(is_command=False/True) fails closed symmetrically on skill_dir ELOOP/EACCES and references ELOOP/EACCES/foreign symlink/non-dir under Py3.14 mocks while allowing owned legacy vendored references symlinks."""
+    from unittest import mock as _mock_r111
+    from pact_harness.install import _antigravity_fs as _ag_fs_r111
+
+    r112_root = tmp_path / "r112-sec-m2-audit"
     r112_root.mkdir(mode=0o700)
     r112_loop_a = r112_root / "loop_a"
     r112_loop_b = r112_root / "loop_b"
     r112_loop_a.symlink_to(r112_loop_b)
     r112_loop_b.symlink_to(r112_loop_a)
-
-    # Build a self-contained synthetic plugin source tree with optional subtrees
-    r112_src = r112_root / "src-plugin"
-    (r112_src / "hooks" / "sub").mkdir(parents=True)
-    (r112_src / "hooks" / "hooks.json").write_text('{"hooks":{}}\n', encoding="utf-8")
-    (r112_src / "hooks" / "sub" / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
-    (r112_src / ".claude-plugin").mkdir(parents=True)
-    (r112_src / ".claude-plugin" / "plugin.json").write_text(
-        '{"name":"pact","version":"1.0.0"}\n', encoding="utf-8"
-    )
-    (r112_src / "agents").mkdir(parents=True)
-    (r112_src / "agents" / "pact-orchestrator.md").write_text(
-        "---\nname: pact-orchestrator\ndescription: Orch\n---\nBody\n", encoding="utf-8"
-    )
-    (r112_src / "commands").mkdir(parents=True)
-    (r112_src / "commands" / "demo.md").write_text(
-        "---\nname: demo\ndescription: Demo cmd\n---\nRun demo\n", encoding="utf-8"
-    )
-    (r112_src / "protocols" / "sub").mkdir(parents=True)
-    (r112_src / "protocols" / "sub" / "proto.md").write_text("# Proto\n", encoding="utf-8")
-    (r112_src / "reference").mkdir(parents=True)
-    (r112_src / "reference" / "ref.md").write_text("# Ref\n", encoding="utf-8")
-    (r112_src / "skills" / "demo-skill" / "references").mkdir(parents=True)
-    (r112_src / "skills" / "demo-skill" / "SKILL.md").write_text(
-        "---\nname: demo-skill\ndescription: Demo skill\n---\n" + ("word " * 6000) + "\n",
-        encoding="utf-8",
-    )
-    (r112_src / "skills" / "demo-skill" / "references" / "extra.md").write_text(
-        "# Extra\n", encoding="utf-8"
-    )
-
-    r112_agy = r112_root / "agy-home"
-    r112_inst = install_antigravity(
-        r112_src,
-        scope="global",
-        antigravity_home=r112_agy,
-        include_mcp=False,
-        include_skills=True,
-        mode="shadow",
-    )
-    r112_dest = r112_inst.plugin_dir
-    r112_manifest = r112_dest / MANIFEST_NAME
-    r112_orig_manifest = r112_manifest.read_bytes()
-    r112_orig_cfg = r112_inst.config_path.read_bytes()
-    assert (r112_dest / "protocols" / "sub" / "proto.md").is_file()
-    assert (r112_dest / "skills" / "demo-skill" / "references" / "full.md").is_file()
-
-    _orig_is_sym_r112 = Path.is_symlink
-    _orig_exists_r112 = Path.exists
-    _orig_is_dir_r112 = Path.is_dir
-    _orig_is_file_r112 = Path.is_file
-
-    def _py314_under_r112_false(orig_fn):
-        def _wrapped(self: Path) -> bool:
-            try:
-                if self == r112_root or self.is_relative_to(r112_root):
-                    return False
-            except ValueError:
-                pass
-            return orig_fn(self)
-
-        return _wrapped
 
     # (d) _audit_wrapped_skill_target(is_command=False & True) symmetric fail-closed on
     #     skill_dir ELOOP/EACCES and references ELOOP/EACCES/foreign symlink/non-dir under Py3.14 mocks.
@@ -7698,6 +7747,46 @@ def test_r41_c_s1_preserved_config_rejects_trailing_space_symlinks_relative_stat
     finally:
         os.chmod(r112_ws_locked, 0o700)
         os.chmod(r112_ws_refs_locked / "references", 0o700)
+
+
+def test_r112_sec_m2_nested_dest_and_source_subtrees_fail_closed_under_py314_mocks(
+    tmp_path: Path,
+) -> None:
+    """R112-SEC-M2 / R112-ARCH-N2 / R112-COD-S1: fail-closed os.lstat preflight across nested destination subtrees and optional source subtrees (chmod 0000 & ELOOP) with ZERO partial writes on disk under Py3.12 and Py3.14 mocks."""
+    from unittest import mock as _mock_r111
+    from pact_harness.install import _antigravity_fs as _ag_fs_r111
+
+    r112_root = tmp_path / "r112-sec-m2"
+    r112_root.mkdir(mode=0o700)
+    r112_loop_a = r112_root / "loop_a"
+    r112_loop_b = r112_root / "loop_b"
+    r112_loop_a.symlink_to(r112_loop_b)
+    r112_loop_b.symlink_to(r112_loop_a)
+
+    r112_src = _make_r112_synthetic_plugin_src(r112_root)
+    r112_agy = r112_root / "agy-home"
+    r112_inst = install_antigravity(
+        r112_src,
+        scope="global",
+        antigravity_home=r112_agy,
+        include_mcp=False,
+        include_skills=True,
+        mode="shadow",
+    )
+    r112_dest = r112_inst.plugin_dir
+    r112_manifest = r112_dest / MANIFEST_NAME
+    r112_orig_manifest = r112_manifest.read_bytes()
+    r112_orig_cfg = r112_inst.config_path.read_bytes()
+    assert (r112_dest / "protocols" / "sub" / "proto.md").is_file()
+    assert (r112_dest / "skills" / "demo-skill" / "references" / "full.md").is_file()
+
+    _orig_is_sym_r112 = Path.is_symlink
+    _orig_exists_r112 = Path.exists
+    _orig_is_dir_r112 = Path.is_dir
+    _orig_is_file_r112 = Path.is_file
+
+    def _py314_under_r112_false(orig_fn):
+        return _py314_under_root_false(r112_root, orig_fn)
 
     # (e) Destination nested subtrees chmod 0000 & ELOOP fail closed in preflight_install_destination
     #     and install_antigravity with ZERO partial writes (both naturally and under Py3.14 mocks).
@@ -7808,17 +7897,6 @@ def test_r41_c_s1_preserved_config_rejects_trailing_space_symlinks_relative_stat
             assert r112_manifest.read_bytes() == r112_orig_manifest, r112_lock_label
             assert r112_inst.config_path.read_bytes() == r112_orig_cfg, r112_lock_label
 
-        # Empty chmod 0000 destination subdir with no tracked entries still fails closed via _assert_dir_searchable
-        r112_empty_locked = r111_dest / "hooks"
-        r112_empty_locked.mkdir(exist_ok=True)
-        os.chmod(r112_empty_locked, 0o000)
-        try:
-            with pytest.raises(AntigravityInstallError, match="is invalid"):
-                preflight_install_destination(scope="global", antigravity_home=r111_agy)
-        finally:
-            os.chmod(r112_empty_locked, 0o755)
-            r112_empty_locked.rmdir()
-
         # (f) Optional source subtrees chmod 0000 & ELOOP fail closed in preflight_install_destination
         #     with ZERO writes on a fresh destination (both naturally and under Py3.14 mocks).
         r112_fresh_agy = r112_root / "agy-fresh-src-fail"
@@ -7890,11 +7968,30 @@ def test_r41_c_s1_preserved_config_rejects_trailing_space_symlinks_relative_stat
             r112_src_bak.rename(r112_src_el_path)
         assert not (r112_root / "agy-fresh-eloop-fail").exists(), r112_src_el_label
 
-    # R113-SEC-L1 / R113-ARCH-N2: _rewrite_bundled_doc_links() and _retarget_split_skill_anchors()
-    # use strict _is_real_dir_strict/_is_real_file_strict helpers (zero bare Path.is_*/exists calls),
-    # so Py3.14 EACCES/ELOOP consistently raises AntigravityInstallError across every guarded check.
+
+def test_r113_sec_l1_render_link_rewrite_and_retarget_strict_lstat_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """R113-SEC-L1 / R113-ARCH-N2: _rewrite_bundled_doc_links() and _retarget_split_skill_anchors() use strict _is_real_dir_strict/_is_real_file_strict helpers so Py3.14 EACCES/ELOOP consistently raises AntigravityInstallError across every guarded check."""
     import errno as _errno_r113
+    from unittest import mock as _mock_r111
     from pact_harness.install import _antigravity_render as _ag_render_r113
+
+    r112_root = tmp_path / "r113-sec-l1"
+    r112_root.mkdir(mode=0o700)
+    r112_loop_a = r112_root / "loop_a"
+    r112_loop_b = r112_root / "loop_b"
+    r112_loop_a.symlink_to(r112_loop_b)
+    r112_loop_b.symlink_to(r112_loop_a)
+    r112_src = _make_r112_synthetic_plugin_src(r112_root)
+
+    _orig_is_sym_r112 = Path.is_symlink
+    _orig_exists_r112 = Path.exists
+    _orig_is_dir_r112 = Path.is_dir
+    _orig_is_file_r112 = Path.is_file
+
+    def _py314_under_r112_false(orig_fn):
+        return _py314_under_root_false(r112_root, orig_fn)
 
     r113_root = r112_root / "r113-render-lstat"
     r113_root.mkdir(mode=0o700)
@@ -16627,12 +16724,46 @@ def test_r45_c_s3_n2_rerender_wrapped_stub_no_depth3_links_and_outline_commonmar
         assert "WITHHELD:" not in skill_stub, full_ref.parent.parent.name
 
 
+def _write_preserved_warm_socket_cfg(
+    config_path: Path,
+    base_cfg: dict[str, object],
+    ws_path: Path,
+    *,
+    state_root: Path | None = None,
+    warm_worker: bool | None = None,
+) -> None:
+    """Write a preserved pact-config.json with warmSocket and optional stateRoot/warmWorker."""
+    cfg = dict(base_cfg)
+    cfg["warmSocket"] = str(ws_path)
+    if state_root is not None:
+        cfg["stateRoot"] = str(state_root)
+    else:
+        cfg.pop("stateRoot", None)
+    if warm_worker is not None:
+        cfg["warmWorker"] = warm_worker
+    else:
+        cfg.pop("warmWorker", None)
+    config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+
+def _short_unix_socket_tmpdir_base() -> str | None:
+    """Keep AF_UNIX socket test directories under the OS sun_path length limit."""
+    import tempfile
+
+    return (
+        "/tmp"
+        if len(tempfile.gettempdir()) > 40 and Path("/tmp").is_dir() and os.access("/tmp", os.W_OK)
+        else None
+    )
+
+
 def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_orchestrator_count(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """R46-C-S1 / R46-C-N1 / R46-C-N3: enforce absolute warmSocket/pluginRoot + warmSocket leaf/parent symlinks across installer & pure-stdlib shim, prevent orphaned command full-skill.md, and compute rules orchestrator_count dynamically."""
+    """R46-C-S1 / R46-C-N1 / R46-C-N3: enforce absolute warmSocket in installer, prevent orphaned command full-skill.md, and compute rules orchestrator_count and coverage counts dynamically."""
     from pact_harness.install.antigravity import (
+        _compute_coverage_counts,
         _remove_owned_command_skill,
         _render_rules_md,
         _retarget_split_skill_anchors,
@@ -16642,7 +16773,6 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
     fake_home = tmp_path / "r46-home"
     (fake_home / "real-sub").mkdir(parents=True, mode=0o700)
     (fake_home / "real-sub").chmod(0o700)
-    (fake_home / "real-plugin").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(fake_home))
 
     work_dir = tmp_path / "r46-cwd"
@@ -16670,13 +16800,226 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
     persisted_cfg = json.loads(reinstalled.config_path.read_text(encoding="utf-8"))
     assert persisted_cfg["warmSocket"] == str(fake_home / "real-sub" / "custom.sock")
 
-    # 1b) COLD-R107-S1 / R108-SEC-M3 / COLD-R108-S1 / R108-TEST-B1 / R108-TEST-B3:
-    #     preserved warmSocket preflight & reinstall 1:1 parity with runtime _validate_warm_socket
+    # 3) R46-C-N1: Owned command skill wrapping fails closed on pre-existing symlink/dir at
+    #    references/full.md (or symlinked references/) with ZERO orphaned references/full-skill.md,
+    #    and clean wrap writes references/full.md + removes cleanly with zero orphans.
+    def _build_borderline_cmd_tree(root: Path) -> tuple[Path, Path]:
+        (root / "skills" / "target-split" / "references").mkdir(parents=True)
+        (root / "skills" / "target-split" / "SKILL.md").write_text(
+            "---\nname: target-split\ndescription: Target\n---\n\n# Target\n\nStub.\n",
+            encoding="utf-8",
+        )
+        (root / "skills" / "target-split" / "references" / "full.md").write_text(
+            "# Target\n\n## Long Anchor Target\n\nDetails.\n",
+            encoding="utf-8",
+        )
+        cmd_dir = root / "skills" / "cmd-border"
+        cmd_dir.mkdir(parents=True)
+        prefix = (
+            "---\nname: cmd-border\ndescription: Borderline command\n---\n\n"
+            "# Command Border\n\nSee [anchor](../target-split/SKILL.md#long-anchor-target).\n\n"
+        )
+        pad_len = MAX_SKILL_BODY_BYTES - len(prefix.encode("utf-8")) - 2
+        cmd_skill_md = cmd_dir / "SKILL.md"
+        cmd_skill_md.write_text(prefix + ("a" * pad_len) + "\n", encoding="utf-8")
+        assert len(cmd_skill_md.read_text(encoding="utf-8").encode("utf-8")) == MAX_SKILL_BODY_BYTES - 1
+        return cmd_dir, cmd_skill_md
+
+    # Case A: symlink at references/full.md
+    sym_root = tmp_path / "r46-n1-sym-full"
+    cmd_dir_sym, cmd_md_sym = _build_borderline_cmd_tree(sym_root)
+    (cmd_dir_sym / "references").mkdir()
+    outside_target = tmp_path / "r46-n1-outside.md"
+    outside_target.write_text("outside\n", encoding="utf-8")
+    (cmd_dir_sym / "references" / "full.md").symlink_to(outside_target)
+    with pytest.raises(AntigravityInstallError, match="symlink"):
+        _retarget_split_skill_anchors(
+            sym_root,
+            wrapped_skill_refs={"target-split": "references/full.md"},
+            owned_md_files=[cmd_md_sym],
+            owned_skill_names={"target-split", "cmd-border"},
+            command_skill_names={"cmd-border"},
+        )
+    assert not (cmd_dir_sym / "references" / "full-skill.md").exists()
+
+    # Case B: directory at references/full.md
+    dir_root = tmp_path / "r46-n1-dir-full"
+    cmd_dir_dir, cmd_md_dir = _build_borderline_cmd_tree(dir_root)
+    (cmd_dir_dir / "references" / "full.md").mkdir(parents=True)
+    with pytest.raises(AntigravityInstallError, match="directory"):
+        _retarget_split_skill_anchors(
+            dir_root,
+            wrapped_skill_refs={"target-split": "references/full.md"},
+            owned_md_files=[cmd_md_dir],
+            owned_skill_names={"target-split", "cmd-border"},
+            command_skill_names={"cmd-border"},
+        )
+    assert not (cmd_dir_dir / "references" / "full-skill.md").exists()
+
+    # Case C: symlink at references/ directory itself
+    refs_sym_root = tmp_path / "r46-n1-refs-sym"
+    cmd_dir_rs, cmd_md_rs = _build_borderline_cmd_tree(refs_sym_root)
+    refs_target_dir = tmp_path / "r46-n1-real-dir"
+    refs_target_dir.mkdir()
+    (cmd_dir_rs / "references").symlink_to(refs_target_dir, target_is_directory=True)
+    with pytest.raises(AntigravityInstallError, match="symlink"):
+        _retarget_split_skill_anchors(
+            refs_sym_root,
+            wrapped_skill_refs={"target-split": "references/full.md"},
+            owned_md_files=[cmd_md_rs],
+            owned_skill_names={"target-split", "cmd-border"},
+            command_skill_names={"cmd-border"},
+        )
+    assert not (refs_target_dir / "full-skill.md").exists()
+
+    # Case D: clean wrap writes strictly references/full.md and removes with zero orphans
+    clean_root = tmp_path / "r46-n1-clean"
+    cmd_dir_ok, cmd_md_ok = _build_borderline_cmd_tree(clean_root)
+    wrapped_cmds: list[str] = []
+    _retarget_split_skill_anchors(
+        clean_root,
+        wrapped_skill_refs={"target-split": "references/full.md"},
+        owned_md_files=[cmd_md_ok],
+        owned_skill_names={"target-split", "cmd-border"},
+        command_skill_names={"cmd-border"},
+        wrapped_command_skills=wrapped_cmds,
+    )
+    assert wrapped_cmds == ["cmd-border"]
+    assert (cmd_dir_ok / "references" / "full.md").is_file()
+    assert not (cmd_dir_ok / "references" / "full-skill.md").exists()
+    assert len(cmd_md_ok.read_text(encoding="utf-8").encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+    cleanup_notes: list[str] = []
+    assert _remove_owned_command_skill(cmd_dir_ok, cleanup_notes) is True
+    assert not cmd_dir_ok.exists()
+    assert cleanup_notes == []
+
+    # 4) R46-C-N3 / R49-C-N3 / R50-C-N3 / NIT-R50-02: _render_rules_md computes orchestrator_count & singular/plural dynamically
+    for a_cnt, s_cnt, c_cnt, v_cnt, expected_phrase, expected_step3 in (
+        (
+            13,
+            12,
+            12,
+            20,
+            "13 agents (1 orchestrator + 12 specialists), 32 skills, bundled",
+            "3. Delegate implementation to the 12 specialist subagents\n",
+        ),
+        (
+            5,
+            5,
+            12,
+            20,
+            "5 agents (0 orchestrators + 5 specialists), 32 skills, bundled",
+            "3. Delegate implementation to the 5 specialist subagents\n",
+        ),
+        (
+            5,
+            3,
+            12,
+            20,
+            "5 agents (2 orchestrators + 3 specialists), 32 skills, bundled",
+            "3. Delegate implementation to the 3 specialist subagents\n",
+        ),
+        (
+            2,
+            1,
+            1,
+            0,
+            "2 agents (1 orchestrator + 1 specialist), 1 skill, bundled",
+            "3. Delegate implementation to the 1 specialist subagent\n",
+        ),
+        (
+            1,
+            0,
+            0,
+            1,
+            "1 agent (1 orchestrator + 0 specialists), 1 skill, bundled",
+            "3. Delegate implementation to the 0 specialist subagents\n",
+        ),
+        (
+            1,
+            0,
+            0,
+            0,
+            "1 agent (1 orchestrator + 0 specialists), 0 skills, bundled",
+            "3. Delegate implementation to the 0 specialist subagents\n",
+        ),
+    ):
+        rendered = _render_rules_md(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="unknown",
+            include_mcp=True,
+            coverage_counts=(21, 8, 29, 25, 10, 35),
+            agent_count=a_cnt,
+            specialist_count=s_cnt,
+            command_count=c_cnt,
+            vendored_skill_count=v_cnt,
+            workflow_commands=("pact-bootstrap", "pact-orchestrate"),
+        )
+        assert expected_phrase in rendered, (a_cnt, s_cnt, c_cnt, v_cnt, rendered)
+        assert expected_step3 in rendered, (a_cnt, s_cnt, rendered)
+        assert len(rendered.encode("utf-8")) <= MAX_RULE_BYTES
+        if c_cnt == 1 and v_cnt == 0:
+            assert "remaining 1 compiled PACT workflow as slash commands" in rendered
+            assert "1 bundled skill (0 copied vendored + 1 compiled command)" in rendered
+    singular_cov = _render_rules_md(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="unknown",
+        include_mcp=True,
+        coverage_counts=(1, 1, 1, 1, 0, 1, 1),
+        agent_count=2,
+        specialist_count=1,
+        command_count=0,
+        vendored_skill_count=1,
+        workflow_commands=(),
+    )
+    assert (
+        "(static capability applicability: 1 run / 1 disable across 1 vendored hook module; "
+        "1 distinct runtime-reachable module across 1 of 1 registration, 0 declared unsupported)"
+    ) in singular_cov
+    assert "1 bundled skill (1 copied vendored + 0 compiled commands)" in singular_cov
+    # COLD-R105-N1: _compute_coverage_counts returns 7-tuple (21 run / 8 disable / 29 modules /
+    # 25 reachable regs / 10 unsupported regs / 35 total regs / 20 distinct reachable modules),
+    # and _render_rules_md accepts both 7-tuple and backward-compatible 6-tuple forms.
+    live_cov = _compute_coverage_counts(pin_plugin_root())
+    assert live_cov == (21, 8, 29, 25, 10, 35, 20), live_cov
+    live_rules = _render_rules_md(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="unknown",
+        include_mcp=True,
+        coverage_counts=live_cov,
+    )
+    assert (
+        "(static capability applicability: 21 run / 8 disable across 29 vendored hook modules; "
+        "20 distinct runtime-reachable modules across 25 of 35 registrations, 10 declared unsupported)"
+    ) in live_rules
+    assert len(live_rules.encode("utf-8")) <= MAX_RULE_BYTES
+    legacy_six_rules = _render_rules_md(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="unknown",
+        include_mcp=True,
+        coverage_counts=(21, 8, 29, 25, 10, 35),
+    )
+    assert (
+        "(static capability applicability: 21 run / 8 disable across 29 vendored hook modules; "
+        "25 of 35 registrations reachable, 10 declared unsupported)"
+    ) in legacy_six_rules
+    assert len(legacy_six_rules.encode("utf-8")) <= MAX_RULE_BYTES
+
+
+def test_r46_c_s1_preserved_warm_socket_fs_and_env_runtime_parity(
+    tmp_path: Path,
+) -> None:
+    """COLD-R107-S1 / R108-SEC-M3 / COLD-R108-S1 / R108-TEST-B1 / COLD-R110-N4: preserved warmSocket preflight & reinstall 1:1 parity with runtime _validate_warm_socket for filesystem/mode/env/state_root checks, positive contrasts, and reset=True."""
     import contextlib as _contextlib
     import socket as _socket
     import tempfile as _tempfile
     from unittest import mock as _mock
 
+    source = pin_plugin_root()
     s1_agy_home = tmp_path / "r107-s1-agy"
     s1_installed = install_antigravity(
         source, antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
@@ -16689,25 +17032,16 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
         state_root: Path | None = None,
         warm_worker: bool | None = None,
     ) -> None:
-        s1_cfg = dict(s1_base_cfg)
-        s1_cfg["warmSocket"] = str(ws_path)
-        if state_root is not None:
-            s1_cfg["stateRoot"] = str(state_root)
-        else:
-            s1_cfg.pop("stateRoot", None)
-        if warm_worker is not None:
-            s1_cfg["warmWorker"] = warm_worker
-        else:
-            s1_cfg.pop("warmWorker", None)
-        s1_installed.config_path.write_text(json.dumps(s1_cfg, indent=2) + "\n", encoding="utf-8")
+        _write_preserved_warm_socket_cfg(
+            s1_installed.config_path,
+            s1_base_cfg,
+            ws_path,
+            state_root=state_root,
+            warm_worker=warm_worker,
+        )
 
-    s1_tmp_dir_base = (
-        "/tmp"
-        if len(_tempfile.gettempdir()) > 40 and Path("/tmp").is_dir() and os.access("/tmp", os.W_OK)
-        else None
-    )
     with (
-        _tempfile.TemporaryDirectory(prefix="ag-s1-", dir=s1_tmp_dir_base) as s1_tmp_str,
+        _tempfile.TemporaryDirectory(prefix="ag-s1-", dir=_short_unix_socket_tmpdir_base()) as s1_tmp_str,
         _contextlib.ExitStack() as s1_stack,
     ):
         s1_tmp = Path(s1_tmp_str)
@@ -16981,6 +17315,99 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
                 include_skills=False,
                 include_mcp=False,
             )
+
+        # Positive contrasts: 0o700 custom parent (non-existent leaf & real 0o600 socket),
+        # missing parent dir, legacy 0o755 pact-harness parent with warmWorker=True
+        # (non-existent leaf & real 0o600 socket), and non-symlink subdir under state_root
+        s1_sr_real = s1_state_root / "realdir" / "leaf"
+        s1_sr_real.mkdir(parents=True)
+        (s1_state_root / "realdir").chmod(0o700)
+        s1_sr_real.chmod(0o700)
+        for good_ws, good_sr in (
+            (s1_priv_dir / "absent.sock", None),
+            (s1_good_sock, None),
+            (s1_tmp / "not-created-yet" / "worker.sock", None),
+            (s1_ph_755 / "absent.sock", None),
+            (s1_ph_sock, None),
+            (s1_sr_real / "worker.sock", s1_state_root),
+        ):
+            _write_s1_ws(good_ws, state_root=good_sr)
+            preflight_install_destination(
+                scope="global", antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
+            )
+            ok_res = install_antigravity(
+                source, antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
+            )
+            assert ok_res.warm_socket == good_ws, good_ws
+
+        # Reinstall with reset=True clears an invalid preserved warmSocket cleanly
+        _write_s1_ws(s1_custom_755 / "worker.sock")
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=s1_agy_home,
+            reset=True,
+            include_skills=False,
+            include_mcp=False,
+        )
+        reset_res = install_antigravity(
+            source,
+            antigravity_home=s1_agy_home,
+            reset=True,
+            include_skills=False,
+            include_mcp=False,
+        )
+        assert reset_res.warm_socket is None
+
+
+def test_r46_c_s1_preserved_warm_socket_mocked_stat_unpinned_state_root_and_workspace_discard(
+    tmp_path: Path,
+) -> None:
+    """R108-TEST-B3 / WRM-LEG-01 / R109-COD-B2 / R109-ARCH-S3 / R109-SEC-L1 / R02-BLK-02: preserved warmSocket mocked parent/leaf stat/fstat TOCTOU and special mode bits, legacy pact-harness socket special bits, unpinned stateRoot resolution, invalid PACT_HOME fail-closed, and workspace discard contrast."""
+    import contextlib as _contextlib
+    import socket as _socket
+    import tempfile as _tempfile
+    from unittest import mock as _mock
+
+    source = pin_plugin_root()
+    s1_agy_home = tmp_path / "r108-s1-agy"
+    s1_installed = install_antigravity(
+        source, antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
+    )
+    s1_base_cfg = json.loads(s1_installed.config_path.read_text(encoding="utf-8"))
+
+    def _write_s1_ws(
+        ws_path: Path,
+        *,
+        state_root: Path | None = None,
+        warm_worker: bool | None = None,
+    ) -> None:
+        _write_preserved_warm_socket_cfg(
+            s1_installed.config_path,
+            s1_base_cfg,
+            ws_path,
+            state_root=state_root,
+            warm_worker=warm_worker,
+        )
+
+    with (
+        _tempfile.TemporaryDirectory(prefix="ag-s1-", dir=_short_unix_socket_tmpdir_base()) as s1_tmp_str,
+        _contextlib.ExitStack() as s1_stack,
+    ):
+        s1_tmp = Path(s1_tmp_str)
+        os.chmod(s1_tmp, 0o700)
+
+        s1_priv_dir = s1_tmp / "priv"
+        s1_priv_dir.mkdir(mode=0o700)
+        s1_priv_dir.chmod(0o700)
+        s1_good_sock = s1_priv_dir / "good.sock"
+        s1_ph_755 = s1_tmp / "legph" / "pact-harness"
+        s1_ph_755.mkdir(parents=True)
+        s1_ph_755.chmod(0o755)
+        s1_ph_sock = s1_ph_755 / "leg.sock"
+        for sp in (s1_good_sock, s1_ph_sock):
+            srv = s1_stack.enter_context(_socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM))
+            srv.bind(str(sp))
+            os.chmod(sp, 0o600)
 
         # (8) R108-TEST-B3 (INS-06,07,18,19): Mocked parent (os.fstat) and leaf (os.stat with dir_fd)
         #     checks for foreign st_uid, non-directory TOCTOU, OSError, and ALL 3 special mode bits
@@ -17315,47 +17742,15 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
         assert "warmSocket" not in s1_ws_re_cfg
         assert "stateRoot" not in s1_ws_re_cfg
 
-        # Positive contrasts: 0o700 custom parent (non-existent leaf & real 0o600 socket),
-        # missing parent dir, legacy 0o755 pact-harness parent with warmWorker=True
-        # (non-existent leaf & real 0o600 socket), and non-symlink subdir under state_root
-        s1_sr_real = s1_state_root / "realdir" / "leaf"
-        s1_sr_real.mkdir(parents=True)
-        (s1_state_root / "realdir").chmod(0o700)
-        s1_sr_real.chmod(0o700)
-        for good_ws, good_sr in (
-            (s1_priv_dir / "absent.sock", None),
-            (s1_good_sock, None),
-            (s1_tmp / "not-created-yet" / "worker.sock", None),
-            (s1_ph_755 / "absent.sock", None),
-            (s1_ph_sock, None),
-            (s1_sr_real / "worker.sock", s1_state_root),
-        ):
-            _write_s1_ws(good_ws, state_root=good_sr)
-            preflight_install_destination(
-                scope="global", antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
-            )
-            ok_res = install_antigravity(
-                source, antigravity_home=s1_agy_home, include_skills=False, include_mcp=False
-            )
-            assert ok_res.warm_socket == good_ws, good_ws
 
-        # Reinstall with reset=True clears an invalid preserved warmSocket cleanly
-        _write_s1_ws(s1_custom_755 / "worker.sock")
-        preflight_install_destination(
-            scope="global",
-            antigravity_home=s1_agy_home,
-            reset=True,
-            include_skills=False,
-            include_mcp=False,
-        )
-        reset_res = install_antigravity(
-            source,
-            antigravity_home=s1_agy_home,
-            reset=True,
-            include_skills=False,
-            include_mcp=False,
-        )
-        assert reset_res.warm_socket is None
+def test_r46_c_s1_pure_stdlib_shim_warm_socket_and_plugin_root_validation(
+    tmp_path: Path,
+) -> None:
+    """R46-C-S1: pure-stdlib hook shim under broken import rejects relative warmSocket/pluginRoot and leaf/immediate-parent symlinks on warmSocket across mode='off' and mode='shadow' enforceGates=[], while allowing valid absolute paths, ~/..., and R19-B1(b) mount symlinks."""
+    fake_home = tmp_path / "r46-home"
+    (fake_home / "real-sub").mkdir(parents=True, mode=0o700)
+    (fake_home / "real-sub").chmod(0o700)
+    (fake_home / "real-plugin").mkdir(parents=True)
 
     # 2) R46-C-S1 (Pure-stdlib shim under broken import): reject relative warmSocket/pluginRoot
     #    and leaf/immediate-parent symlinks on warmSocket across mode="off" & mode="shadow"
@@ -17516,215 +17911,6 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
             assert "simulated broken pact_harness" in proc.stderr, (mode_tag, label, proc.stderr)
             out = json.loads(proc.stdout.strip())
             assert out == {"decision": "allow"}, (mode_tag, label, out)
-
-    # 3) R46-C-N1: Owned command skill wrapping fails closed on pre-existing symlink/dir at
-    #    references/full.md (or symlinked references/) with ZERO orphaned references/full-skill.md,
-    #    and clean wrap writes references/full.md + removes cleanly with zero orphans.
-    def _build_borderline_cmd_tree(root: Path) -> tuple[Path, Path]:
-        (root / "skills" / "target-split" / "references").mkdir(parents=True)
-        (root / "skills" / "target-split" / "SKILL.md").write_text(
-            "---\nname: target-split\ndescription: Target\n---\n\n# Target\n\nStub.\n",
-            encoding="utf-8",
-        )
-        (root / "skills" / "target-split" / "references" / "full.md").write_text(
-            "# Target\n\n## Long Anchor Target\n\nDetails.\n",
-            encoding="utf-8",
-        )
-        cmd_dir = root / "skills" / "cmd-border"
-        cmd_dir.mkdir(parents=True)
-        prefix = (
-            "---\nname: cmd-border\ndescription: Borderline command\n---\n\n"
-            "# Command Border\n\nSee [anchor](../target-split/SKILL.md#long-anchor-target).\n\n"
-        )
-        pad_len = MAX_SKILL_BODY_BYTES - len(prefix.encode("utf-8")) - 2
-        cmd_skill_md = cmd_dir / "SKILL.md"
-        cmd_skill_md.write_text(prefix + ("a" * pad_len) + "\n", encoding="utf-8")
-        assert len(cmd_skill_md.read_text(encoding="utf-8").encode("utf-8")) == MAX_SKILL_BODY_BYTES - 1
-        return cmd_dir, cmd_skill_md
-
-    # Case A: symlink at references/full.md
-    sym_root = tmp_path / "r46-n1-sym-full"
-    cmd_dir_sym, cmd_md_sym = _build_borderline_cmd_tree(sym_root)
-    (cmd_dir_sym / "references").mkdir()
-    outside_target = tmp_path / "r46-n1-outside.md"
-    outside_target.write_text("outside\n", encoding="utf-8")
-    (cmd_dir_sym / "references" / "full.md").symlink_to(outside_target)
-    with pytest.raises(AntigravityInstallError, match="symlink"):
-        _retarget_split_skill_anchors(
-            sym_root,
-            wrapped_skill_refs={"target-split": "references/full.md"},
-            owned_md_files=[cmd_md_sym],
-            owned_skill_names={"target-split", "cmd-border"},
-            command_skill_names={"cmd-border"},
-        )
-    assert not (cmd_dir_sym / "references" / "full-skill.md").exists()
-
-    # Case B: directory at references/full.md
-    dir_root = tmp_path / "r46-n1-dir-full"
-    cmd_dir_dir, cmd_md_dir = _build_borderline_cmd_tree(dir_root)
-    (cmd_dir_dir / "references" / "full.md").mkdir(parents=True)
-    with pytest.raises(AntigravityInstallError, match="directory"):
-        _retarget_split_skill_anchors(
-            dir_root,
-            wrapped_skill_refs={"target-split": "references/full.md"},
-            owned_md_files=[cmd_md_dir],
-            owned_skill_names={"target-split", "cmd-border"},
-            command_skill_names={"cmd-border"},
-        )
-    assert not (cmd_dir_dir / "references" / "full-skill.md").exists()
-
-    # Case C: symlink at references/ directory itself
-    refs_sym_root = tmp_path / "r46-n1-refs-sym"
-    cmd_dir_rs, cmd_md_rs = _build_borderline_cmd_tree(refs_sym_root)
-    (cmd_dir_rs / "references").symlink_to(real_dir, target_is_directory=True)
-    with pytest.raises(AntigravityInstallError, match="symlink"):
-        _retarget_split_skill_anchors(
-            refs_sym_root,
-            wrapped_skill_refs={"target-split": "references/full.md"},
-            owned_md_files=[cmd_md_rs],
-            owned_skill_names={"target-split", "cmd-border"},
-            command_skill_names={"cmd-border"},
-        )
-    assert not (real_dir / "full-skill.md").exists()
-
-    # Case D: clean wrap writes strictly references/full.md and removes with zero orphans
-    clean_root = tmp_path / "r46-n1-clean"
-    cmd_dir_ok, cmd_md_ok = _build_borderline_cmd_tree(clean_root)
-    wrapped_cmds: list[str] = []
-    _retarget_split_skill_anchors(
-        clean_root,
-        wrapped_skill_refs={"target-split": "references/full.md"},
-        owned_md_files=[cmd_md_ok],
-        owned_skill_names={"target-split", "cmd-border"},
-        command_skill_names={"cmd-border"},
-        wrapped_command_skills=wrapped_cmds,
-    )
-    assert wrapped_cmds == ["cmd-border"]
-    assert (cmd_dir_ok / "references" / "full.md").is_file()
-    assert not (cmd_dir_ok / "references" / "full-skill.md").exists()
-    assert len(cmd_md_ok.read_text(encoding="utf-8").encode("utf-8")) <= MAX_SKILL_BODY_BYTES
-    cleanup_notes: list[str] = []
-    assert _remove_owned_command_skill(cmd_dir_ok, cleanup_notes) is True
-    assert not cmd_dir_ok.exists()
-    assert cleanup_notes == []
-
-    # 4) R46-C-N3 / R49-C-N3 / R50-C-N3 / NIT-R50-02: _render_rules_md computes orchestrator_count & singular/plural dynamically
-    for a_cnt, s_cnt, c_cnt, v_cnt, expected_phrase, expected_step3 in (
-        (
-            13,
-            12,
-            12,
-            20,
-            "13 agents (1 orchestrator + 12 specialists), 32 skills, bundled",
-            "3. Delegate implementation to the 12 specialist subagents\n",
-        ),
-        (
-            5,
-            5,
-            12,
-            20,
-            "5 agents (0 orchestrators + 5 specialists), 32 skills, bundled",
-            "3. Delegate implementation to the 5 specialist subagents\n",
-        ),
-        (
-            5,
-            3,
-            12,
-            20,
-            "5 agents (2 orchestrators + 3 specialists), 32 skills, bundled",
-            "3. Delegate implementation to the 3 specialist subagents\n",
-        ),
-        (
-            2,
-            1,
-            1,
-            0,
-            "2 agents (1 orchestrator + 1 specialist), 1 skill, bundled",
-            "3. Delegate implementation to the 1 specialist subagent\n",
-        ),
-        (
-            1,
-            0,
-            0,
-            1,
-            "1 agent (1 orchestrator + 0 specialists), 1 skill, bundled",
-            "3. Delegate implementation to the 0 specialist subagents\n",
-        ),
-        (
-            1,
-            0,
-            0,
-            0,
-            "1 agent (1 orchestrator + 0 specialists), 0 skills, bundled",
-            "3. Delegate implementation to the 0 specialist subagents\n",
-        ),
-    ):
-        rendered = _render_rules_md(
-            mode="shadow",
-            enforce_gates=("git_commit_check",),
-            default_role="unknown",
-            include_mcp=True,
-            coverage_counts=(21, 8, 29, 25, 10, 35),
-            agent_count=a_cnt,
-            specialist_count=s_cnt,
-            command_count=c_cnt,
-            vendored_skill_count=v_cnt,
-            workflow_commands=("pact-bootstrap", "pact-orchestrate"),
-        )
-        assert expected_phrase in rendered, (a_cnt, s_cnt, c_cnt, v_cnt, rendered)
-        assert expected_step3 in rendered, (a_cnt, s_cnt, rendered)
-        assert len(rendered.encode("utf-8")) <= MAX_RULE_BYTES
-        if c_cnt == 1 and v_cnt == 0:
-            assert "remaining 1 compiled PACT workflow as slash commands" in rendered
-            assert "1 bundled skill (0 copied vendored + 1 compiled command)" in rendered
-    singular_cov = _render_rules_md(
-        mode="shadow",
-        enforce_gates=("git_commit_check",),
-        default_role="unknown",
-        include_mcp=True,
-        coverage_counts=(1, 1, 1, 1, 0, 1, 1),
-        agent_count=2,
-        specialist_count=1,
-        command_count=0,
-        vendored_skill_count=1,
-        workflow_commands=(),
-    )
-    assert (
-        "(static capability applicability: 1 run / 1 disable across 1 vendored hook module; "
-        "1 distinct runtime-reachable module across 1 of 1 registration, 0 declared unsupported)"
-    ) in singular_cov
-    assert "1 bundled skill (1 copied vendored + 0 compiled commands)" in singular_cov
-    # COLD-R105-N1: _compute_coverage_counts returns 7-tuple (21 run / 8 disable / 29 modules /
-    # 25 reachable regs / 10 unsupported regs / 35 total regs / 20 distinct reachable modules),
-    # and _render_rules_md accepts both 7-tuple and backward-compatible 6-tuple forms.
-    from pact_harness.install.antigravity import _compute_coverage_counts
-
-    live_cov = _compute_coverage_counts(pin_plugin_root())
-    assert live_cov == (21, 8, 29, 25, 10, 35, 20), live_cov
-    live_rules = _render_rules_md(
-        mode="shadow",
-        enforce_gates=("git_commit_check",),
-        default_role="unknown",
-        include_mcp=True,
-        coverage_counts=live_cov,
-    )
-    assert (
-        "(static capability applicability: 21 run / 8 disable across 29 vendored hook modules; "
-        "20 distinct runtime-reachable modules across 25 of 35 registrations, 10 declared unsupported)"
-    ) in live_rules
-    assert len(live_rules.encode("utf-8")) <= MAX_RULE_BYTES
-    legacy_six_rules = _render_rules_md(
-        mode="shadow",
-        enforce_gates=("git_commit_check",),
-        default_role="unknown",
-        include_mcp=True,
-        coverage_counts=(21, 8, 29, 25, 10, 35),
-    )
-    assert (
-        "(static capability applicability: 21 run / 8 disable across 29 vendored hook modules; "
-        "25 of 35 registrations reachable, 10 declared unsupported)"
-    ) in legacy_six_rules
-    assert len(legacy_six_rules.encode("utf-8")) <= MAX_RULE_BYTES
 
 
 def test_r48_c_n2_newly_wrapped_command_skill_shifts_inline_code_links_to_depth_3(

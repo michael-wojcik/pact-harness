@@ -11,6 +11,7 @@ Used by: adapters/antigravity_bridge.py (and re-exported for unit tests).
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from dataclasses import dataclass
@@ -133,16 +134,35 @@ def _load_roles_state_locked(
     }
 
 
+def _finite_number(value: Any) -> float | None:
+    """Return finite ``float(value)`` for non-bool int/float JSON values, else ``None``."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except OverflowError:
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _session_updated_at(item: tuple[str, dict[str, Any]]) -> float:
+    updated = _finite_number(item[1].get("updatedAt"))
+    return updated if updated is not None else 0.0
+
+
 def _prune_roles_state(state: dict[str, Any], now: float) -> None:
-    windows = [
-        win
-        for win in state.get("spawnWindows", [])
-        if isinstance(win, dict)
-        and isinstance(win.get("until"), (int, float))
-        and float(win["until"]) >= now
-        and isinstance(win.get("leadSessionId"), str)
-        and win["leadSessionId"]
-    ]
+    windows: list[dict[str, Any]] = []
+    for win in state.get("spawnWindows", []):
+        if not isinstance(win, dict):
+            continue
+        until = _finite_number(win.get("until"))
+        if (
+            until is not None
+            and until >= now
+            and isinstance(win.get("leadSessionId"), str)
+            and win["leadSessionId"]
+        ):
+            windows.append(win)
     state["spawnWindows"] = windows[-32:]
 
     sessions = state.get("sessions")
@@ -153,9 +173,7 @@ def _prune_roles_state(state: dict[str, Any], now: float) -> None:
                 for sid, entry in sessions.items()
                 if isinstance(sid, str) and isinstance(entry, dict)
             ),
-            key=lambda item: float(item[1].get("updatedAt", 0.0))
-            if isinstance(item[1].get("updatedAt"), (int, float))
-            else 0.0,
+            key=_session_updated_at,
             reverse=True,
         )
         state["sessions"] = dict(ordered[:MAX_ROLES_ENTRIES])
@@ -1388,12 +1406,12 @@ def record_spawned_children(
                     effective_name_source = None
                     effective_identity_source = "unresolved"
                     resolved_now = False
-                pinned_at = (
-                    float(existing["pinnedAt"])
+                existing_pinned = (
+                    _finite_number(existing.get("pinnedAt"))
                     if isinstance(existing, dict)
-                    and isinstance(existing.get("pinnedAt"), (int, float))
-                    else ts
+                    else None
                 )
+                pinned_at = existing_pinned if existing_pinned is not None else ts
                 root_entry = sessions.get(root_key) if root_key else None
                 root_proj = (
                     _sanitize_project_dir(root_entry.get("projectDir"))
@@ -1455,13 +1473,15 @@ def record_spawn_window(
             if isinstance(lead_entry, dict):
                 lead_entry["updatedAt"] = ts
             _prune_roles_state(state, ts)
+            win_seconds = _finite_number(window_seconds)
+            effective_window_s = max(win_seconds, 0.0) if win_seconds is not None else 0.0
             state["spawnWindows"].append(
                 {
                     "leadSessionId": lead_clean,
                     "leadRoleKey": lead_key,
                     "projectDir": proj_key,
                     "agentType": _sanitize_teammate_agent_type(agent_type),
-                    "until": ts + max(float(window_seconds), 0.0),
+                    "until": ts + effective_window_s,
                 }
             )
             _prune_roles_state(state, ts)
@@ -1578,7 +1598,8 @@ def _resolve_conversation_identity(
                         if not is_resolved and root_proj and entry_proj != root_proj:
                             existing["projectDir"] = root_proj
                             dirty = True
-                        if not isinstance(prev_updated, (int, float)) or (ts - float(prev_updated)) > 60.0:
+                        prev_updated_ts = _finite_number(prev_updated)
+                        if prev_updated_ts is None or (ts - prev_updated_ts) > 60.0:
                             existing["updatedAt"] = ts
                             dirty = True
                         if dirty:
@@ -1718,7 +1739,8 @@ def _resolve_conversation_identity(
                 )
                 bootstrapped = bool(existing.get("bootstrappedSessionInit", False))
                 prev_updated = existing.get("updatedAt")
-                if not isinstance(prev_updated, (int, float)) or (ts - float(prev_updated)) > 60.0:
+                prev_updated_ts = _finite_number(prev_updated)
+                if prev_updated_ts is None or (ts - prev_updated_ts) > 60.0:
                     existing["updatedAt"] = ts
                     _prune_roles_state(state, ts)
                     _write_json_atomic_safe(path, state, dir_fd=dir_fd)
@@ -1748,16 +1770,19 @@ def _resolve_conversation_identity(
 
             # Legacy fallback when rootConversationId is absent: only pin if no entry exists.
             if existing is None:
-                matching_windows = [
-                    win
-                    for win in state["spawnWindows"]
-                    if isinstance(win, dict)
-                    and isinstance(win.get("until"), (int, float))
-                    and float(win["until"]) >= ts
-                    and isinstance(win.get("leadSessionId"), str)
-                    and _window_lead_role_key(win) != session_key
-                    and _projects_match(win.get("projectDir"), proj_key)
-                ]
+                matching_windows: list[dict[str, Any]] = []
+                for win in state["spawnWindows"]:
+                    if not isinstance(win, dict):
+                        continue
+                    until = _finite_number(win.get("until"))
+                    if (
+                        until is not None
+                        and until >= ts
+                        and isinstance(win.get("leadSessionId"), str)
+                        and _window_lead_role_key(win) != session_key
+                        and _projects_match(win.get("projectDir"), proj_key)
+                    ):
+                        matching_windows.append(win)
                 if matching_windows:
                     window_types = [
                         _sanitize_teammate_agent_type(win.get("agentType"))
@@ -1960,6 +1985,11 @@ def claim_lead_role(
                 else None
             )
             should_run = not already_init
+            existing_pinned = (
+                _finite_number(existing.get("pinnedAt"))
+                if isinstance(existing, dict)
+                else None
+            )
             sessions[session_key] = {
                 "role": "lead",
                 "agentType": LEAD_AGENT_TYPE,
@@ -1968,9 +1998,7 @@ def claim_lead_role(
                 "rootSessionId": session_clean,
                 "rootRoleKey": session_key,
                 "projectDir": proj_key or existing_proj,
-                "pinnedAt": float(existing["pinnedAt"])
-                if isinstance(existing, dict) and isinstance(existing.get("pinnedAt"), (int, float))
-                else ts,
+                "pinnedAt": existing_pinned if existing_pinned is not None else ts,
                 "updatedAt": ts,
                 "resolved": True,
                 "bootstrappedSessionInit": already_init or mark_session_init,

@@ -20,6 +20,7 @@ from .. import __version__
 from ..adapters.registry import get_adapter
 from ..capabilities import Capability
 from .board_journal import _scrub_json_surrogates
+from .board_tools import BOARD_TOOL_NAMES, board_supported_for_adapter
 from .tools import TOOL_DEFINITIONS, ToolOptions, call_tool
 
 #: The protocol version this server speaks when the client names nothing better.
@@ -38,21 +39,48 @@ _ADVISORY_INSTRUCTIONS = (
     "pact_member_*, pact_task_*, and pact_message_* tools durably mutate the isolated PACT board."
 )
 
+_ADVISORY_NO_BOARD_INSTRUCTIONS = (
+    "PACT gate verdicts are advisory on this platform. PACT board tools "
+    "are unavailable for this adapter."
+)
+
 _NATIVE_HOOKS_INSTRUCTIONS = (
     "MCP pact_gate and pact_event calls are advisory; native platform hooks enforce active "
     "PACT gates. The pact_team_*, pact_member_*, pact_task_*, and pact_message_* tools durably "
     "mutate the isolated PACT board."
 )
 
+_NATIVE_HOOKS_NO_BOARD_INSTRUCTIONS = (
+    "MCP pact_gate and pact_event calls are advisory; native platform hooks enforce active "
+    "PACT gates. PACT board tools are unavailable for this adapter; use host-native team "
+    "and task tools."
+)
 
-def _instructions_for_adapter(adapter_id: str) -> str:
-    try:
-        adapter = get_adapter(adapter_id)
-    except (KeyError, NotImplementedError):
-        return _ADVISORY_INSTRUCTIONS
-    if not adapter.capabilities.has(Capability.CONTROL_TOOL_VETO):
-        return _ADVISORY_INSTRUCTIONS
-    return _NATIVE_HOOKS_INSTRUCTIONS
+
+def _tools_for_adapter(adapter_id: str | None) -> list[dict[str, Any]]:
+    """Return the advertised MCP tool definitions for ``adapter_id``."""
+    if board_supported_for_adapter(adapter_id):
+        return list(TOOL_DEFINITIONS)
+    return [tool for tool in TOOL_DEFINITIONS if tool["name"] not in BOARD_TOOL_NAMES]
+
+
+def _instructions_for_adapter(adapter_id: str | None) -> str:
+    has_board = board_supported_for_adapter(adapter_id)
+    has_native_hooks = False
+    if isinstance(adapter_id, str):
+        try:
+            adapter = get_adapter(adapter_id)
+        except (KeyError, NotImplementedError):
+            has_native_hooks = False
+        else:
+            has_native_hooks = adapter.capabilities.has(Capability.CONTROL_TOOL_VETO)
+    if has_native_hooks:
+        return (
+            _NATIVE_HOOKS_INSTRUCTIONS
+            if has_board
+            else _NATIVE_HOOKS_NO_BOARD_INSTRUCTIONS
+        )
+    return _ADVISORY_INSTRUCTIONS if has_board else _ADVISORY_NO_BOARD_INSTRUCTIONS
 
 
 def _error(request_id: Any, code: int, message: str) -> dict[str, Any]:
@@ -118,7 +146,7 @@ class McpServer:
             if method == "ping":
                 return _result(request_id, {})
             if method == "tools/list":
-                return _result(request_id, {"tools": TOOL_DEFINITIONS})
+                return _result(request_id, {"tools": _tools_for_adapter(self.options.adapter_id)})
             if method == "tools/call":
                 params = payload.get("params")
                 if not isinstance(params, Mapping):

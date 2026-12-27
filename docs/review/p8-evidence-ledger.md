@@ -208,15 +208,16 @@ inventory and its set equality byte-identical. Re-measured on 2026-12-09:
 100.44 s), and the default run → 898 passed, 1 skipped (90.09 s); the default tuple did not change
 and was not re-pinned.
 
-## 7. Current-tree census (2026-12-25 UTC, Antigravity adapter PR #38 / v0.13.0 candidate rebased onto origin/main v0.12.3)
+## 7. Current-tree census (2026-12-27 UTC, Antigravity adapter PR #38 / v0.13.0 candidate rebased onto origin/main v0.12.4)
 
 This is a dated Tier-2 current-tree collection measurement, not a delivered tuple, a
-pass count or a claim of official evidence. On 2026-12-25 UTC in the
+pass count or a claim of official evidence. On 2026-12-27 UTC in the
 Antigravity adapter PR #38 (`v0.13.0` candidate) worktree rebased onto origin/main
-`v0.12.3` (`9499f33`, PR #70 + v4.9.9), a fresh
-`pytest --collect-only -q python/tests -p no:cacheprovider` measured 2909 collected
+`v0.12.4` (`00c5be5`, PR #72 + PR #70 + v4.9.9), a fresh
+`pytest --collect-only -q python/tests -p no:cacheprovider` measured 2953 collected
 tests. The Tier-2 `P8_COLLECTED` pin in
-`python/tests/test_docs_evidence_ledger.py` records 2909, and the declared default-firing
-skip registry remains its single existing opt-in entry. The delivered tuple in
-sections 1-6 and every historical count recorded there remain dated history and are
-not rewritten by this current-tree census.
+`python/tests/test_docs_evidence_ledger.py` records 2953, the declared skip inventory
+records 119 sites (117 skip calls + 2 module-level pytestmarks), and the declared
+default-firing skip registry remains its single existing opt-in entry. The delivered
+tuple in sections 1-6 and every historical count recorded there remain dated history
+and are not rewritten by this current-tree census.

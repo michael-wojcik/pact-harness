@@ -1031,7 +1031,6 @@ def test_antigravity_safe_adoption_of_bridge_mirrored_team_config_and_rollback(
 
 def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirror(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project = tmp_path / "project-refuse"
     project.mkdir()
@@ -1165,13 +1164,20 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
     assert bridge_cfg.read_bytes() == bridge_before
     assert not (state_kimi_refuse / "kimi-code" / "legacy-project.json").exists()
 
+
+def test_antigravity_foreign_legacy_root_preflight_and_concurrent_bind_rollback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = tmp_path / "project-refuse-preflight"
+    project.mkdir()
+
     # (H) COLD-R86-S1 / R87-TST-N1: refusing a foreign legacy_root containing a pre-existing
     # 0o755 pact-harness/ must perform ZERO mutations (preserve 0o755, never call
     # _open_shared_lock_directory, create no lock files/dirs), a 0o500 read-only foreign
     # root must still return legacy_root_unowned (independently killing R87-M2a), and a
     # concurrent race where _bind_marker() raises after lock creation must roll back
     # ONLY newly created lock artifacts without touching pre-existing dirs/modes/lock files.
-    import fcntl
     from pact_harness.mcp.board_legacy import LegacyTransaction
 
     own_state = tmp_path / "state-own-r86"
@@ -1326,6 +1332,17 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
     assert pre_lock.is_file() and pre_lock.stat().st_ino == pre_lock_ino
     assert not (race_root_c / "antigravity" / "legacy.lock").exists()
     assert not (race_root_c / "antigravity" / "legacy-project.json").exists()
+
+
+def test_antigravity_legacy_lock_inode_revalidation_and_unlink_before_close_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fcntl
+    from pact_harness.mcp.board_legacy import LegacyTransaction
+
+    project = tmp_path / "project-refuse-locks"
+    project.mkdir()
 
     # (I1) R87-SEC-B1: post-flock unlinked/replaced inode revalidation retries and acquires
     # the live inode for BOTH .legacy-projection.lock and legacy.lock.
@@ -1570,6 +1587,17 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
     assert events.index(("unlink", ".legacy-projection.lock")) < events.index(("close", "shared")), events
     assert not (order_root / "pact-harness").exists()
     assert not (order_root / "antigravity").exists()
+
+
+def test_antigravity_explicit_legacy_root_hardening_syntax_permissions_and_nonempty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pact_harness.mcp.board_legacy import LegacyTransaction
+
+    project = tmp_path / "project-refuse-explicit"
+    project.mkdir()
+    real_open_shared = LegacyTransaction._open_shared_lock_directory
 
     # (J) R114-SEC-M1: Harden explicit caller-supplied legacy_root against all 4 attack vectors:
     # (1) '.'/'..' segments, NUL/control chars, and user-owned symlink ancestors before mkdir;
@@ -1936,6 +1964,16 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
     )
     assert "mirroredBy" not in json.loads(r114_bridge_cfg.read_text(encoding="utf-8"))
 
+
+def test_antigravity_legacy_post_enter_rollback_and_already_bound_lock_preservation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pact_harness.mcp.board_legacy import LegacyTransaction
+
+    project = tmp_path / "project-refuse-rollback"
+    project.mkdir()
+
     # (K) R115-SEC-L1 / R115-COD-S1: Post-__enter__ failures (inside project() or _write_state())
     # on an unretained first bind roll back lock files (while locked), empty lock dirs,
     # state["project"]["legacy_root"], and created root ancestors so immediate retries succeed;
@@ -2202,6 +2240,14 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
         )
     )
     assert (r115_pre_empty / "teams" / "pact-r116-pre-3" / "config.json").is_file()
+
+
+def test_antigravity_legacy_root_platform_alias_reuse_symlinks_and_nondir_leaf_parity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = tmp_path / "project-refuse-alias"
+    project.mkdir()
 
     # (L) R115-SEC-N2: Re-using a root-owned OS platform-alias ancestor (e.g. /tmp -> /private/tmp)
     # matches stored canonical legacy_root without failing legacy_root_mismatch, while user-owned
@@ -3254,8 +3300,8 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
     assert "maximum nesting depth exceeded" in deep_init_resp["error"]["message"]
     assert fresh_server.initialized is False
 
-    # COLD-R109-S3: MCP initialize instructions reflect adapter tier (T0/unknown advisory vs
-    # non-T0 native platform hooks enforcing active PACT gates).
+    # COLD-R109-S3 / COLD-R117-S1: MCP initialize instructions reflect both adapter tier
+    # (native hook enforcement vs advisory) and MCP board namespace availability.
     ag_init_resp = ag_server.handle(
         {"jsonrpc": "2.0", "id": 108, "method": "initialize", "params": {}}
     )
@@ -3265,31 +3311,61 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
     assert "native platform hooks enforce active PACT gates." in ag_instr
     assert "pact_team_*, pact_member_*, pact_task_*, and pact_message_*" in ag_instr
 
-    for native_adapter in ("dsh", "kimi-code", "claude-code"):
-        native_resp = server_mod.handle_message(
+    kimi_init_resp = server_mod.handle_message(
+        {"jsonrpc": "2.0", "id": 109, "method": "initialize", "params": {}},
+        options=ToolOptions(adapter_id="kimi-code", state_root=ag_server.options.state_root),
+    )
+    assert kimi_init_resp is not None
+    assert kimi_init_resp["result"]["instructions"] == ag_instr
+
+    for no_board_native_adapter in ("dsh", "claude-code"):
+        nb_resp = server_mod.handle_message(
             {"jsonrpc": "2.0", "id": 109, "method": "initialize", "params": {}},
             options=ToolOptions(
-                adapter_id=native_adapter, state_root=ag_server.options.state_root
+                adapter_id=no_board_native_adapter, state_root=ag_server.options.state_root
             ),
         )
-        assert native_resp is not None
-        assert native_resp["result"]["instructions"] == ag_instr, native_adapter
+        assert nb_resp is not None
+        nb_instr = nb_resp["result"]["instructions"]
+        assert "MCP pact_gate and pact_event calls are advisory;" in nb_instr, (
+            no_board_native_adapter,
+            nb_instr,
+        )
+        assert "native platform hooks enforce active PACT gates." in nb_instr, (
+            no_board_native_adapter,
+            nb_instr,
+        )
+        assert "unavailable for this adapter" in nb_instr, (no_board_native_adapter, nb_instr)
+        assert "pact_team_*" not in nb_instr, (no_board_native_adapter, nb_instr)
 
-    for advisory_adapter in ("mcp", "generic", "nonexistent-adapter-r109"):
+    for advisory_board_adapter in ("mcp", "generic"):
         adv_resp = server_mod.handle_message(
             {"jsonrpc": "2.0", "id": 110, "method": "initialize", "params": {}},
             options=ToolOptions(
-                adapter_id=advisory_adapter, state_root=ag_server.options.state_root
+                adapter_id=advisory_board_adapter, state_root=ag_server.options.state_root
             ),
         )
         assert adv_resp is not None
         adv_instr = adv_resp["result"]["instructions"]
         assert adv_instr.startswith("PACT gate verdicts are advisory on this platform."), (
-            advisory_adapter,
+            advisory_board_adapter,
             adv_instr,
         )
-        assert "native platform hooks" not in adv_instr, (advisory_adapter, adv_instr)
+        assert "native platform hooks" not in adv_instr, (advisory_board_adapter, adv_instr)
         assert "pact_team_*, pact_member_*, pact_task_*, and pact_message_*" in adv_instr
+
+    unknown_adv_resp = server_mod.handle_message(
+        {"jsonrpc": "2.0", "id": 110, "method": "initialize", "params": {}},
+        options=ToolOptions(
+            adapter_id="nonexistent-adapter-r109", state_root=ag_server.options.state_root
+        ),
+    )
+    assert unknown_adv_resp is not None
+    unknown_adv_instr = unknown_adv_resp["result"]["instructions"]
+    assert unknown_adv_instr.startswith("PACT gate verdicts are advisory on this platform.")
+    assert "native platform hooks" not in unknown_adv_instr
+    assert "unavailable for this adapter" in unknown_adv_instr
+    assert "pact_team_*" not in unknown_adv_instr
 
     with monkeypatch.context() as mp_keyerr:
         mp_keyerr.setattr(
@@ -6275,3 +6351,127 @@ def test_cycle52_r52_c_b3_board_and_legacy_reject_lead_impersonation(
         mp.setenv("HOME", str(valid_home))
         assert legacy_mod._is_cwd_or_home(valid_home) is True
         assert legacy_mod._is_cwd_or_home(work_cwd) is True
+
+
+def test_mcp_server_filters_board_tools_and_instructions_by_adapter_support(
+    tmp_path: Path,
+) -> None:
+    """COLD-R117-S1: MCP tools/list and initialize.instructions match adapter board support."""
+    from pact_harness.mcp import board_tools as bt_mod
+    from pact_harness.mcp import server as server_mod
+    from pact_harness.mcp.tools import TOOL_DEFINITIONS
+
+    project = tmp_path / "proj-r117-s1"
+    project.mkdir()
+    state_root = tmp_path / "state-r117-s1"
+
+    core_expected = {
+        "pact_event",
+        "pact_gate",
+        "pact_status",
+        "pact_journal_append",
+        "pact_journal_read",
+        "pact_memory_status",
+        "pact_memory_save",
+        "pact_memory_search",
+    }
+    assert len(bt_mod.BOARD_TOOL_NAMES) == 11
+    assert len(TOOL_DEFINITIONS) == 19
+
+    # Direct board_supported_for_adapter contract (including alias normalization & non-str safety).
+    for supported_id in ("antigravity", "kimi-code", "mcp", "generic", " mcp ", None):
+        assert bt_mod.board_supported_for_adapter(supported_id) is True, supported_id
+    for unsupported_id in ("dsh", "claude-code", "unknown-adapter-r117", "", 123, []):
+        assert (
+            bt_mod.board_supported_for_adapter(unsupported_id) is False  # type: ignore[arg-type]
+        ), unsupported_id
+
+    # Unsupported board adapters: 8 core tools only, honest no-board instructions,
+    # and defense-in-depth invalid_namespace on direct tools/call.
+    for adapter_id, expect_native in (
+        ("dsh", True),
+        ("claude-code", True),
+        ("unknown-adapter-r117", False),
+    ):
+        opts = ToolOptions(adapter_id=adapter_id, state_root=state_root)
+        srv = server_mod.McpServer(options=opts)
+
+        init_resp = srv.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        assert init_resp is not None
+        instr = init_resp["result"]["instructions"]
+        assert "unavailable for this adapter" in instr, (adapter_id, instr)
+        assert "pact_team_*" not in instr, (adapter_id, instr)
+        if expect_native:
+            assert "native platform hooks enforce active PACT gates." in instr, (adapter_id, instr)
+            assert "host-native" in instr, (adapter_id, instr)
+        else:
+            assert instr.startswith("PACT gate verdicts are advisory on this platform."), (
+                adapter_id,
+                instr,
+            )
+            assert "native platform hooks" not in instr, (adapter_id, instr)
+
+        list_resp = srv.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        assert list_resp is not None
+        tools = list_resp["result"]["tools"]
+        names = {t["name"] for t in tools}
+        assert len(tools) == 8, (adapter_id, sorted(names))
+        assert names == core_expected, (adapter_id, sorted(names))
+        assert names.isdisjoint(bt_mod.BOARD_TOOL_NAMES), (adapter_id, names & bt_mod.BOARD_TOOL_NAMES)
+
+        call_resp = srv.handle(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "pact_team_create",
+                    "arguments": {
+                        "project_dir": str(project),
+                        "session_id": f"s-{adapter_id}",
+                        "team": "pact-denied",
+                    },
+                },
+            }
+        )
+        assert call_resp is not None
+        call_res = call_resp["result"]
+        assert call_res["isError"] is True, (adapter_id, call_res)
+        assert call_res["structuredContent"]["error"]["code"] == "invalid_namespace", (
+            adapter_id,
+            call_res,
+        )
+
+    # Supported board adapters: all 19 tools + honest board-enabled instructions.
+    for adapter_id, expect_native in (
+        ("antigravity", True),
+        ("kimi-code", True),
+        ("mcp", False),
+        ("generic", False),
+        (None, False),
+    ):
+        opts = ToolOptions(adapter_id=adapter_id, state_root=state_root)  # type: ignore[arg-type]
+        srv = server_mod.McpServer(options=opts)
+
+        init_resp = srv.handle({"jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {}})
+        assert init_resp is not None
+        instr = init_resp["result"]["instructions"]
+        assert "pact_team_*, pact_member_*, pact_task_*, and pact_message_*" in instr, (
+            adapter_id,
+            instr,
+        )
+        assert "unavailable" not in instr, (adapter_id, instr)
+        if expect_native:
+            assert "native platform hooks enforce active PACT gates." in instr, (adapter_id, instr)
+        else:
+            assert instr.startswith("PACT gate verdicts are advisory on this platform."), (
+                adapter_id,
+                instr,
+            )
+            assert "native platform hooks" not in instr, (adapter_id, instr)
+
+        list_resp = srv.handle({"jsonrpc": "2.0", "id": 11, "method": "tools/list"})
+        assert list_resp is not None
+        tools = list_resp["result"]["tools"]
+        assert len(tools) == 19, (adapter_id, len(tools))
+        assert tools == TOOL_DEFINITIONS, adapter_id
