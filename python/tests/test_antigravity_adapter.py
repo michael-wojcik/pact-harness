@@ -20865,6 +20865,152 @@ def test_r66_r67_r68_symlink_loop_resolve_nul_identity_and_trailing_space_warm(
                     str(cfg_locked_parent / "sub" / "pact-config.json")
                 )
                 assert locked_cfg_err is not None and "invalid --config path:" in locked_cfg_err
+
+        # (c) C110-SEC-L1: _drain_board_messages catches OSError/ValueError from
+        #     _board_projects_dir_exists (EACCES on 0o000 antigravity[/board] and ELOOP),
+        #     logs "pact-antigravity: board drain skipped:", and returns ([], None) so
+        #     PreInvocation handle_hook_payload() NEVER drops queued non-board injectSteps.
+        c111_ag_locked_sr = r111_sec_dir / "c111-ag-locked"
+        c111_ag_locked_dir = c111_ag_locked_sr / "antigravity"
+        (c111_ag_locked_dir / "board" / "projects").mkdir(parents=True)
+        os.chmod(c111_ag_locked_sr, 0o700)
+        os.chmod(c111_ag_locked_dir, 0o000)
+        r111_chmod_restore.append(c111_ag_locked_dir)
+        os.chmod(board_locked_sr, 0o700)
+
+        c111_proj = r111_sec_dir / "c111-proj"
+        c111_proj.mkdir(mode=0o700)
+
+        with (
+            _mock_r111.patch.object(Path, "is_symlink", lambda self: False),
+            _mock_r111.patch.object(Path, "is_dir", lambda self: False),
+        ):
+            eloop_err = io.StringIO()
+            eloop_steps, eloop_ack = bridge_mod._drain_board_messages(
+                r66_loop_a / "sr",
+                project_dir=str(c111_proj),
+                board_session_id="c1110001-1111-4111-8111-000000000001",
+                role="lead",
+                agent_type="pact-orchestrator",
+                agent_name="team-lead",
+                stderr=eloop_err,
+            )
+            assert (eloop_steps, eloop_ack) == ([], None)
+            assert "pact-antigravity: board drain skipped:" in eloop_err.getvalue()
+
+            if os.geteuid() != 0:
+                for c111_lbl, c111_sr in (
+                    ("board_0000", board_locked_sr),
+                    ("ag_0000", c111_ag_locked_sr),
+                ):
+                    dm_err = io.StringIO()
+                    dm_steps, dm_ack = bridge_mod._drain_board_messages(
+                        c111_sr,
+                        project_dir=str(c111_proj),
+                        board_session_id="c1110002-1111-4111-8111-000000000002",
+                        role="lead",
+                        agent_type="pact-orchestrator",
+                        agent_name="team-lead",
+                        stderr=dm_err,
+                    )
+                    assert (dm_steps, dm_ack) == ([], None), c111_lbl
+                    assert "pact-antigravity: board drain skipped:" in dm_err.getvalue(), (
+                        c111_lbl,
+                        dm_err.getvalue(),
+                    )
+
+        # End-to-end PreInvocation handle_hook_payload(): pending non-board injectSteps
+        # must still be returned when <state_root>/antigravity[/board] hits 0o000 or ELOOP.
+        c111_expected_step = {"systemMessage": {"systemMessage": "c111-pending-preserved"}}
+        if os.geteuid() != 0:
+            for c111_idx, (c111_lbl, c111_sr) in enumerate(
+                (("board_0000", board_locked_sr), ("ag_0000", c111_ag_locked_sr))
+            ):
+                c111_sid = f"c111001{c111_idx}-1111-4111-8111-00000000001{c111_idx}"
+                bridge_mod.enqueue_pending_steps(c111_sr, c111_sid, [c111_expected_step])
+                c111_cfg = BridgeConfig(
+                    mode="shadow",
+                    default_role="lead",
+                    state_root=c111_sr,
+                    warm_worker=False,
+                )
+                c111_frame = {
+                    "hookEventName": "PreInvocation",
+                    "conversationId": c111_sid,
+                    "rootConversationId": c111_sid,
+                    "cwd": str(c111_proj),
+                    "workspacePaths": [str(c111_proj)],
+                    "invocationNum": 0,
+                    "lastUserInput": "hello",
+                }
+                c111_pre_err = io.StringIO()
+                with (
+                    _mock_r111.patch.object(Path, "is_symlink", lambda self: False),
+                    _mock_r111.patch.object(Path, "is_dir", lambda self: False),
+                ):
+                    c111_pre_res = handle_hook_payload(
+                        c111_frame,
+                        c111_cfg,
+                        evaluator=lambda _ev: (),
+                        stderr=c111_pre_err,
+                    )
+                assert c111_pre_res.get("injectSteps") == [c111_expected_step], (
+                    c111_lbl,
+                    c111_pre_res,
+                    c111_pre_err.getvalue(),
+                )
+                assert "pact-antigravity: board drain skipped:" in c111_pre_err.getvalue(), (
+                    c111_lbl,
+                    c111_pre_err.getvalue(),
+                )
+
+        c111_eloop_pre_sr = r111_sec_dir / "c111-eloop-preinv"
+        c111_eloop_pre_sr.mkdir(mode=0o700)
+        os.chmod(c111_eloop_pre_sr, 0o700)
+        c111_eloop_sid = "c1110099-1111-4111-8111-000000000099"
+        bridge_mod.enqueue_pending_steps(
+            c111_eloop_pre_sr, c111_eloop_sid, [c111_expected_step]
+        )
+        c111_eloop_target = c111_eloop_pre_sr / "antigravity" / "board" / "projects"
+        _real_lstat_c111 = os.lstat
+
+        def _lstat_eloop_board(target: object, *args: object, **kwargs: object) -> os.stat_result:
+            if Path(os.fspath(target)) == c111_eloop_target:
+                raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(c111_eloop_target))
+            return _real_lstat_c111(target, *args, **kwargs)  # type: ignore[arg-type]
+
+        c111_eloop_pre_err = io.StringIO()
+        with (
+            _mock_r111.patch.object(Path, "is_symlink", lambda self: False),
+            _mock_r111.patch.object(Path, "is_dir", lambda self: False),
+            _mock_r111.patch.object(os, "lstat", side_effect=_lstat_eloop_board),
+        ):
+            c111_eloop_pre_res = handle_hook_payload(
+                {
+                    "hookEventName": "PreInvocation",
+                    "conversationId": c111_eloop_sid,
+                    "rootConversationId": c111_eloop_sid,
+                    "cwd": str(c111_proj),
+                    "workspacePaths": [str(c111_proj)],
+                    "invocationNum": 0,
+                    "lastUserInput": "hello",
+                },
+                BridgeConfig(
+                    mode="shadow",
+                    default_role="lead",
+                    state_root=c111_eloop_pre_sr,
+                    warm_worker=False,
+                ),
+                evaluator=lambda _ev: (),
+                stderr=c111_eloop_pre_err,
+            )
+        assert c111_eloop_pre_res.get("injectSteps") == [c111_expected_step], (
+            c111_eloop_pre_res,
+            c111_eloop_pre_err.getvalue(),
+        )
+        assert "pact-antigravity: board drain skipped:" in c111_eloop_pre_err.getvalue(), (
+            c111_eloop_pre_err.getvalue()
+        )
     finally:
         for locked_p in r111_chmod_restore:
             try:

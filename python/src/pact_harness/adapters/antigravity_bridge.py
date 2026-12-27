@@ -547,8 +547,13 @@ def _drain_board_messages(
         role == "unknown"
         or (not project_dir and not safe_fallback)
         or not board_session_id
-        or not _board_projects_dir_exists(state_root)
     ):
+        return [], None
+    try:
+        if not _board_projects_dir_exists(state_root):
+            return [], None
+    except (OSError, ValueError) as exc:
+        _stderr_log(stderr, f"pact-antigravity: board drain skipped: {exc}")
         return [], None
 
     from ..mcp.board import RESERVED_NAMES, BoardError, acknowledge_session, drain_session
