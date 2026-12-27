@@ -2414,7 +2414,10 @@ def _relativize_plugin_refs(
     root_str = str(resolved_plugin_root).rstrip("/")
     has_root = bool(root_str and root_str in body)
     has_placeholder_path = "{plugin_root}/" in body
-    if not has_root and not has_placeholder_path and link_depth <= 0:
+    installed_base = _installed_plugin_base(
+        installed_plugin_dir, portable_workspace=portable_workspace
+    )
+    if not has_root and not has_placeholder_path and link_depth <= 0 and not installed_base:
         return body
 
     relativized_subdirs = (
@@ -2424,10 +2427,6 @@ def _relativize_plugin_refs(
     )
     rewritten = body
     if has_root or has_placeholder_path:
-        installed_base = _installed_plugin_base(
-            installed_plugin_dir, portable_workspace=portable_workspace
-        )
-
         prefixes: list[str] = []
         if has_root:
             prefixes.append(root_str)
@@ -2491,16 +2490,16 @@ def _relativize_plugin_refs(
                 rewritten = rewritten.replace(f"{root_str}/{subdir}/", f"{subdir}/")
             if has_placeholder_path:
                 rewritten = rewritten.replace(f"{{plugin_root}}/{subdir}/", f"{subdir}/")
-        if installed_base:
-            read_file_re = re.compile(
-                r"""(\bRead\(\s*file_path\s*=\s*["'])("""
-                + "|".join(relativized_subdirs)
-                + r")/"
-            )
-            rewritten = read_file_re.sub(
-                lambda match: f"{match.group(1)}{installed_base}/{match.group(2)}/",
-                rewritten,
-            )
+    if installed_base:
+        read_file_re = re.compile(
+            r"""(\bRead\(\s*file_path\s*=\s*["'])("""
+            + "|".join(relativized_subdirs)
+            + r")/"
+        )
+        rewritten = read_file_re.sub(
+            lambda match: f"{match.group(1)}{installed_base}/{match.group(2)}/",
+            rewritten,
+        )
     if link_depth > 0:
         depth_prefix = "../" * link_depth
         dir_prefixes = tuple(f"{subdir}/" for subdir in relativized_subdirs)

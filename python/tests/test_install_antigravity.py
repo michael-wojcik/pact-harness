@@ -18038,7 +18038,7 @@ def test_r48_c_n2_newly_wrapped_command_skill_shifts_inline_code_links_to_depth_
 def test_r49_c_n2_relativize_plugin_refs_shifts_bare_links_without_root_str(
     tmp_path: Path,
 ) -> None:
-    """R49-C-N2: _relativize_plugin_refs() shifts bare plugin-root-relative Markdown links when link_depth > 0 even when root_str does not appear in body."""
+    """R49-C-N2 & COLD-R120-S1: _relativize_plugin_refs() shifts bare Markdown links and prefixes bare Read(file_path=...) calls without root_str or {plugin_root}/."""
     from pact_harness.install.antigravity import _relativize_plugin_refs
 
     fake_root = tmp_path / "absent-plugin-root"
@@ -18080,6 +18080,89 @@ def test_r49_c_n2_relativize_plugin_refs_shifts_bare_links_without_root_str(
     assert "`[Ref](../../reference/bar.md)`" in depth2_no_skills
     assert "[Agent](../../agents/worker.md)" in depth2_no_skills
     assert "[Skill](skills/demo/SKILL.md)" in depth2_no_skills
+
+    # COLD-R120-S1: bare Read(file_path=...) calls without root_str or {plugin_root}/ must be
+    # prefixed whenever installed_base is known (portable_workspace=True or installed_plugin_dir
+    # set), for both link_depth=0 and link_depth=1, while respecting --no-skills, idempotency,
+    # and leaving unbundled subdirs untouched.
+    inst_dir = tmp_path / "installed" / "plugins" / "pact"
+    inst_prefix = str(inst_dir.resolve()).rstrip("/")
+    ws_prefix = f".agents/plugins/{PLUGIN_NAME}"
+    bare_read_body = (
+        'Read(file_path="protocols/pact-variety.md")\n'
+        'Read(file_path="skills/pact-bootstrap/SKILL.md")\n'
+        "Read(file_path='reference/foo.md')\n"
+        'Read( file_path = "agents/pact-architect.md" )\n'
+        'Read(file_path="scripts/foo.py")\n'
+        'Read(file_path="src/app.py")\n'
+        f'Read(file_path="{inst_prefix}/protocols/already-global.md")\n'
+        f'Read(file_path="{ws_prefix}/protocols/already-ws.md")\n'
+        "[Guide](protocols/foo.md)\n"
+    )
+    assert str(fake_root) not in bare_read_body
+    assert "{plugin_root}/" not in bare_read_body
+
+    # Negative control: no installed_base leaves bare Read(file_path=...) untouched
+    assert _relativize_plugin_refs(bare_read_body, fake_root, link_depth=0) == bare_read_body
+
+    for depth in (0, 1):
+        expected_link = "[Guide](../protocols/foo.md)" if depth == 1 else "[Guide](protocols/foo.md)"
+
+        # Portable workspace mode
+        ws_out = _relativize_plugin_refs(
+            bare_read_body, fake_root, portable_workspace=True, link_depth=depth
+        )
+        assert f'Read(file_path="{ws_prefix}/protocols/pact-variety.md")' in ws_out
+        assert f'Read(file_path="{ws_prefix}/skills/pact-bootstrap/SKILL.md")' in ws_out
+        assert f"Read(file_path='{ws_prefix}/reference/foo.md')" in ws_out
+        assert f'Read( file_path = "{ws_prefix}/agents/pact-architect.md" )' in ws_out
+        assert 'Read(file_path="scripts/foo.py")' in ws_out
+        assert 'Read(file_path="src/app.py")' in ws_out
+        assert f'Read(file_path="{ws_prefix}/protocols/already-ws.md")' in ws_out
+        assert f"{ws_prefix}/{ws_prefix}/" not in ws_out
+        assert expected_link in ws_out
+        assert "${PACT_PLUGIN_ROOT}" not in ws_out
+        # Idempotency on second pass (for link_depth=0; at link_depth=1 already-shifted ../ links also stay stable)
+        assert (
+            _relativize_plugin_refs(ws_out, fake_root, portable_workspace=True, link_depth=depth)
+            == ws_out
+        )
+
+        # Global installed_plugin_dir mode
+        global_out = _relativize_plugin_refs(
+            bare_read_body, fake_root, installed_plugin_dir=inst_dir, link_depth=depth
+        )
+        assert f'Read(file_path="{inst_prefix}/protocols/pact-variety.md")' in global_out
+        assert f'Read(file_path="{inst_prefix}/skills/pact-bootstrap/SKILL.md")' in global_out
+        assert f"Read(file_path='{inst_prefix}/reference/foo.md')" in global_out
+        assert f'Read( file_path = "{inst_prefix}/agents/pact-architect.md" )' in global_out
+        assert 'Read(file_path="scripts/foo.py")' in global_out
+        assert 'Read(file_path="src/app.py")' in global_out
+        assert f'Read(file_path="{inst_prefix}/protocols/already-global.md")' in global_out
+        assert f"{inst_prefix}/{inst_prefix}/" not in global_out
+        assert expected_link in global_out
+        assert (
+            _relativize_plugin_refs(
+                global_out, fake_root, installed_plugin_dir=inst_dir, link_depth=depth
+            )
+            == global_out
+        )
+
+    # include_skills=False leaves bare skills/ Read(file_path=...) unprefixed while prefixing others
+    for label, kwargs, expected_prefix in (
+        ("workspace", {"portable_workspace": True}, ws_prefix),
+        ("global", {"installed_plugin_dir": inst_dir}, inst_prefix),
+    ):
+        ns_out = _relativize_plugin_refs(
+            bare_read_body, fake_root, include_skills=False, link_depth=0, **kwargs
+        )
+        assert f'Read(file_path="{expected_prefix}/protocols/pact-variety.md")' in ns_out, label
+        assert f"Read(file_path='{expected_prefix}/reference/foo.md')" in ns_out, label
+        assert f'Read( file_path = "{expected_prefix}/agents/pact-architect.md" )' in ns_out, label
+        assert 'Read(file_path="skills/pact-bootstrap/SKILL.md")' in ns_out, label
+        assert f"{expected_prefix}/skills/" not in ns_out, label
+        assert 'Read(file_path="scripts/foo.py")' in ns_out, label
+        assert 'Read(file_path="src/app.py")' in ns_out, label
 
 
 def test_r50_c_s2_shim_config_path_rejects_relative_tilde_home(tmp_path: Path) -> None:
