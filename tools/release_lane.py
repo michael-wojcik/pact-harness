@@ -595,6 +595,10 @@ def _read_json_file(path: str | Path, what: str) -> Any:
 
 
 def _decode_json(body: bytes, what: str) -> Any:
+    """Decode UTF-8 JSON bytes into Python objects, raising permanent ReleaseError.
+
+    UnicodeDecodeError, JSON ValueError, and deeply nested RecursionError all fail closed.
+    """
     if not isinstance(body, (bytes, bytearray)):
         raise ReleaseError(f"{what} response body is not bytes")
     try:
@@ -1126,13 +1130,23 @@ def http_get(
     timeout instead. A backwards or non-finite monotonic clock never extends
     the budget: high-water observations are retained and non-finite readings
     fail closed. Certificate verification failures are permanent errors, not
-    retryable transport failures. Malformed headers and ambiguous or
-    unsupported response framing are rejected before status classification so
-    the bounded reader always uses a validated framing. Transfer-Encoding on
-    an HTTP 204 response is permanently rejected before any body read. Residual: DNS
-    resolution and an OS call that ignores its socket timeout cannot be
-    preempted by synchronous Python. Connections are direct origin connections
-    (environment HTTP proxy variables are not used).
+    retryable transport failures. Sending an Authorization header over plaintext
+    http:// to a non-loopback host is permanently rejected with ReleaseError
+    (loopback hosts localhost, 127.0.0.1, and ::1 remain allowed for local
+    tests). Malformed headers and ambiguous or unsupported response framing are
+    rejected before status classification so the bounded reader always uses a
+    validated framing. Transfer-Encoding on an HTTP 204 response is permanently
+    rejected before any body read. Response sizes are capped at 16 MiB
+    (16,777,216 bytes, MAX_HTTP_RESPONSE_BYTES): Content-Length values above the
+    cap are rejected permanently with ReleaseError during framing validation
+    (including on non-2xx responses prior to status classification), and 2xx
+    Content-Length, chunked, and close-delimited body reads fail permanently
+    with ReleaseError when the cap or the 100 chunk-trailer limit
+    (_MAX_HTTP_CHUNK_TRAILERS) is exceeded; non-2xx responses with valid framing
+    return an empty body without reading body bytes. Residual: DNS resolution
+    and an OS call that ignores its socket timeout cannot be preempted by
+    synchronous Python. Connections are direct origin connections (environment
+    HTTP proxy variables are not used).
     """
     if (
         not isinstance(timeout, (int, float))

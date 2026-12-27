@@ -17,11 +17,9 @@ from dataclasses import dataclass, field
 from typing import Any, IO, Mapping
 
 from .. import __version__
-from ..adapters.registry import get_adapter
-from ..capabilities import Capability
 from .board_journal import _scrub_json_surrogates
 from .board_tools import BOARD_TOOL_NAMES, board_supported_for_adapter
-from .tools import TOOL_DEFINITIONS, ToolOptions, call_tool
+from .tools import TOOL_DEFINITIONS, ToolOptions, _adapter_has_native_hooks, call_tool
 
 #: The protocol version this server speaks when the client names nothing better.
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
@@ -66,17 +64,6 @@ _NATIVE_HOOKS_TOOL_DESCRIPTIONS: Mapping[str, str] = {
         "native platform hooks enforce active PACT gates on real tool invocations."
     ),
 }
-
-
-def _adapter_has_native_hooks(adapter_id: str | None) -> bool:
-    """Return True iff ``adapter_id`` resolves to an adapter with native tool-veto hooks."""
-    if not isinstance(adapter_id, str):
-        return False
-    try:
-        adapter = get_adapter(adapter_id)
-    except (KeyError, NotImplementedError):
-        return False
-    return adapter.capabilities.has(Capability.CONTROL_TOOL_VETO)
 
 
 def _tools_for_adapter(adapter_id: str | None) -> list[dict[str, Any]]:

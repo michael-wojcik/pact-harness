@@ -31934,15 +31934,25 @@ def test_spawn_warm_worker_detached_ignores_bool_errno_from_launcher(
         )
     assert real_errno_exc.value.errno == errno_mod.EACCES
 
-    # R118-TEST-S1: _wait_for_socket_release short-circuits cleanly before os.lstat/time.sleep
-    # even when the target file exists on disk (deterministically kills mutant M_C117_9).
+    # R118-TEST-S1 / R119-COD-N1: _wait_for_socket_release short-circuits cleanly before
+    # os.lstat/time.sleep even when the target file exists on disk; fail-fast AssertionError
+    # spies kill mutant M_C117_9 (max_wait_s=float("inf")) in <1ms instead of spinning.
     existing_sock = tmp_path / "existing.sock"
     existing_sock.write_text("alive", encoding="utf-8")
     lstat_calls: list[Any] = []
     sleep_calls: list[float] = []
+
+    def _spy_lstat(*a: Any, **kw: Any) -> Any:
+        lstat_calls.append(a)
+        raise AssertionError("unexpected os.lstat call on invalid max_wait_s")
+
+    def _spy_sleep(s: float) -> None:
+        sleep_calls.append(s)
+        raise AssertionError("unexpected time.sleep call on invalid max_wait_s")
+
     with monkeypatch.context() as mp_wait:
-        mp_wait.setattr(warm_mod.os, "lstat", lambda *a, **kw: lstat_calls.append(a))
-        mp_wait.setattr(warm_mod.time, "sleep", lambda s: sleep_calls.append(s))
+        mp_wait.setattr(warm_mod.os, "lstat", _spy_lstat)
+        mp_wait.setattr(warm_mod.time, "sleep", _spy_sleep)
         for bad_wait in (float("inf"), float("-inf"), float("nan"), 0.0, -1.0):
             warm_mod._wait_for_socket_release(existing_sock, max_wait_s=bad_wait)
     assert lstat_calls == []

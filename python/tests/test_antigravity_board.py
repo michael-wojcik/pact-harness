@@ -3367,11 +3367,26 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
     assert "unavailable for this adapter" in unknown_adv_instr
     assert "pact_team_*" not in unknown_adv_instr
 
+    # R119-COD-N2: mcp/server.py shares the single authoritative _adapter_has_native_hooks
+    # seam in mcp/tools.py across initialize, tools/list, and pact_gate.
+    from pact_harness.mcp import tools as tools_mod
+
+    assert server_mod._adapter_has_native_hooks is tools_mod._adapter_has_native_hooks
+    gate_probe_args = {
+        "tool": {"canonical": "Read", "input": {"file_path": str(project / "a.py")}}
+    }
+    orig_tool_desc = {t["name"]: t["description"] for t in tools_mod.TOOL_DEFINITIONS}
+
     with monkeypatch.context() as mp_keyerr:
         mp_keyerr.setattr(
-            server_mod,
+            tools_mod,
             "get_adapter",
             lambda _aid: (_ for _ in ()).throw(KeyError("missing")),
+        )
+        mp_keyerr.setattr(
+            tools_mod,
+            "_evaluate_event",
+            lambda event, _opts: {"v": 1, "meta": {"adapter": event.adapter}, "directives": []},
         )
         ke_resp = server_mod.handle_message(
             {"jsonrpc": "2.0", "id": 111, "method": "initialize", "params": {}},
@@ -3381,9 +3396,21 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
         assert ke_resp["result"]["instructions"].startswith(
             "PACT gate verdicts are advisory on this platform."
         )
+        ke_list = server_mod.handle_message(
+            {"jsonrpc": "2.0", "id": 1111, "method": "tools/list"},
+            options=ag_server.options,
+        )
+        assert ke_list is not None
+        ke_by_name = {t["name"]: t for t in ke_list["result"]["tools"]}
+        assert ke_by_name["pact_event"]["description"] == orig_tool_desc["pact_event"]
+        assert ke_by_name["pact_gate"]["description"] == orig_tool_desc["pact_gate"]
+        ke_gate = tools_mod.call_tool("pact_gate", gate_probe_args, ag_server.options)
+        assert ke_gate["isError"] is False
+        assert "Advisory only: this platform does not enforce PACT verdicts." in ke_gate["content"][0]["text"]
+        assert "Advisory MCP pre-check:" not in ke_gate["content"][0]["text"]
 
-    # R110-COD-S3: Tier T1 (observed, lacking CONTROL_TOOL_VETO) receives advisory instructions,
-    # never overclaiming native hook enforcement.
+    # R110-COD-S3 / R119-COD-N2: Tier T1 (observed, lacking CONTROL_TOOL_VETO) receives advisory
+    # instructions, tool descriptions, and pact_gate banner, never overclaiming native hooks.
     from pact_harness.capabilities import Capability, CapabilitySet
 
     class _ObservedT1Adapter:
@@ -3393,7 +3420,12 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
 
     assert _ObservedT1Adapter.capabilities.tier.value == "T1"
     with monkeypatch.context() as mp_t1:
-        mp_t1.setattr(server_mod, "get_adapter", lambda _aid: _ObservedT1Adapter())
+        mp_t1.setattr(tools_mod, "get_adapter", lambda _aid: _ObservedT1Adapter())
+        mp_t1.setattr(
+            tools_mod,
+            "_evaluate_event",
+            lambda event, _opts: {"v": 1, "meta": {"adapter": event.adapter}, "directives": []},
+        )
         t1_resp = server_mod.handle_message(
             {"jsonrpc": "2.0", "id": 112, "method": "initialize", "params": {}},
             options=ag_server.options,
@@ -3402,6 +3434,18 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
         t1_instr = t1_resp["result"]["instructions"]
         assert t1_instr.startswith("PACT gate verdicts are advisory on this platform."), t1_instr
         assert "native platform hooks" not in t1_instr, t1_instr
+        t1_list = server_mod.handle_message(
+            {"jsonrpc": "2.0", "id": 1121, "method": "tools/list"},
+            options=ag_server.options,
+        )
+        assert t1_list is not None
+        t1_by_name = {t["name"]: t for t in t1_list["result"]["tools"]}
+        assert t1_by_name["pact_event"]["description"] == orig_tool_desc["pact_event"]
+        assert t1_by_name["pact_gate"]["description"] == orig_tool_desc["pact_gate"]
+        t1_gate = tools_mod.call_tool("pact_gate", gate_probe_args, ag_server.options)
+        assert t1_gate["isError"] is False
+        assert "Advisory only: this platform does not enforce PACT verdicts." in t1_gate["content"][0]["text"]
+        assert "Advisory MCP pre-check:" not in t1_gate["content"][0]["text"]
 
     original_handle = ag_server.handle
 
