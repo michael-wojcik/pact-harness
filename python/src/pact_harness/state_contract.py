@@ -636,10 +636,8 @@ def contract_problems(
             pinned_resolve_err: Exception | None = None
             try:
                 pinned_target = _resolve_reject_eloop(pinned)
-            except PermissionError as exc:
+            except (OSError, RuntimeError, ValueError) as exc:
                 pinned_resolve_err = exc
-            except (OSError, RuntimeError, ValueError):
-                pinned_target = None
             if pinned_resolve_err is not None:
                 problems.append(
                     "memory_compat_unreadable: cannot resolve pinned compat symlink "

@@ -1158,7 +1158,18 @@ def _ensure_warm_worker(
                         max_wait_s=min(WARM_STALE_WAIT_S, budget_s),
                         previous_inode=cur_inode,
                     )
-                    if os.path.lexists(str(canonical_socket)):
+                    try:
+                        os.stat(
+                            socket_path.name,
+                            dir_fd=sock_parent_fd,
+                            follow_symlinks=False,
+                        )
+                        socket_present = True
+                    except FileNotFoundError:
+                        socket_present = False
+                    except OSError:
+                        return False
+                    if socket_present:
                         if _resolve_override("_validate_warm_socket", _validate_warm_socket, _ORIG_VALIDATE_WARM_SOCKET)(
                             socket_path, state_root=state_root
                         ) and _resolve_override("_ping_warm_socket", _ping_warm_socket, _ORIG_PING_WARM_SOCKET)(

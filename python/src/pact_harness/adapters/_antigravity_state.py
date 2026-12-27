@@ -86,13 +86,27 @@ def _path_is_lexically_under(path: Path, anchor: Path) -> tuple[bool, tuple[str,
         return False, ()
 
 
+def _assert_not_symlink_strict(path: Path, label: str) -> None:
+    """Refuse symlinked or unreadable ``path`` consistently across Python 3.12-3.14+ (R114-SEC-L1)."""
+    try:
+        is_sym = is_symlink_strict(path)
+    except (OSError, ValueError) as exc:
+        raise UnsafeStatePathError(f"refusing unreadable {label} {path}: {exc}") from exc
+    if is_sym:
+        raise UnsafeStatePathError(f"refusing symlinked {label}: {path}")
+
+
 def _resolve_os_root_prefix(target: Path) -> tuple[Path, tuple[str, ...]]:
     """Resolve OS-standard root symlinks (/var/run, macOS /tmp, /var, /etc) for unanchored paths."""
     if not target.is_absolute():
         return Path("."), target.parts
     for os_link in _resolve_override("_OS_ROOT_SYMLINKS", _OS_ROOT_SYMLINKS, _ORIG_OS_ROOT_SYMLINKS):
         if target == os_link or os_link in target.parents:
-            if os_link.is_symlink():
+            try:
+                os_link_is_sym = is_symlink_strict(os_link)
+            except (OSError, ValueError):
+                continue
+            if os_link_is_sym:
                 try:
                     return os_link.resolve(), target.relative_to(os_link).parts
                 except (OSError, RuntimeError):
@@ -220,8 +234,8 @@ def _open_safe_dir_fd(
     os_root_symlinks = _resolve_override(
         "_OS_ROOT_SYMLINKS", _OS_ROOT_SYMLINKS, _ORIG_OS_ROOT_SYMLINKS
     )
-    if target.is_symlink() and not (anchor is None and target in os_root_symlinks):
-        raise UnsafeStatePathError(f"refusing symlinked state directory: {target}")
+    if not (anchor is None and target in os_root_symlinks):
+        _assert_not_symlink_strict(target, "state directory")
 
     dir_flags = _dir_open_flags()
     anchored = False
@@ -230,8 +244,7 @@ def _open_safe_dir_fd(
 
     if anchor is not None:
         base = Path(anchor)
-        if base.is_symlink():
-            raise UnsafeStatePathError(f"refusing symlinked state root: {base}")
+        _assert_not_symlink_strict(base, "state root")
         is_under, rel_parts = _path_is_lexically_under(target, base)
         if is_under:
             anchored = True
@@ -249,14 +262,38 @@ def _open_safe_dir_fd(
         except FileExistsError:
             created_start = False
         except FileNotFoundError:
-            start.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if start.parent == start or str(start.parent) in ("", "."):
+                raise
+            parent_fd = _open_safe_dir_fd(
+                start.parent,
+                anchor=None,
+                create=True,
+                env=env,
+                home=home,
+            )
+            if parent_fd is None:
+                raise UnsafeStatePathError(
+                    f"unable to create parent directory for state root: {start}"
+                )
             try:
-                os.mkdir(str(start), 0o700)
-                created_start = True
-            except FileExistsError:
-                created_start = False
-        if start.is_symlink():
-            raise UnsafeStatePathError(f"refusing symlinked state root: {start}")
+                try:
+                    os.mkdir(start.name, 0o700, dir_fd=parent_fd)
+                    created_start = True
+                except FileExistsError:
+                    created_start = False
+                except OSError as exc:
+                    if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                        raise UnsafeStatePathError(
+                            f"refusing unsafe state root: {start}"
+                        ) from exc
+                    raise
+            finally:
+                os.close(parent_fd)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise UnsafeStatePathError(f"refusing unsafe state root: {start}") from exc
+            raise
+        _assert_not_symlink_strict(start, "state root")
 
     try:
         cur_fd = os.open(str(start), dir_flags)
@@ -476,8 +513,8 @@ def _exclusive_file_lock(
     open_target = lock_path.name if dir_fd is not None else str(lock_path)
     locked_fd: int | None = None
     for _attempt in range(_MAX_LOCK_ATTEMPTS):
-        if dir_fd is None and lock_path.is_symlink():
-            raise UnsafeStatePathError(f"refusing symlinked lock file: {lock_path}")
+        if dir_fd is None:
+            _assert_not_symlink_strict(lock_path, "lock file")
         try:
             fd = os.open(open_target, flags, 0o600, dir_fd=dir_fd)
         except OSError as exc:
@@ -548,8 +585,8 @@ def _open_append_safe(
     path: Path, *, dir_fd: int | None = None, label: str = "state file"
 ) -> int:
     """Open ``path`` for 0600 append without following symlinks, blocking on FIFOs, or laundering unsafe files (COLD-R93-B1)."""
-    if dir_fd is None and path.is_symlink():
-        raise UnsafeStatePathError(f"refusing symlinked {label}: {path}")
+    if dir_fd is None:
+        _assert_not_symlink_strict(path, label)
     flags = (
         os.O_WRONLY
         | os.O_CREAT
@@ -689,14 +726,7 @@ def _read_json_safe(
 ) -> dict[str, Any] | None:
     """Read a regular bounded JSON object file without following symlinks, else None."""
     if dir_fd is None:
-        try:
-            is_sym = is_symlink_strict(path)
-        except (OSError, ValueError) as exc:
-            raise UnsafeStatePathError(
-                f"refusing unreadable state file {path}: {exc}"
-            ) from exc
-        if is_sym:
-            raise UnsafeStatePathError(f"refusing symlinked state file: {path}")
+        _assert_not_symlink_strict(path, "state file")
         try:
             os.lstat(path)
         except (FileNotFoundError, NotADirectoryError):

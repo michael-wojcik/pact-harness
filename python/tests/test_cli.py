@@ -5881,6 +5881,69 @@ def test_cli_uninstall_antigravity_r11_b2_validates_paths_and_refuses_empty_syml
         for note in doc_cwd["notes"]
     ), doc_cwd["notes"]
 
+    # COLD-R114-S1: contract_problems() always runs independently of Path.cwd() / contract_payload()
+    # and fails closed into errors on (OSError, RuntimeError, ValueError).
+    s1_state_dir = tmp_path / "state"
+    s1_state_dir.mkdir(exist_ok=True)
+    s1_outside_mem = tmp_path / "r114-s1-outside-memory"
+    s1_outside_mem.mkdir()
+    s1_mem_symlink = s1_state_dir / "memory"
+    s1_mem_symlink.symlink_to(s1_outside_mem, target_is_directory=True)
+    try:
+        # (a) Malformed CLAUDE_PROJECT_DIR cannot mask symlinked $PACT_HOME/memory
+        with monkeypatch.context() as mp_s1_proj:
+            mp_s1_proj.setenv("CLAUDE_PROJECT_DIR", " /tmp/leading-space")
+            rc_s1_proj = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_s1_proj = capsys.readouterr()
+        assert rc_s1_proj == cli.EXIT_PROBLEM, cap_s1_proj
+        doc_s1_proj = json.loads(cap_s1_proj.out)
+        assert doc_s1_proj["compat_writes"] == {}, doc_s1_proj
+        assert any(
+            err.startswith("memory_canonical_symlinked:") for err in doc_s1_proj["errors"]
+        ), doc_s1_proj["errors"]
+
+        # (b) Unlinked cwd cannot mask symlinked $PACT_HOME/memory
+        with monkeypatch.context() as mp_s1_cwd:
+            mp_s1_cwd.setattr(
+                cli.Path,
+                "cwd",
+                staticmethod(lambda: (_ for _ in ()).throw(FileNotFoundError("cwd gone"))),
+            )
+            rc_s1_cwd = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_s1_cwd = capsys.readouterr()
+        assert rc_s1_cwd == cli.EXIT_PROBLEM, cap_s1_cwd
+        doc_s1_cwd = json.loads(cap_s1_cwd.out)
+        assert doc_s1_cwd["compat_writes"] == {}, doc_s1_cwd
+        assert any(
+            err.startswith("memory_canonical_symlinked:") for err in doc_s1_cwd["errors"]
+        ), doc_s1_cwd["errors"]
+
+        # (c1) Malformed PACT_TEST_MEMORY_DIR with symlinked memory still fails closed (never exit 0)
+        with monkeypatch.context() as mp_s1_tmem_sym:
+            mp_s1_tmem_sym.setenv("PACT_TEST_MEMORY_DIR", " /tmp/evil")
+            rc_s1_tmem_sym = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_s1_tmem_sym = capsys.readouterr()
+        assert rc_s1_tmem_sym == cli.EXIT_PROBLEM, cap_s1_tmem_sym
+        doc_s1_tmem_sym = json.loads(cap_s1_tmem_sym.out)
+        assert any(
+            err.startswith("state_contract_error:") and "PACT_TEST_MEMORY_DIR" in err
+            for err in doc_s1_tmem_sym["errors"]
+        ), doc_s1_tmem_sym["errors"]
+    finally:
+        s1_mem_symlink.unlink()
+
+    # (c2) Malformed PACT_TEST_MEMORY_DIR alone fails closed in errors with exit 1 (never downgraded to note)
+    with monkeypatch.context() as mp_s1_tmem:
+        mp_s1_tmem.setenv("PACT_TEST_MEMORY_DIR", " /tmp/evil")
+        rc_s1_tmem = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_s1_tmem = capsys.readouterr()
+    assert rc_s1_tmem == cli.EXIT_PROBLEM, cap_s1_tmem
+    doc_s1_tmem = json.loads(cap_s1_tmem.out)
+    assert any(
+        err.startswith("state_contract_error:") and "PACT_TEST_MEMORY_DIR" in err
+        for err in doc_s1_tmem["errors"]
+    ), doc_s1_tmem["errors"]
+
     # R105-TEST-S1 (C21-08c): _cmd_uninstall_antigravity catches ValueError with lone surrogates cleanly.
     from pact_harness.install import antigravity as _ag_inst_r105
 

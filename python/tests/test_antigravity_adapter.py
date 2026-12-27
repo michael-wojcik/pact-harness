@@ -21404,8 +21404,11 @@ def test_r66_r67_r68_symlink_loop_resolve_nul_identity_and_trailing_space_warm(
                 with pytest.raises(UnsafeStatePathError, match="unreadable warm socket parent"):
                     _ag_warm_r112._warm_socket_parent_anchor(r112_locked_dir / "sub", None)
 
-        # (11) R113-ARCH-N3: public bridge facade exports validate_warm_socket & assert_safe_regular_state_file
-        #      and routes through private symbols for monkeypatch compatibility.
+        # (11) R113-ARCH-N3 + R114-SEC-N2/ARCH-N1/COD-N1/TEST-N1: public bridge facade exports
+        #      validate_warm_socket & assert_safe_regular_state_file in __all__ and routes through
+        #      private symbols for monkeypatch compatibility.
+        assert "assert_safe_regular_state_file" in bridge_mod.__all__
+        assert "validate_warm_socket" in bridge_mod.__all__
         r113_calls: list[str] = []
         with (
             _mock_r111.patch.object(
@@ -21424,6 +21427,152 @@ def test_r66_r67_r68_symlink_loop_resolve_nul_identity_and_trailing_space_warm(
                 os.lstat(r112_ok_root), "probe", r112_ok_root
             )
         assert r113_calls == ["sock:w.sock", "file:probe:ok-plugin"]
+
+        # (12) R114-SEC-L1: _antigravity_state uses is_symlink_strict across all 5 symlink checks
+        #      (failing closed on ELOOP/EACCES under Py3.14) and hardens missing start.parent creation
+        #      against untrusted symlink ancestors while preserving trusted _OS_ROOT_SYMLINKS.
+        from pact_harness.adapters import _antigravity_state as _ag_state_r114
+
+        with _mock_r111.patch.object(Path, "is_symlink", lambda self: False):
+            # target / base symlink + ELOOP + EACCES checks in _open_safe_dir_fd
+            with pytest.raises(UnsafeStatePathError, match="symlinked state directory"):
+                _ag_state_r114._open_safe_dir_fd(r112_sym_json, create=False)
+            with pytest.raises(UnsafeStatePathError, match="unreadable state directory"):
+                _ag_state_r114._open_safe_dir_fd(r66_loop_a / "sub", create=False)
+            with pytest.raises(UnsafeStatePathError, match="symlinked state root"):
+                _ag_state_r114._open_safe_dir_fd(
+                    r112_sym_json / "pact-harness", anchor=r112_sym_json, create=False
+                )
+            with pytest.raises(UnsafeStatePathError, match="unreadable state root"):
+                _ag_state_r114._open_safe_dir_fd(
+                    r112_ok_root / "sub", anchor=r66_loop_a / "root", create=False
+                )
+            # _exclusive_file_lock & _open_append_safe with dir_fd=None
+            with pytest.raises(UnsafeStatePathError, match="symlinked lock file"):
+                with _ag_state_r114._exclusive_file_lock(r112_sym_json):
+                    pass
+            with pytest.raises(UnsafeStatePathError, match="unreadable lock file"):
+                with _ag_state_r114._exclusive_file_lock(r66_loop_a / "x.lock"):
+                    pass
+            with pytest.raises(UnsafeStatePathError, match="symlinked state file"):
+                _ag_state_r114._open_append_safe(r112_sym_json)
+            with pytest.raises(UnsafeStatePathError, match="unreadable state file"):
+                _ag_state_r114._open_append_safe(r66_loop_a / "x.log")
+            if os.geteuid() != 0:
+                with pytest.raises(UnsafeStatePathError, match="unreadable state directory"):
+                    _ag_state_r114._open_safe_dir_fd(r112_locked_dir / "sub", create=False)
+                with pytest.raises(UnsafeStatePathError, match="unreadable lock file"):
+                    with _ag_state_r114._exclusive_file_lock(r112_locked_dir / "x.lock"):
+                        pass
+                with pytest.raises(UnsafeStatePathError, match="unreadable state file"):
+                    _ag_state_r114._open_append_safe(r112_locked_dir / "x.log")
+
+        # Hardened line 252 ancestor creation: refuse untrusted symlink ancestor & dangling parent
+        r114_victim_dir = r112_dir / "r114-victim"
+        r114_victim_dir.mkdir(mode=0o700)
+        r114_untrusted_sym = r112_dir / "r114-untrusted-sym"
+        r114_untrusted_sym.symlink_to(r114_victim_dir)
+        r114_evil_anchor = r114_untrusted_sym / "missing-mid" / "st-root"
+        with pytest.raises(UnsafeStatePathError):
+            _ag_state_r114._ensure_safe_dir(
+                r114_evil_anchor / "pact-harness", anchor=r114_evil_anchor
+            )
+        assert not (r114_victim_dir / "missing-mid").exists()
+
+        r114_dangling_sym = r112_dir / "r114-dangling-sym"
+        r114_dangling_sym.symlink_to(r112_dir / "r114-does-not-exist")
+        r114_dangling_anchor = r114_dangling_sym / "st-root"
+        with pytest.raises(UnsafeStatePathError):
+            _ag_state_r114._ensure_safe_dir(
+                r114_dangling_anchor / "pact-harness", anchor=r114_dangling_anchor
+            )
+
+        # Positive controls: real missing parent AND allowlisted _OS_ROOT_SYMLINKS both succeed
+        r114_real_anchor = r112_dir / "r114-real-missing" / "st-root"
+        _ag_state_r114._ensure_safe_dir(
+            r114_real_anchor / "pact-harness", anchor=r114_real_anchor
+        )
+        assert (r114_real_anchor / "pact-harness").is_dir()
+        assert stat.S_IMODE(os.lstat(r114_real_anchor).st_mode) == 0o700
+
+        r114_os_real = r112_dir / "r114-os-real"
+        r114_os_real.mkdir(mode=0o700)
+        r114_os_alias = r112_dir / "r114-os-alias"
+        r114_os_alias.symlink_to(r114_os_real)
+        with _mock_r111.patch.object(bridge_mod, "_OS_ROOT_SYMLINKS", (r114_os_alias,)):
+            r114_os_anchor = r114_os_alias / "os-missing" / "st-root"
+            _ag_state_r114._ensure_safe_dir(
+                r114_os_anchor / "pact-harness", anchor=r114_os_anchor
+            )
+            assert (r114_os_real / "os-missing" / "st-root" / "pact-harness").is_dir()
+
+        # (13) R114-SEC-L2: _ensure_warm_worker stale-tree release check uses dir_fd os.stat
+        #      (never os.path.lexists) and fails closed early on non-ENOENT OSError.
+        with tempfile.TemporaryDirectory(prefix="ag-r114-", dir="/tmp") as r114_short_raw:
+            r114_warm_st = Path(r114_short_raw) / "st"
+            r114_warm_ph = r114_warm_st / "pact-harness"
+            r114_warm_ph.mkdir(parents=True, mode=0o700)
+            os.chmod(r114_warm_st, 0o700)
+            os.chmod(r114_warm_ph, 0o700)
+            r114_warm_sock = r114_warm_ph / "ag.sock"
+            r114_warm_sock.write_text("", encoding="utf-8")
+            r114_warm_cfg = BridgeConfig(
+                mode="shadow",
+                plugin_root=r112_ok_root,
+                state_root=r114_warm_st,
+                python=sys.executable,
+                warm_worker=True,
+            )
+            r114_real_stat = os.stat
+            r114_dir_fd_stat_calls: list[tuple[str, int]] = []
+            r114_spawn_calls: list[int] = []
+
+            def _fail_eacces_sock_stat(
+                p: Any, *, dir_fd: int | None = None, follow_symlinks: bool = True
+            ) -> os.stat_result:
+                if (
+                    dir_fd is not None
+                    and not follow_symlinks
+                    and p == r114_warm_sock.name
+                ):
+                    r114_dir_fd_stat_calls.append((str(p), dir_fd))
+                    raise PermissionError(errno.EACCES, "simulated EACCES on stale socket")
+                return r114_real_stat(p, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+
+            def _forbid_lexists(_p: Any) -> bool:
+                raise AssertionError("os.path.lexists must not be called in _ensure_warm_worker")
+
+            with (
+                _mock_r111.patch.object(os.path, "lexists", _forbid_lexists),
+                _mock_r111.patch.object(_ag_warm_r112.os, "stat", _fail_eacces_sock_stat),
+                _mock_r111.patch.object(bridge_mod, "_validate_warm_socket", lambda *_a, **_kw: True),
+                _mock_r111.patch.object(
+                    _ag_warm_r112, "_socket_matches_plugin_root", lambda *_a, **_kw: True
+                ),
+                _mock_r111.patch.object(
+                    _ag_warm_r112,
+                    "_ping_warm_socket_info",
+                    lambda *_a, **_kw: ("ok", {"status": "stale-tree"}),
+                ),
+                _mock_r111.patch.object(bridge_mod, "_wait_for_socket_release", lambda *_a, **_kw: None),
+                _mock_r111.patch.object(
+                    bridge_mod,
+                    "_spawn_warm_worker_detached",
+                    lambda *_a, **_kw: r114_spawn_calls.append(1),
+                ),
+            ):
+                assert (
+                    _ag_warm_r112._ensure_warm_worker(
+                        r114_warm_sock,
+                        config=r114_warm_cfg,
+                        plugin_root=r112_ok_root,
+                        state_root=r114_warm_st,
+                        budget_s=0.5,
+                    )
+                    is False
+                )
+            assert len(r114_dir_fd_stat_calls) == 1
+            assert r114_spawn_calls == []
     finally:
         for locked_p in r112_chmod_restore:
             try:
@@ -21600,7 +21749,10 @@ def test_r66_r67_r68_symlink_loop_resolve_nul_identity_and_trailing_space_warm(
     r66_sc_probs = sc_mod.contract_problems(
         state_root=r29_root / "st-r66-sc", home=r66_sc_home
     )
-    assert any(p.startswith("memory_compat_target_missing:") for p in r66_sc_probs), r66_sc_probs
+    assert any(p.startswith("memory_compat_unreadable:") for p in r66_sc_probs), r66_sc_probs
+    assert not any(
+        p.startswith("memory_compat_target_missing:") for p in r66_sc_probs
+    ), r66_sc_probs
 
     # (5) R67-N1 / R67-Cold-RN1 / R67-Cold-RN2: NUL-corrupted .identity.json and legacy-project.json
     #     never raise uncaught ValueError("embedded null byte").

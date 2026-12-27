@@ -1944,18 +1944,21 @@ def test_doctor_antigravity_r7_b1_pep405_symlinked_parent_dir_rce_and_sibling_py
             **lstat_map,
             "/bin": _fake_stat(stat_mod.S_IFDIR | 0o755, 0, 4),
         }
-        mp_os_alias.setattr(cli.os, "lstat", lambda p: lstat_map[str(p)])
+        def _fake_lstat(p: os.PathLike[str] | str) -> os.stat_result:
+            key = str(p)
+            if key in lstat_map:
+                return lstat_map[key]
+            raise FileNotFoundError(errno.ENOENT, "missing", key)
+
+        mp_os_alias.setattr(cli.os, "lstat", _fake_lstat)
         mp_os_alias.setattr(cli.os, "stat", lambda p: stat_map[str(p)])
-        mp_os_alias.setattr(cli.os.path, "lexists", lambda _p: False)
         assert cli._is_trusted_parent_alias(Path("/bin"), Path("/usr/bin")) is True
         # Non-root symlink /bin -> rejected
         lstat_map["/bin"] = _fake_stat(stat_mod.S_IFLNK | 0o777, 1000, 2)
         assert cli._is_trusted_parent_alias(Path("/bin"), Path("/usr/bin")) is False
         # Mismatched pyvenv.cfg -> rejected even if root-owned
         lstat_map["/bin"] = _fake_stat(stat_mod.S_IFLNK | 0o777, 0, 2)
-        mp_os_alias.setattr(
-            cli.os.path, "lexists", lambda p: str(p) == "/pyvenv.cfg"
-        )
+        lstat_map["/pyvenv.cfg"] = _fake_stat(stat_mod.S_IFREG | 0o644, 0, 5)
         assert cli._is_trusted_parent_alias(Path("/bin"), Path("/usr/bin")) is False
 
 

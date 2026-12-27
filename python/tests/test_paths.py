@@ -821,10 +821,30 @@ def test_plugin_root_override_wins(
     sc_pinned = sc_home / ".claude" / "pact-memory" / "memory.db"
     sc_pinned.symlink_to(sc_loop_a)
     sc_problems = sc_mod.contract_problems(state_root=sc_state, env={}, home=sc_home)
+    # COLD-R114-S2: ELOOP resolution failure on the pinned compat symlink emits
+    # memory_compat_unreadable (matching docs/state-contract.md), never memory_compat_target_missing.
     assert any(
-        p.startswith("memory_compat_target_missing:") and "-> None" in p
+        p.startswith("memory_compat_unreadable:") and "cannot resolve pinned compat symlink" in p
         for p in sc_problems
     ), sc_problems
+    assert not any(
+        p.startswith("memory_compat_target_missing:") for p in sc_problems
+    ), sc_problems
+    # Non-loop dangling symlink targeting a missing file under PACT_HOME still emits memory_compat_target_missing.
+    sc_dangling_home = tmp_path / "r114-dangling-home"
+    (sc_dangling_home / ".claude" / "pact-memory").mkdir(parents=True)
+    (sc_dangling_home / ".claude" / "pact-memory" / "memory.db").symlink_to(
+        sc_state / "memory" / "memory.db"
+    )
+    sc_dangling_probs = sc_mod.contract_problems(
+        state_root=sc_state, env={}, home=sc_dangling_home
+    )
+    assert any(
+        p.startswith("memory_compat_target_missing:") for p in sc_dangling_probs
+    ), sc_dangling_probs
+    assert not any(
+        p.startswith("memory_compat_unreadable:") for p in sc_dangling_probs
+    ), sc_dangling_probs
 
     # COLD-R112-N2 & R112-COD-N1: paths._expanded delegates to expand_tilde_path_strict
     # (preserving trailing POSIX ASCII spaces and rejecting NUL/control chars) and

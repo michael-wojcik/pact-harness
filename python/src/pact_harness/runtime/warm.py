@@ -52,6 +52,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover -- non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
+
 from ..contract import DIRECTIVE_CAPABILITIES, ENVELOPE_VERSIONS, TURN_STOP_CAPABILITY
 from ..errors import PactHarnessError
 from ..paths import (
@@ -268,12 +273,30 @@ def run_forked(
             os.close(err_r)
             os.close(launch_r)
             try:
+                # Relocate any child pipe descriptor that landed in {0, 1, 2}
+                # (possible when stdin/stdout/stderr were closed before fork)
+                # above 2 BEFORE any dup2/close so no descriptor clobbers
+                # another and launch_w keeps O_CLOEXEC >= 3 (R114-SEC-N1).
+                if fcntl is not None:
+                    def _relocate_above_stdio(fd: int) -> int:
+                        if fd >= 3:
+                            return fd
+                        if hasattr(fcntl, "F_DUPFD_CLOEXEC"):
+                            return fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+                        moved = fcntl.fcntl(fd, fcntl.F_DUPFD, 3)
+                        os.set_inheritable(moved, False)
+                        return moved
+
+                    launch_w = _relocate_above_stdio(launch_w)
+                    in_r = _relocate_above_stdio(in_r)
+                    out_w = _relocate_above_stdio(out_w)
+                    err_w = _relocate_above_stdio(err_w)
                 os.dup2(in_r, 0)
                 os.dup2(out_w, 1)
                 os.dup2(err_w, 2)
-                os.close(in_r)
-                os.close(out_w)
-                os.close(err_w)
+                for fd in (in_r, out_w, err_w):
+                    if fd > 2:
+                        os.close(fd)
                 os.environ.clear()
                 os.environ.update(env)
                 if cwd_fs:
@@ -569,10 +592,21 @@ class WarmTransport:
                         return recovered
                 raise
             chunks: list[bytes] = []
+            total_bytes = 0
             while True:
-                chunk = client.recv(65536)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise WarmTransportError("warm worker response timed out")
+                client.settimeout(remaining)
+                try:
+                    chunk = client.recv(65536)
+                except (TimeoutError, socket.timeout) as exc:
+                    raise WarmTransportError("warm worker response timed out") from exc
                 if not chunk:
                     break
+                total_bytes += len(chunk)
+                if total_bytes > MAX_FRAME_BYTES:
+                    raise WarmTransportError("response exceeds the warm transport frame cap")
                 chunks.append(chunk)
                 if b"\n" in chunk:
                     break
@@ -1121,13 +1155,13 @@ def serve(
     if idle_timeout_s is not None:
         if isinstance(idle_timeout_s, bool) or not isinstance(idle_timeout_s, (int, float)):
             raise ValueError(
-                f"idle_timeout_s must be a positive finite number or None, got {idle_timeout_s!r}"
+                f"idle_timeout_s must be a positive finite number <= {MAX_IDLE_TIMEOUT_S:g}s or None, got {idle_timeout_s!r}"
             )
         try:
             idle_timeout_val = float(idle_timeout_s)
         except OverflowError as exc:
             raise ValueError(
-                f"idle_timeout_s must be a positive finite number or None, got {idle_timeout_s!r}"
+                f"idle_timeout_s must be a positive finite number <= {MAX_IDLE_TIMEOUT_S:g}s or None, got {idle_timeout_s!r}"
             ) from exc
         if not math.isfinite(idle_timeout_val) or idle_timeout_val <= 0 or idle_timeout_val > MAX_IDLE_TIMEOUT_S:
             raise ValueError(

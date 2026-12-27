@@ -155,8 +155,6 @@ def test_a_live_worker_with_a_different_digest_is_stale(
 
 
 def test_a_dead_worker_record_is_ignored(tmp_path: Path) -> None:
-    import subprocess
-
     root = tree(tmp_path)
     state = tmp_path / "state"
     socket = state / "pact-harness" / "dsh-1-1.sock"

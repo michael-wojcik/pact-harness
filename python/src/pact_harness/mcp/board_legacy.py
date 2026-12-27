@@ -23,7 +23,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Mapping
 
-from ..paths import is_cwd_or_home
+from ..paths import is_cwd_or_home, resolve_reject_eloop
 from .board import (
     BoardError,
     _validate_namespace,
@@ -70,8 +70,37 @@ def _safe_component(value: Any, label: str) -> str:
 _is_cwd_or_home = is_cwd_or_home
 
 
+_UNSAFE_PATH_CONTROL_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
+)
+
+
 def _has_lone_surrogate(text: str) -> bool:
     return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+
+
+def _has_unsafe_control_char(text: str) -> bool:
+    """Return True when ``text`` contains NUL, C0, DEL/C1, line-separator, or bidi controls."""
+    return bool(_UNSAFE_PATH_CONTROL_RE.search(text))
+
+
+def _has_relative_dot_segment(raw_text: str) -> bool:
+    """Return True when ``raw_text`` contains any raw ``.`` or ``..`` path segment."""
+    normalized = raw_text
+    if os.sep and os.sep != "/":
+        normalized = normalized.replace(os.sep, "/")
+    if os.altsep and os.altsep != "/":
+        normalized = normalized.replace(os.altsep, "/")
+    return any(segment in (".", "..") for segment in normalized.split("/"))
+
+
+def _is_real_dir_lstat(path: Path) -> bool:
+    """Return True only when ``path`` is a real non-symlink directory via ``os.lstat``."""
+    try:
+        st = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    return stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode)
 
 
 def _encoded(value: Any) -> bytes:
@@ -176,7 +205,7 @@ def _resolve_contained_bridge_cwd(
                     "malformed_state",
                     f"legacy bridge member cwd cannot be resolved: {relative}",
                 ) from exc
-            if not cur_resolved.is_dir():
+            if not _is_real_dir_lstat(cur_resolved):
                 raise BoardError(
                     "malformed_state",
                     f"legacy bridge member cwd prefix is not a directory: {relative}",
@@ -197,7 +226,7 @@ def _resolve_contained_bridge_cwd(
                 resolved_link = candidate.resolve(strict=True)
             except FileNotFoundError as exc:
                 try:
-                    nonstrict_target = candidate.resolve(strict=False)
+                    nonstrict_target = resolve_reject_eloop(candidate)
                 except (OSError, RuntimeError, ValueError):
                     nonstrict_target = None
                 if (
@@ -215,7 +244,7 @@ def _resolve_contained_bridge_cwd(
                     "malformed_state",
                     f"legacy bridge member cwd cannot be resolved: {relative}",
                 ) from exc
-            if not resolved_link.is_dir():
+            if not _is_real_dir_lstat(resolved_link):
                 raise BoardError(
                     "malformed_state",
                     f"legacy bridge member cwd symlink target is not a directory: {relative}",
@@ -236,7 +265,7 @@ def _resolve_contained_bridge_cwd(
             "malformed_state",
             f"legacy bridge member cwd cannot be resolved: {relative}",
         ) from exc
-    if not cur_resolved.is_dir():
+    if not _is_real_dir_lstat(cur_resolved):
         raise BoardError(
             "malformed_state",
             f"legacy bridge member cwd must be a directory: {relative}",
@@ -262,6 +291,10 @@ class LegacyTransaction:
         self.state_root = Path(state_root)
         self.state = state
         self.requested_root = requested_root
+        self._explicit_root = requested_root is not None
+        self._is_custom_explicit_root = False
+        self._validated_root_id: tuple[int, int] | None = None
+        self._created_root_ancestors: list[Path] = []
         self.root: Path | None = None
         self.root_open_path: Path | None = None
         self.retained = False
@@ -291,6 +324,8 @@ class LegacyTransaction:
                 self.root_fd = os.open(str(self.root_open_path), _dir_flags())
             except OSError as exc:
                 raise BoardError("unsafe_state", "legacy root and lock must be real non-symlink paths") from exc
+            if self._explicit_root:
+                self._verify_explicit_root_fd()
             # COLD-R86-S1: Read-only pre-check BEFORE creating or fchmod'ing any
             # lock directories/files inside legacy_root so refused foreign roots
             # suffer zero on-disk mutations.
@@ -443,6 +478,12 @@ class LegacyTransaction:
             self._locked_shared = False
             self._shared_dir_needs_tighten = False
             self._close()
+            for created_dir in reversed(self._created_root_ancestors):
+                try:
+                    os.rmdir(created_dir)
+                except OSError:
+                    pass
+            self._created_root_ancestors.clear()
 
     def _acquire_verified_lock(
         self,
@@ -552,14 +593,14 @@ class LegacyTransaction:
         try:
             control_fd = self._open_directory((self.namespace,), create=False)
         except FileNotFoundError:
-            self._assert_unowned_root()
+            self._assert_unowned_root(pre_lock=True)
             return
         try:
             raw = self._read_bytes(control_fd, "legacy-project.json")
         finally:
             os.close(control_fd)
         if raw is None:
-            self._assert_unowned_root()
+            self._assert_unowned_root(pre_lock=True)
             return
         try:
             marker = json.loads(raw.decode("utf-8"))
@@ -570,9 +611,298 @@ class LegacyTransaction:
         if marker != self._expected_marker():
             raise BoardError("legacy_project_conflict", CONFLICT_MESSAGE)
 
+    def _check_explicit_root_stat(self, info: os.stat_result) -> None:
+        """Verify explicit legacy_root fstat is an owned, non-group/world-writable directory."""
+        if not stat.S_ISDIR(info.st_mode):
+            raise BoardError("unsafe_state", "legacy root must be a directory")
+        if _is_foreign_owner(info):
+            raise BoardError("unsafe_state", "legacy root must be owned by the current user")
+        if stat.S_IMODE(info.st_mode) & 0o022:
+            raise BoardError(
+                "unsafe_state",
+                "legacy root must not be group- or world-writable",
+            )
+
+    def _verify_explicit_root_fd(self) -> None:
+        """Verify self.root_fd matches the validated explicit legacy_root inode, owner, and mode."""
+        info = os.fstat(self.root_fd)
+        self._check_explicit_root_stat(info)
+        if (
+            self._validated_root_id is not None
+            and (info.st_dev, info.st_ino) != self._validated_root_id
+        ):
+            raise BoardError("unsafe_state", "legacy root changed during inspection")
+
+    def _walk_and_create_explicit_root(self, raw_path: Path) -> tuple[Path, tuple[int, int]]:
+        """Walk explicit legacy_root ancestors with dir_fd+O_NOFOLLOW and create missing leaves 0700.
+
+        Refuses leaf symlinks and user-owned/foreign symlink ancestors BEFORE any
+        ``mkdir`` runs. Only root-owned platform alias ancestors (for example macOS
+        ``/tmp`` -> ``/private/tmp`` or ``/var`` -> ``/private/var``) are
+        canonicalized when ``euid != 0``.
+        """
+        parts = raw_path.parts[1:]
+        if not parts:
+            raise BoardError("unsafe_state", "legacy_root must not be the filesystem root")
+        is_posix = os.name == "posix" and hasattr(os, "geteuid")
+        euid = os.geteuid() if is_posix else None
+        created_paths: list[Path] = []
+        try:
+            cur_fd = os.open(raw_path.anchor, _dir_flags())
+        except OSError as exc:
+            raise BoardError(
+                "unsafe_state",
+                "legacy root must be an existing real directory",
+            ) from exc
+        cur = Path(raw_path.anchor)
+        try:
+            for index, name in enumerate(parts):
+                is_final = index == len(parts) - 1
+                candidate = cur / name
+                created = False
+                try:
+                    entry_stat = os.stat(name, dir_fd=cur_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    try:
+                        os.mkdir(name, DIR_MODE, dir_fd=cur_fd)
+                        created = True
+                        created_paths.append(candidate)
+                    except FileExistsError:
+                        pass
+                    except OSError as exc:
+                        raise BoardError(
+                            "unsafe_state",
+                            "legacy root must be an existing real directory",
+                        ) from exc
+                    try:
+                        entry_stat = os.stat(name, dir_fd=cur_fd, follow_symlinks=False)
+                    except OSError as exc:
+                        raise BoardError(
+                            "unsafe_state",
+                            "legacy root must be an existing real directory",
+                        ) from exc
+                except OSError as exc:
+                    raise BoardError(
+                        "unsafe_state",
+                        "legacy root must be an existing real directory",
+                    ) from exc
+
+                if stat.S_ISLNK(entry_stat.st_mode):
+                    if not is_final and is_posix and euid != 0 and entry_stat.st_uid == 0:
+                        try:
+                            resolved_alias = Path(os.path.realpath(candidate, strict=True))
+                            alias_lstat = os.lstat(resolved_alias)
+                        except (OSError, RuntimeError, ValueError) as exc:
+                            raise BoardError(
+                                "unsafe_state",
+                                "legacy_root platform alias ancestor cannot be resolved",
+                            ) from exc
+                        if _has_lone_surrogate(str(resolved_alias)):
+                            raise BoardError(
+                                "invalid_legacy_root",
+                                "legacy_root must be valid UTF-8 without lone surrogates",
+                            )
+                        if stat.S_ISLNK(alias_lstat.st_mode) or not stat.S_ISDIR(
+                            alias_lstat.st_mode
+                        ):
+                            raise BoardError(
+                                "unsafe_state",
+                                "legacy_root platform alias ancestor is not a real directory",
+                            )
+                        if alias_lstat.st_uid not in (0, euid):
+                            raise BoardError(
+                                "unsafe_state",
+                                "legacy_root platform alias ancestor is owned by another user",
+                            )
+                        try:
+                            next_fd = os.open(str(resolved_alias), _dir_flags())
+                        except OSError as exc:
+                            raise BoardError(
+                                "unsafe_state",
+                                "legacy_root platform alias ancestor cannot be opened safely",
+                            ) from exc
+                        try:
+                            alias_fstat = os.fstat(next_fd)
+                            if (
+                                not stat.S_ISDIR(alias_fstat.st_mode)
+                                or (alias_fstat.st_dev, alias_fstat.st_ino)
+                                != (alias_lstat.st_dev, alias_lstat.st_ino)
+                                or alias_fstat.st_uid not in (0, euid)
+                            ):
+                                raise BoardError(
+                                    "unsafe_state",
+                                    "legacy_root platform alias ancestor changed during inspection",
+                                )
+                        except BaseException:
+                            os.close(next_fd)
+                            raise
+                        os.close(cur_fd)
+                        cur_fd = next_fd
+                        cur = resolved_alias
+                        continue
+                    raise BoardError(
+                        "unsafe_state",
+                        "legacy_root must not traverse or target symlinks",
+                    )
+
+                if not stat.S_ISDIR(entry_stat.st_mode):
+                    raise BoardError("unsafe_state", "legacy root must be a directory")
+
+                try:
+                    next_fd = os.open(name, _dir_flags(), dir_fd=cur_fd)
+                except OSError as exc:
+                    raise BoardError(
+                        "unsafe_state",
+                        "legacy root and lock must be real non-symlink paths",
+                    ) from exc
+                try:
+                    info = os.fstat(next_fd)
+                    if not stat.S_ISDIR(info.st_mode):
+                        raise BoardError("unsafe_state", "legacy root must be a directory")
+                    if created:
+                        if _is_foreign_owner(info):
+                            raise BoardError(
+                                "unsafe_state",
+                                "legacy root must be owned by the current user",
+                            )
+                        if stat.S_IMODE(info.st_mode) != DIR_MODE:
+                            try:
+                                os.fchmod(next_fd, DIR_MODE)
+                                info = os.fstat(next_fd)
+                            except OSError as exc:
+                                raise BoardError(
+                                    "unsafe_state",
+                                    "legacy root permissions could not be set to 0700",
+                                ) from exc
+                            if stat.S_IMODE(info.st_mode) != DIR_MODE:
+                                raise BoardError(
+                                    "unsafe_state",
+                                    "legacy root permissions could not be set to 0700",
+                                )
+                    if is_final:
+                        self._check_explicit_root_stat(info)
+                    elif is_posix and info.st_uid not in (0, euid):
+                        raise BoardError(
+                            "unsafe_state",
+                            "legacy root ancestor must be owned by the current user or root",
+                        )
+                except BaseException:
+                    os.close(next_fd)
+                    raise
+                os.close(cur_fd)
+                cur_fd = next_fd
+                cur = candidate
+
+            final_info = os.fstat(cur_fd)
+            self._check_explicit_root_stat(final_info)
+            self._created_root_ancestors.extend(created_paths)
+            return cur, (final_info.st_dev, final_info.st_ino)
+        except BaseException:
+            for created_dir in reversed(created_paths):
+                try:
+                    os.rmdir(created_dir)
+                except OSError:
+                    pass
+            raise
+        finally:
+            os.close(cur_fd)
+
     def _select_root(self) -> Path:
         stored = self.state["project"].get("legacy_root")
-        selected = self.requested_root or stored or str(self.state_root)
+        self._is_custom_explicit_root = False
+        self._validated_root_id = None
+        if self._explicit_root:
+            selected = self.requested_root
+            if not isinstance(selected, str) or not selected:
+                raise BoardError(
+                    "invalid_legacy_root",
+                    "legacy_root must be a non-empty absolute path",
+                )
+            if _has_lone_surrogate(selected):
+                raise BoardError(
+                    "invalid_legacy_root",
+                    "legacy_root must be valid UTF-8 without lone surrogates",
+                )
+            if _has_unsafe_control_char(selected):
+                raise BoardError(
+                    "invalid_legacy_root",
+                    "legacy_root must not contain NUL or control characters",
+                )
+            if _has_relative_dot_segment(selected):
+                raise BoardError(
+                    "invalid_legacy_root",
+                    "legacy_root must not contain '.' or '..' segments",
+                )
+            path = Path(selected)
+            if not path.is_absolute() or (
+                os.name == "posix"
+                and (not selected.startswith("/") or path.anchor != os.sep)
+            ):
+                raise BoardError("invalid_legacy_root", "legacy_root must be absolute")
+            if stored and Path(stored) != path:
+                raise BoardError(
+                    "legacy_root_mismatch",
+                    "legacy_root is fixed at team creation and cannot be changed later",
+                )
+            try:
+                pre_resolved = resolve_reject_eloop(path)
+            except (OSError, RuntimeError, ValueError):
+                pre_resolved = None
+            if pre_resolved is not None:
+                if _has_lone_surrogate(str(pre_resolved)):
+                    raise BoardError(
+                        "invalid_legacy_root",
+                        "legacy_root must be valid UTF-8 without lone surrogates",
+                    )
+                if _is_cwd_or_home(path):
+                    raise BoardError(
+                        "unsafe_state",
+                        "legacy_root must not be the filesystem root, current working directory, or user home directory",
+                    )
+            prior_created = len(self._created_root_ancestors)
+            walked_path, validated_id = self._walk_and_create_explicit_root(path)
+            try:
+                try:
+                    canonical = walked_path.resolve(strict=True)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    raise BoardError(
+                        "unsafe_state",
+                        "legacy root must be an existing real directory",
+                    ) from exc
+                if not _is_real_dir_lstat(canonical):
+                    raise BoardError("unsafe_state", "legacy root must be a directory")
+                canonical_text = str(canonical)
+                if _has_lone_surrogate(canonical_text):
+                    raise BoardError(
+                        "invalid_legacy_root",
+                        "legacy_root must be valid UTF-8 without lone surrogates",
+                    )
+                if _is_cwd_or_home(canonical):
+                    raise BoardError(
+                        "unsafe_state",
+                        "legacy_root must not be the filesystem root, current working directory, or user home directory",
+                    )
+            except BaseException:
+                for created_dir in reversed(self._created_root_ancestors[prior_created:]):
+                    try:
+                        os.rmdir(created_dir)
+                    except OSError:
+                        pass
+                del self._created_root_ancestors[prior_created:]
+                raise
+            self.root_open_path = canonical
+            self._validated_root_id = validated_id
+            try:
+                resolved_state_root = resolve_reject_eloop(self.state_root)
+            except (OSError, RuntimeError, ValueError):
+                resolved_state_root = None
+            self._is_custom_explicit_root = (
+                resolved_state_root is None or canonical != resolved_state_root
+            )
+            self.state["project"]["legacy_root"] = canonical_text
+            return canonical
+
+        selected = stored or str(self.state_root)
         if not isinstance(selected, str) or not selected:
             raise BoardError("invalid_legacy_root", "legacy_root must be a non-empty absolute path")
         if _has_lone_surrogate(selected):
@@ -584,15 +914,8 @@ class LegacyTransaction:
         self.root_open_path = path
         if not path.is_absolute():
             raise BoardError("invalid_legacy_root", "legacy_root must be absolute")
-        if stored and self.requested_root:
-            stored_path = Path(stored)
-            if stored_path != path:
-                raise BoardError(
-                    "legacy_root_mismatch",
-                    "legacy_root is fixed at team creation and cannot be changed later",
-                )
         try:
-            pre_resolved = path.resolve(strict=False)
+            pre_resolved = resolve_reject_eloop(path)
         except (OSError, RuntimeError, ValueError):
             pre_resolved = None
         if pre_resolved is not None and _has_lone_surrogate(str(pre_resolved)):
@@ -605,7 +928,7 @@ class LegacyTransaction:
             canonical = path.resolve(strict=True)
         except (OSError, RuntimeError, ValueError) as exc:
             raise BoardError("unsafe_state", "legacy root must be an existing real directory") from exc
-        if not canonical.is_dir():
+        if not _is_real_dir_lstat(canonical):
             raise BoardError("unsafe_state", "legacy root must be a directory")
         canonical_text = str(canonical)
         if _has_lone_surrogate(canonical_text):
@@ -1113,7 +1436,46 @@ class LegacyTransaction:
         ):
             raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
 
-    def _assert_unowned_root(self) -> None:
+    def _assert_unowned_root(self, *, pre_lock: bool = False) -> None:
+        if self._is_custom_explicit_root:
+            try:
+                root_entries = os.listdir(self.root_fd)
+            except OSError as exc:
+                raise BoardError(
+                    "unsafe_state",
+                    "legacy root could not be inspected",
+                ) from exc
+            if pre_lock:
+                if root_entries:
+                    raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+                return
+            if self._shared_dir_needs_tighten:
+                raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+            allowed_root_entries = {SHARED_LOCK_DIR, self.namespace}
+            if any(entry not in allowed_root_entries for entry in root_entries):
+                raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+            if self.shared_control_fd >= 0:
+                try:
+                    shared_entries = os.listdir(self.shared_control_fd)
+                except OSError as exc:
+                    raise BoardError(
+                        "unsafe_state",
+                        "legacy shared lock directory could not be inspected",
+                    ) from exc
+                if any(entry != SHARED_LOCK_FILE for entry in shared_entries):
+                    raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+            if self.control_fd >= 0:
+                try:
+                    control_entries = os.listdir(self.control_fd)
+                except OSError as exc:
+                    raise BoardError(
+                        "unsafe_state",
+                        "legacy namespace directory could not be inspected",
+                    ) from exc
+                if any(entry != "legacy.lock" for entry in control_entries):
+                    raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+            return
+
         for name in ("teams", "tasks"):
             try:
                 descriptor = self._open_directory((name,), create=False)

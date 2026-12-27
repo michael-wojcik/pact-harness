@@ -1365,13 +1365,11 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     plan_r34_history = plan[r34_history:r35_history]
     plan_r35_history = plan[r35_history:r36_history]
     plan_r36_history = plan[r36_history:current]
-    plan_legacy = plan[r24_history:current]
     # plan_current retains all carried-forward accepted truth plus the
     # labelled historical records and the controlling Round-35 section;
     # controlling assertions use only the active Revision 38 section.
     plan_current = plan[r24_history:]
     plan_controlling = plan[current:]
-    plan_active = plan[:r23_history]
     for historical_round in (plan_r23_history, plan_r24_history, plan_r26_history, plan_r27_history, plan_r28_history, plan_r29_history, plan_r30_history, plan_r31_history, plan_r32_history, plan_r33_history, plan_r34_history, plan_r35_history, plan_r36_history):
         assert "(historical; superseded by Revision 41 §50)" in historical_round
     assert "(historical; superseded by Revision 41 §50)" in plan_r31_history[:300]
@@ -2970,7 +2968,7 @@ def test_round30_docs_only_malformed_custom_consent_correction_is_bounded():
     r30_marker = "## 42. Revision 33 Addendum"
     assert plan_raw.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 41)"
     active_index = plan.index(active_marker)
-    r34_history_index = plan.index(r34_history_marker)
+    assert r34_history_marker in plan
     r33_history_index = plan.index(r33_history_marker)
     r32_history_index = plan.index(r32_history_marker)
     r31_history_index = plan.index(r31_history_marker)
@@ -4186,7 +4184,6 @@ def test_round35_archive_writer_two_phase_and_bounded_exceptions_truth_is_guarde
     raw_plan = _page("docs/plans/dsh-behavioral-parity-remediation.md")
     readme = _plain(raw_readme)
     dsh = _plain(raw_dsh)
-    plan = _plain(raw_plan)
     marker = "<!-- gate-matrix:begin -->"
     dsh_manual_only = _plain(raw_dsh[: raw_dsh.index(marker)])
     r32_start = raw_plan.index("## 44. Revision 35 Addendum")
@@ -4577,14 +4574,12 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
     marker = "<!-- gate-matrix:begin -->"
     dsh_manual_only = _plain(raw_dsh[: raw_dsh.index(marker)])
     raw_plan = _page("docs/plans/dsh-behavioral-parity-remediation.md")
-    plan = _plain(raw_plan)
     r35_start = raw_plan.index("## 47. Revision 38 Addendum")
     r36_start = raw_plan.index("## 48. Revision 39 Addendum")
     r37_start = raw_plan.index("## 49. Revision 40 Addendum")
     r38_start = raw_plan.index("## 50. Revision 41 Addendum")
     plan_r35_history = _plain(raw_plan[r35_start:r36_start])
     plan_r36_history = _plain(raw_plan[r36_start:r37_start])
-    plan_r37_history = _plain(raw_plan[r37_start:r38_start])
     plan_controlling = _plain(raw_plan[r38_start:])
 
     note = 'Round-36 is the maintenance-candidate truth and truth-test reconciliation for the PR #64 CI-portability repairs on the integrated branch. It records the accepted candidate changes to process-snapshot admissibility, controlled boundary-fixture runtime selection and provenance preflight, atomic private activation-state creation, focused regressions and the measured Python collection census. Earlier accepted product and tooling behavior, including the merged Round-31 delivery and Kimi Code legacy-failure boundary, the archive contracts and all carried shadow, blocked, documentation-only and static-governance limits, remains landed. No installed-host ASAR or pinned vendor hook is changed, no new runtime arm, predicate, gate verdict, parity verdict, promotion or closure is created, and no final candidate fingerprint, official Round-36 evidence, reviewer approval or actual Linux CI outcome is claimed here. This maintenance candidate corrects reception of normal Linux process snapshots and startup ordering for the adapter-owned private state directory. Strict process rows still require positive pid, nonnegative ppid and pgid, nonempty state and normalized start; negative, nonnumeric, duplicate or malformed identities fail closed. Zero-PGID rows such as Linux kernel threads are admitted only as unrelated non-ownable rows: they can never form or authorize an owned anchor or signal. recordActivation now publishes its owner-only record atomically through writeStateFileAtomic with strictExisting:true, creating a missing private socket parent mode0700 under a loose umask while refusing a pre-existing broad or symlinked parent untouched. Controlled forge fixtures no longer borrow an ambient installed-host version or nonexistent macOS-only runtime paths; the official boundary path rechecks real clean read-only provenance before and after probing. Real-host boundary observations skip only when named prerequisites are absent; present-but-invalid dependencies still run and fail closed. These are bounded candidate repairs, not an assertion of full portability, universal containment or generic absolute parity.'
@@ -4933,7 +4928,6 @@ def test_round38_native_tmp_fixture_portability_truth_is_bounded():
         assert len(raw) == size and len(source.splitlines()) == lines, path
         assert hashlib.sha256(raw).hexdigest() == digest, path
     fixture = _page("adapters/dsh/test/project_memory_guard.test.js")
-    guard = _page("adapters/dsh/lib/project-memory-guard.js")
     alias_start = fixture.index("test('sec_r2_01_alias_and_canonical_spellings_share_one_canonical_lock'")
     alias_end = fixture.index("test('sec_r2_01_lock_fails_closed_for_symlink_dangling_nonregular_and_unresolvable_targets'", alias_start)
     alias_block = fixture[alias_start:alias_end]

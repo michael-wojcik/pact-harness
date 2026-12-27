@@ -2153,6 +2153,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         contract = _fallback_contract()
         contract_issues: list[str] = []
     else:
+        doctor_cwd: Path | None = None
         try:
             doctor_cwd = Path.cwd()
             contract = contract_payload(
@@ -2161,24 +2162,31 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 home=doctor_home,
                 cwd=doctor_cwd,
             )
+        except PactHarnessError as exc:
+            contract = _fallback_contract()
+            errors.append(
+                f"state_contract_error: {_sanitize_diagnostic_text(str(exc), bound=240)}"
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            contract = _fallback_contract()
+            notes.append(
+                "state contract checks skipped: compat_writes unavailable: "
+                f"{_sanitize_diagnostic_text(str(exc), bound=240)}"
+            )
+
+        # COLD-R114-S1: contract_problems() is independent of cwd / CLAUDE_PROJECT_DIR;
+        # always run it and fail closed into errors rather than downgrading to a note.
+        try:
             contract_issues = contract_problems(
                 state_root=effective_state.path,
                 env=os.environ,
                 home=doctor_home,
                 cwd=doctor_cwd,
             )
-        except PactHarnessError as exc:
-            contract = _fallback_contract()
+        except (PactHarnessError, OSError, RuntimeError, ValueError) as exc:
             contract_issues = []
             errors.append(
                 f"state_contract_error: {_sanitize_diagnostic_text(str(exc), bound=240)}"
-            )
-        except (OSError, RuntimeError, ValueError) as exc:
-            contract = _fallback_contract()
-            contract_issues = []
-            notes.append(
-                "state contract checks skipped: "
-                f"{_sanitize_diagnostic_text(str(exc), bound=240)}"
             )
     errors.extend(_sanitize_path_display(item, bound=512) for item in contract_issues)
 

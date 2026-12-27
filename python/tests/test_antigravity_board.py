@@ -1268,9 +1268,8 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
     assert not (race_root_a / "antigravity").exists()
     assert not (race_root_a / "antigravity" / "legacy.lock").exists()
 
-    # (H2b) Concurrent race with pre-existing 0o755 pact-harness/ -> mode preserved at 0o755,
-    # newly created lock file and namespace dir rolled back.
-    race_state_b = tmp_path / "state-race-b"
+    # (H2b) Concurrent race on default state_root with pre-existing 0o755 pact-harness/ ->
+    # mode preserved at 0o755, newly created lock file and legacy.lock rolled back.
     race_root_b = tmp_path / "legacy-race-b"
     race_shared_b = race_root_b / "pact-harness"
     race_shared_b.mkdir(parents=True)
@@ -1288,20 +1287,19 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
                     "project_dir": str(project),
                     "session_id": "s1",
                     "team": "pact-ag",
-                    "legacy_root": str(race_root_b),
                 },
-                ToolOptions(adapter_id="antigravity", state_root=race_state_b),
+                ToolOptions(adapter_id="antigravity", state_root=race_root_b),
             ),
             "legacy_root_unowned",
         )
     assert race_shared_b.is_dir()
     assert stat.S_IMODE(race_shared_b.stat().st_mode) == 0o755
     assert not (race_shared_b / ".legacy-projection.lock").exists()
-    assert not (race_root_b / "antigravity").exists()
+    assert not (race_root_b / "antigravity" / "legacy.lock").exists()
+    assert not (race_root_b / "antigravity" / "legacy-project.json").exists()
 
-    # (H2c) Pre-existing .legacy-projection.lock is preserved on _bind_marker() failure while
-    # newly created antigravity/ + legacy.lock are rolled back.
-    race_state_c = tmp_path / "state-race-c"
+    # (H2c) Pre-existing .legacy-projection.lock on default state_root is preserved on
+    # _bind_marker() failure while newly created legacy.lock is rolled back.
     race_root_c = tmp_path / "legacy-race-c"
     race_shared_c = race_root_c / "pact-harness"
     race_shared_c.mkdir(parents=True)
@@ -1319,14 +1317,14 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
                     "project_dir": str(project),
                     "session_id": "s1",
                     "team": "pact-ag",
-                    "legacy_root": str(race_root_c),
                 },
-                ToolOptions(adapter_id="antigravity", state_root=race_state_c),
+                ToolOptions(adapter_id="antigravity", state_root=race_root_c),
             ),
             "legacy_root_unowned",
         )
     assert pre_lock.is_file() and pre_lock.stat().st_ino == pre_lock_ino
-    assert not (race_root_c / "antigravity").exists()
+    assert not (race_root_c / "antigravity" / "legacy.lock").exists()
+    assert not (race_root_c / "antigravity" / "legacy-project.json").exists()
 
     # (I1) R87-SEC-B1: post-flock unlinked/replaced inode revalidation retries and acquires
     # the live inode for BOTH .legacy-projection.lock and legacy.lock.
@@ -1417,8 +1415,8 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
         )
     assert "stable lock inode" in exhaust_err["message"]
 
-    # (I3) R87-SEC-B1: pre-flock failure (_locked_* == False) must NOT unlink a lock file.
-    preflock_state = tmp_path / "state-preflock"
+    # (I3) R87-SEC-B1: pre-flock failure (_locked_* == False) on default state_root must NOT
+    # unlink a pre-existing lock file.
     preflock_root = tmp_path / "legacy-preflock"
     preflock_shared = preflock_root / "pact-harness"
     preflock_shared.mkdir(parents=True)
@@ -1445,9 +1443,8 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
                     "project_dir": str(project),
                     "session_id": "s-preflock",
                     "team": "pact-preflock",
-                    "legacy_root": str(preflock_root),
                 },
-                ToolOptions(adapter_id="antigravity", state_root=preflock_state),
+                ToolOptions(adapter_id="antigravity", state_root=preflock_root),
             ),
             "unsafe_state",
         )
@@ -1572,6 +1569,371 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
     assert events.index(("unlink", ".legacy-projection.lock")) < events.index(("close", "shared")), events
     assert not (order_root / "pact-harness").exists()
     assert not (order_root / "antigravity").exists()
+
+    # (J) R114-SEC-M1: Harden explicit caller-supplied legacy_root against all 4 attack vectors:
+    # (1) '.'/'..' segments, NUL/control chars, and user-owned symlink ancestors before mkdir;
+    # (2) $HOME, CWD, '/', world/group-writable (0o777/0o775), and foreign-owned explicit roots;
+    # (3) arbitrary non-empty roots;
+    # (4) unrelated 0o755 pact-harness/ subdir inside explicit legacy_root (mode preserved, zero lock).
+    r114_state = tmp_path / "state-r114-m1"
+    r114_opts = ToolOptions(adapter_id="antigravity", state_root=r114_state)
+
+    # (J1a) Raw '.' / '..' segments and NUL/control characters rejected with zero side effects.
+    r114_escaped = tmp_path / "r114-dotdot-escaped"
+    r114_dotdot_mid = tmp_path / "r114-dotdot-mid"
+    r114_dot_mid = tmp_path / "r114-dot-mid"
+    for bad_syntax_root in (
+        f"{r114_dotdot_mid}/../{r114_escaped.name}",
+        f"{r114_dot_mid}/./child",
+        f"{tmp_path}/r114-nul\x00bad",
+        f"{tmp_path}/r114-nl\nbad",
+        f"{tmp_path}/r114-del\x7fbad",
+        f"{tmp_path}/r114-bidi\u202ebad",
+    ):
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-r114-syntax",
+                    "team": "pact-r114-syntax",
+                    "legacy_root": bad_syntax_root,
+                },
+                r114_opts,
+            ),
+            "invalid_legacy_root",
+        )
+    assert not r114_escaped.exists()
+    assert not r114_dotdot_mid.exists()
+    assert not r114_dot_mid.exists()
+
+    # (J1b) User-owned symlink ancestor (/<symlink>/<new_dir>) and leaf symlink rejected BEFORE mkdir.
+    r114_sym_target = tmp_path / "r114-sym-target"
+    r114_sym_target.mkdir()
+    r114_sym_target.chmod(0o700)
+    r114_user_sym = tmp_path / "r114-user-sym"
+    r114_user_sym.symlink_to(r114_sym_target, target_is_directory=True)
+    for sym_candidate in (
+        str(r114_user_sym / "new-child"),
+        str(r114_user_sym / "nested" / "deep"),
+        str(r114_user_sym),
+    ):
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-r114-sym",
+                    "team": "pact-r114-sym",
+                    "legacy_root": sym_candidate,
+                },
+                r114_opts,
+            ),
+            "unsafe_state",
+        )
+    assert list(r114_sym_target.iterdir()) == []
+
+    # (J2a) $HOME, CWD, '/', and '/tmp' rejected with zero mutations.
+    r114_home = tmp_path / "r114-home-target"
+    r114_home.mkdir()
+    r114_home.chmod(0o700)
+    with monkeypatch.context() as mp_r114_home:
+        mp_r114_home.setenv("HOME", str(r114_home))
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-r114-home",
+                    "team": "pact-r114-home",
+                    "legacy_root": str(r114_home),
+                },
+                r114_opts,
+            ),
+            "unsafe_state",
+        )
+    assert list(r114_home.iterdir()) == []
+
+    r114_cwd = tmp_path / "r114-cwd-target"
+    r114_cwd.mkdir()
+    r114_cwd.chmod(0o700)
+    with monkeypatch.context() as mp_r114_cwd:
+        mp_r114_cwd.chdir(r114_cwd)
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-r114-cwd",
+                    "team": "pact-r114-cwd",
+                    "legacy_root": str(r114_cwd),
+                },
+                r114_opts,
+            ),
+            "unsafe_state",
+        )
+    assert list(r114_cwd.iterdir()) == []
+
+    for sys_root in ("/", "/tmp"):
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-r114-sys",
+                    "team": "pact-r114-sys",
+                    "legacy_root": sys_root,
+                },
+                r114_opts,
+            ),
+            "unsafe_state",
+        )
+
+    # (J2b) Group- or world-writable (0o775 / 0o777) explicit legacy_root rejected untouched.
+    for bad_root_mode in (0o775, 0o777):
+        bad_mode_root = tmp_path / f"r114-mode-{oct(bad_root_mode)}"
+        bad_mode_root.mkdir()
+        bad_mode_root.chmod(bad_root_mode)
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-r114-mode",
+                    "team": "pact-r114-mode",
+                    "legacy_root": str(bad_mode_root),
+                },
+                r114_opts,
+            ),
+            "unsafe_state",
+        )
+        assert stat.S_IMODE(bad_mode_root.stat().st_mode) == bad_root_mode
+        assert list(bad_mode_root.iterdir()) == []
+
+    # (J2c) Foreign-owned explicit legacy_root (st_uid != os.geteuid) rejected untouched.
+    if os.name == "posix" and hasattr(os, "geteuid"):
+        foreign_uid_root = tmp_path / "r114-foreign-uid"
+        foreign_uid_root.mkdir()
+        foreign_uid_root.chmod(0o700)
+        fuid_target_st = foreign_uid_root.stat()
+        fuid_target_key = (fuid_target_st.st_dev, fuid_target_st.st_ino)
+        real_fstat_r114 = os.fstat
+        other_uid = os.geteuid() + 1
+
+        def _fstat_foreign_root(fd: int) -> os.stat_result:
+            res = real_fstat_r114(fd)
+            if (res.st_dev, res.st_ino) == fuid_target_key:
+                fields = list(res)
+                fields[stat.ST_UID] = other_uid
+                return os.stat_result(fields)
+            return res
+
+        with monkeypatch.context() as mp_r114_uid:
+            mp_r114_uid.setattr(os, "fstat", _fstat_foreign_root)
+            uid_err = _error(
+                call_board_tool(
+                    "pact_team_create",
+                    {
+                        "project_dir": str(project),
+                        "session_id": "s-r114-uid",
+                        "team": "pact-r114-uid",
+                        "legacy_root": str(foreign_uid_root),
+                    },
+                    r114_opts,
+                ),
+                "unsafe_state",
+            )
+        assert "must be owned by the current user" in uid_err["message"]
+        assert list(foreign_uid_root.iterdir()) == []
+
+    # (J3 & J4) Non-empty explicit legacy_root (arbitrary file AND unrelated 0o755 pact-harness/)
+    # rejected BEFORE _open_shared_lock_directory(), keeping 0o755 and creating zero lock files.
+    nonempty_file_root = tmp_path / "r114-nonempty-file"
+    nonempty_file_root.mkdir()
+    nonempty_file_root.chmod(0o700)
+    keep_file = nonempty_file_root / "notes.txt"
+    keep_file.write_text("do not clobber\n", encoding="utf-8")
+
+    nonempty_ph_root = tmp_path / "r114-nonempty-ph"
+    nonempty_ph_root.mkdir()
+    nonempty_ph_root.chmod(0o700)
+    unrelated_ph = nonempty_ph_root / "pact-harness"
+    unrelated_ph.mkdir()
+    unrelated_ph.chmod(0o755)
+
+    r114_shared_calls = 0
+
+    def _spy_r114_open_shared(tx: LegacyTransaction) -> int:
+        nonlocal r114_shared_calls
+        r114_shared_calls += 1
+        return real_open_shared(tx)
+
+    with monkeypatch.context() as mp_r114_nonempty:
+        mp_r114_nonempty.setattr(
+            LegacyTransaction, "_open_shared_lock_directory", _spy_r114_open_shared
+        )
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-r114-file",
+                    "team": "pact-r114-file",
+                    "legacy_root": str(nonempty_file_root),
+                },
+                r114_opts,
+            ),
+            "legacy_root_unowned",
+        )
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-r114-ph",
+                    "team": "pact-r114-ph",
+                    "legacy_root": str(nonempty_ph_root),
+                },
+                r114_opts,
+            ),
+            "legacy_root_unowned",
+        )
+    assert r114_shared_calls == 0
+    assert keep_file.read_text(encoding="utf-8") == "do not clobber\n"
+    assert list(nonempty_file_root.iterdir()) == [keep_file]
+    assert stat.S_IMODE(unrelated_ph.stat().st_mode) == 0o755
+    assert not (unrelated_ph / ".legacy-projection.lock").exists()
+    assert not (nonempty_ph_root / "antigravity").exists()
+
+    # (J4b) TOCTOU race: concurrent 0o755 pact-harness/ appearing between preflight and lock open
+    # on a custom explicit legacy_root is rejected in _bind_marker() without fchmod or lock debris.
+    r114_race_root = tmp_path / "r114-race-ph"
+    r114_race_root.mkdir()
+    r114_race_root.chmod(0o700)
+    r114_race_ph = r114_race_root / "pact-harness"
+
+    def _inject_raced_ph_then_open(tx: LegacyTransaction) -> int:
+        r114_race_ph.mkdir(exist_ok=True)
+        r114_race_ph.chmod(0o755)
+        return real_open_shared(tx)
+
+    with monkeypatch.context() as mp_r114_race:
+        mp_r114_race.setattr(
+            LegacyTransaction, "_open_shared_lock_directory", _inject_raced_ph_then_open
+        )
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-r114-race",
+                    "team": "pact-r114-race",
+                    "legacy_root": str(r114_race_root),
+                },
+                r114_opts,
+            ),
+            "legacy_root_unowned",
+        )
+    assert stat.S_IMODE(r114_race_ph.stat().st_mode) == 0o755
+    assert not (r114_race_ph / ".legacy-projection.lock").exists()
+    assert not (r114_race_root / "antigravity").exists()
+
+    # (J5) Positive controls: (a) empty explicit legacy_root + re-bind for same project,
+    # (b) newly created nested explicit legacy_root at 0o700 under private parent, and
+    # (c) default requested_root=None with bridge adoption still work end-to-end.
+    r114_empty_root = tmp_path / "r114-valid-empty"
+    r114_empty_root.mkdir()
+    r114_empty_root.chmod(0o700)
+    r114_valid_state = tmp_path / "state-r114-valid"
+    r114_valid_opts = ToolOptions(adapter_id="antigravity", state_root=r114_valid_state)
+    _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "s-r114-ok-1",
+                "team": "pact-r114-ok-1",
+                "legacy_root": str(r114_empty_root),
+            },
+            r114_valid_opts,
+        )
+    )
+    assert (r114_empty_root / "antigravity" / "legacy-project.json").is_file()
+    assert (r114_empty_root / "teams" / "pact-r114-ok-1" / "config.json").is_file()
+    # Re-use of already-bound explicit legacy_root for a second session in the same project succeeds.
+    _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "s-r114-ok-2",
+                "team": "pact-r114-ok-2",
+                "legacy_root": str(r114_empty_root),
+            },
+            r114_valid_opts,
+        )
+    )
+    assert (r114_empty_root / "teams" / "pact-r114-ok-2" / "config.json").is_file()
+    # Different project targeting the already-bound explicit legacy_root fails with conflict.
+    r114_other_proj = tmp_path / "project-r114-other"
+    r114_other_proj.mkdir()
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(r114_other_proj),
+                "session_id": "s-r114-other",
+                "team": "pact-r114-other",
+                "legacy_root": str(r114_empty_root),
+            },
+            r114_valid_opts,
+        ),
+        "legacy_project_conflict",
+    )
+
+    # Newly created nested explicit legacy_root creates missing components step-by-step at 0o700.
+    r114_private_base = tmp_path / "r114-private-base"
+    r114_private_base.mkdir()
+    r114_private_base.chmod(0o700)
+    r114_nested_new = r114_private_base / "new-a" / "new-b"
+    r114_nested_state = tmp_path / "state-r114-nested"
+    _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(r114_other_proj),
+                "session_id": "s-r114-nested",
+                "team": "pact-r114-nested",
+                "legacy_root": str(r114_nested_new),
+            },
+            ToolOptions(adapter_id="antigravity", state_root=r114_nested_state),
+        )
+    )
+    assert stat.S_IMODE((r114_private_base / "new-a").stat().st_mode) == 0o700
+    assert stat.S_IMODE(r114_nested_new.stat().st_mode) == 0o700
+    assert (r114_nested_new / "teams" / "pact-r114-nested" / "config.json").is_file()
+
+    # Default requested_root=None + Antigravity bridge adoption remains intact.
+    r114_bridge_state = tmp_path / "state-r114-bridge-default"
+    r114_bridge_cfg = _write_bridge_team(
+        r114_bridge_state,
+        "session-r114-br",
+        session_id="sid-r114-br",
+        mirrored_by="antigravity-bridge",
+        cwd=project,
+    )
+    _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "sid-r114-br",
+                "team": "session-r114-br",
+            },
+            ToolOptions(adapter_id="antigravity", state_root=r114_bridge_state),
+        )
+    )
+    assert "mirroredBy" not in json.loads(r114_bridge_cfg.read_text(encoding="utf-8"))
 
 
 def test_bridge_adoption_hardening_rejects_cross_project_missing_cwd_and_foreign_artifacts(

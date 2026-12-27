@@ -334,6 +334,25 @@ def test_doctor_flags_a_dangling_compat_symlink(tmp_path: Path) -> None:
         state_root=state, env={}, home=tmp_path / "home", cwd=tmp_path
     )
     assert any("memory_compat_target_missing" in problem for problem in problems)
+    assert not any("memory_compat_unreadable" in problem for problem in problems)
+
+    # COLD-R114-S2: when the canonical store exists but the pinned compat link loops (ELOOP),
+    # emit memory_compat_unreadable rather than falsely reporting memory_compat_target_missing.
+    (state / "memory" / "memory.db").write_bytes(b"canonical")
+    loop_home = tmp_path / "loop-home"
+    loop_dir = loop_home / ".claude" / "pact-memory"
+    loop_dir.mkdir(parents=True)
+    (loop_dir / "memory.db").symlink_to(Path("memory.db"))
+    loop_problems = state_contract.contract_problems(
+        state_root=state, env={}, home=loop_home, cwd=tmp_path
+    )
+    assert any(
+        p.startswith("memory_compat_unreadable:") and "cannot resolve pinned compat symlink" in p
+        for p in loop_problems
+    ), loop_problems
+    assert not any(
+        p.startswith("memory_compat_target_missing:") for p in loop_problems
+    ), loop_problems
 
 
 def test_install_paths_already_follow_pact_home_and_dsh_home(tmp_path: Path) -> None:

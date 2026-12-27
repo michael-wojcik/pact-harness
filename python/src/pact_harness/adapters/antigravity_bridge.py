@@ -2905,6 +2905,7 @@ __all__ = [
     "append_shadow_log",
     "assert_no_control_chars_in_path",
     "assert_no_dot_segments",
+    "assert_safe_regular_state_file",
     "claim_lead_role",
     "default_antigravity_socket_path",
     "directive_gate",
@@ -2929,6 +2930,7 @@ __all__ = [
     "run_cli_hook",
     "should_enforce",
     "team_name_for_session",
+    "validate_warm_socket",
     "visible_directives",
     "write_activation_record",
 ]
