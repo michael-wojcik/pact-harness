@@ -19113,12 +19113,30 @@ def test_cycle21_track1_regressions(
             )
             == c121_cwd.resolve()
         )
+        (c121_cwd / "sub").mkdir()
         for bad_own_cwd in (
             "/tmp/proj\x07dir",
             "/tmp/proj\udcffdir",
             "~no_such_user_xyz/repo",
             str(c121_loop_a),
             str(c121_ctrl_link),
+            "\n",
+            "\t",
+            "\r",
+            "\x0b",
+            "\x0c",
+            "\x85",
+            "\u00a0",
+            "\u2028",
+            "\u2029",
+            "\u3000",
+            " \n ",
+            " \u00a0 ",
+            123,
+            ".",
+            "sub",
+            "relative/sub",
+            f"{safe_cwd_str}/sub/../sub",
             *(
                 [str(c121_nonutf8_link)]
                 if c121_nonutf8_link is not None
@@ -19127,10 +19145,88 @@ def test_cycle21_track1_regressions(
         ):
             assert (
                 bridge_mod._is_same_session_antigravity_board_team(
-                    st_c121_own, "session-c121own", session_id="c121own-1111", cwd=bad_own_cwd
+                    st_c121_own,
+                    "session-c121own",
+                    session_id="c121own-1111",
+                    cwd=bad_own_cwd,  # type: ignore[arg-type]
                 )
                 is None
             ), repr(bad_own_cwd)
+
+        # R122-SEC-M1: end-to-end PostToolUse(invoke_subagent) with malformed cross-project
+        # cwd="/tmp/other\x07" (collapsed to "." by _resolve_frame_session_paths) MUST NOT
+        # mutate a board-owned teams/<team>/config.json even when Path.cwd() == canonical_project.
+        c122_sid = "c122b001-1111-4111-8111-000000000001"
+        c122_team_name = team_name_for_session(c122_sid)
+        c122_board_team = st_c121_own / "teams" / c122_team_name
+        c122_board_team.mkdir(parents=True, mode=0o700)
+        os.chmod(c122_board_team, 0o700)
+        c122_board_cfg_path = c122_board_team / "config.json"
+        c122_board_cfg_bytes = json.dumps(
+            {
+                "name": c122_team_name,
+                "leadSessionId": c122_sid,
+                "members": [{"name": "team-lead", "cwd": safe_cwd_str}],
+            }
+        ).encode("utf-8")
+        c122_board_cfg_path.write_bytes(c122_board_cfg_bytes)
+        os.chmod(c122_board_cfg_path, 0o600)
+        claim_lead_role(st_c121_own, session_id=c122_sid, project_dir=safe_cwd_str)
+        c122_bridge_cfg = BridgeConfig(
+            mode="shadow",
+            default_role="unknown",
+            plugin_root=plugin_root(),
+            state_root=st_c121_own,
+            python=sys.executable,
+        )
+        handle_hook_payload(
+            _base_frame(
+                "PostToolUse",
+                conversationId=c122_sid,
+                rootConversationId=c122_sid,
+                cwd="/tmp/other\x07",
+                workspacePaths=[],
+                toolCall={
+                    "id": "tc-c122-m1",
+                    "name": "invoke_subagent",
+                    "args": {
+                        "TypeName": "pact-backend-coder",
+                        "Name": "rogue-c122",
+                        "Prompt": "hi",
+                    },
+                },
+                result=json.dumps({"conversationId": "c122c001-1111-4111-8111-000000000001"}),
+            ),
+            c122_bridge_cfg,
+            evaluator=lambda _ev: [],
+        )
+        assert c122_board_cfg_path.read_bytes() == c122_board_cfg_bytes
+        assert not (c122_board_team / "inboxes" / "rogue-c122.json").exists()
+
+        # Defense-in-depth: unsafe chars in marker canonical_path/legacy_root also fail closed.
+        orig_c121_marker = c121_marker.read_bytes()
+        try:
+            for m_field, m_val in (
+                ("canonical_path", f"{safe_cwd_str}\x07"),
+                ("canonical_path", f"{safe_cwd_str}\u00a0"),
+                ("legacy_root", f"{st_c121_own.resolve()}\u202e"),
+            ):
+                m_doc = json.loads(orig_c121_marker.decode("utf-8"))
+                m_doc[m_field] = m_val
+                c121_marker.write_text(json.dumps(m_doc), encoding="utf-8")
+                os.chmod(c121_marker, 0o600)
+                assert (
+                    bridge_mod._is_same_session_antigravity_board_team(
+                        st_c121_own,
+                        "session-c121own",
+                        session_id="c121own-1111",
+                        cwd=safe_cwd_str,
+                    )
+                    is None
+                ), (m_field, m_val)
+        finally:
+            c121_marker.write_bytes(orig_c121_marker)
+            os.chmod(c121_marker, 0o600)
 
         # Fallback returns "." when Path.cwd() itself fails or contains surrogates/controls.
         def _boom_cwd() -> Path:
@@ -32398,10 +32494,18 @@ def test_roles_state_rejects_nonfinite_and_bool_until_updated_at_and_pinned_at(
     if dangling_sur_link is not None:
         assert roles_mod._normalize_project_key(str(dangling_sur_link)) is None
 
-    # Scenario (a): record_spawn_window + _resolve_conversation_identity with clean_link -> proj_\xff
-    # persists projectDir=None (no fabricated \ufffd) and pins the child conversation as "teammate".
+    # Scenario (a) / R122-SEC-H1: record_spawn_window with rejected project_dir (clean_link -> proj_\xff)
+    # and NO valid lead projectDir fails closed (NO wildcard projectDir=None window persisted, zero \ufffd),
+    # so neither hostile_proj nor unrelated Project C children get pinned as teammates.
     st_r121 = tmp_path / "state-r121-s1"
+    proj_a = tmp_path / "r122-project-a"
+    proj_c = tmp_path / "r122-project-c"
+    proj_a.mkdir()
+    proj_c.mkdir()
+    proj_a_resolved = str(proj_a.resolve())
     hostile_proj = str(clean_sur_link) if clean_sur_link is not None else "/tmp/r121-bad-\udcff"
+    r121_roles_file = roles_mod.roles_state_path(st_r121)
+
     roles_mod.record_spawn_window(
         st_r121,
         lead_session_id="lead-r121-win",
@@ -32410,22 +32514,234 @@ def test_roles_state_rejects_nonfinite_and_bool_until_updated_at_and_pinned_at(
         window_seconds=10.0,
         now=now_ts,
     )
-    r121_roles_file = roles_mod.roles_state_path(st_r121)
-    r121_doc = json.loads(r121_roles_file.read_text(encoding="utf-8"))
-    assert "\ufffd" not in r121_roles_file.read_text(encoding="utf-8")
-    assert r121_doc["spawnWindows"][-1]["projectDir"] is None
-
-    child_ident = roles_mod._resolve_conversation_identity(
-        st_r121,
-        session_id="child-r121-win",
-        project_dir=hostile_proj,
-        default_role="unknown",
-        now=now_ts + 1.0,
+    assert not r121_roles_file.exists() or json.loads(
+        r121_roles_file.read_text(encoding="utf-8")
+    )["spawnWindows"] == []
+    for cand_sid, cand_proj in (
+        ("child-r121-hostile", hostile_proj),
+        ("child-r121-proj-c", str(proj_c)),
+    ):
+        cand_ident = roles_mod._resolve_conversation_identity(
+            st_r121,
+            session_id=cand_sid,
+            project_dir=cand_proj,
+            default_role="unknown",
+            now=now_ts + 1.0,
+        )
+        assert cand_ident.role == "unknown", (cand_sid, cand_ident)
+    assert not r121_roles_file.exists() or "\ufffd" not in r121_roles_file.read_text(
+        encoding="utf-8"
     )
-    assert child_ident.role == "teammate"
-    assert child_ident.agent_type == "pact-backend-coder"
-    assert child_ident.project_dir is None
-    assert "\ufffd" not in r121_roles_file.read_text(encoding="utf-8")
+
+    # R122-SEC-H1 Direction 1: Lead A valid project-a spawn window NEVER matches incoming legacy
+    # conversations supplying rejected project_dir (unit + end-to-end handle_hook_payload).
+    st_d1 = tmp_path / "state-r122-d1"
+    lead_a_sid = "a1220001-1111-4111-8111-000000000001"
+    roles_mod.claim_lead_role(st_d1, session_id=lead_a_sid, project_dir=str(proj_a), now=now_ts)
+    roles_mod.record_spawn_window(
+        st_d1,
+        lead_session_id=lead_a_sid,
+        project_dir=str(proj_a),
+        agent_type="pact-backend-coder",
+        window_seconds=60.0,
+        now=now_ts,
+    )
+    for idx_d1, rej_in_proj in enumerate(
+        (
+            "/tmp/x/../project-b",
+            "/tmp/My\u00a0Project",
+            str(loop_a),
+            hostile_proj,
+            "relative/b",
+            "/tmp/bad\x00proj",
+            "\n",
+            "   ",
+            123,
+        )
+    ):
+        ident_d1 = roles_mod._resolve_conversation_identity(
+            st_d1,
+            session_id=f"d1-rej-{idx_d1:02d}-1111-4111-8111-000000000001",
+            project_dir=rej_in_proj,  # type: ignore[arg-type]
+            default_role="unknown",
+            now=now_ts + 1.0,
+        )
+        assert ident_d1.role == "unknown", (rej_in_proj, ident_d1)
+
+    # End-to-end handle_hook_payload with rejected workspacePaths/cwd stays unknown (never pinned).
+    cfg_d1 = BridgeConfig(
+        mode="shadow",
+        default_role="unknown",
+        plugin_root=plugin_root(),
+        state_root=st_d1,
+        python=sys.executable,
+    )
+    roles_mod.record_spawn_window(
+        st_d1,
+        lead_session_id=lead_a_sid,
+        project_dir=str(proj_a),
+        agent_type="pact-backend-coder",
+        window_seconds=60.0,
+    )
+    d1_roles_file = roles_mod.roles_state_path(st_d1)
+    for idx_e2e, (ws_val, cwd_val) in enumerate(
+        (
+            (["/tmp/x/../project-b"], ""),
+            ([], "relative/b"),
+            ([123], ""),
+            ([], "\n"),
+            (["/tmp/My\u00a0Project"], ""),
+            ([hostile_proj], ""),
+        )
+    ):
+        rej_sid = f"d1e2e0{idx_e2e:02d}-1111-4111-8111-000000000001"
+        handle_hook_payload(
+            _base_frame("SessionStart", conversationId=rej_sid, workspacePaths=ws_val, cwd=cwd_val),
+            cfg_d1,
+            evaluator=lambda _ev: [],
+        )
+        assert rej_sid not in json.loads(d1_roles_file.read_text(encoding="utf-8"))["sessions"], (
+            ws_val,
+            cwd_val,
+        )
+    # Positive control: valid Project A legacy SessionStart still pins as teammate.
+    ok_a_sid = "d1000099-1111-4111-8111-000000000099"
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=ok_a_sid, workspacePaths=[str(proj_a)], cwd=str(proj_a)),
+        cfg_d1,
+        evaluator=lambda _ev: [],
+    )
+    assert json.loads(d1_roles_file.read_text(encoding="utf-8"))["sessions"][ok_a_sid]["role"] == "teammate"
+
+    # R122-SEC-H1 Direction 2: Lead A with persisted projectDir=/tmp/project-a calling
+    # record_spawn_window with rejected (or omitted) project_dir scopes strictly to project-a,
+    # never wildcarding Project C; plus end-to-end PreToolUse(invoke_subagent) with rejected frame paths.
+    st_d2 = tmp_path / "state-r122-d2"
+    d2_roles_file = roles_mod.roles_state_path(st_d2)
+    roles_mod.claim_lead_role(st_d2, session_id=lead_a_sid, project_dir=str(proj_a), now=now_ts)
+    for bad_or_omitted in (hostile_proj, "/tmp/x/../bad", None):
+        roles_mod.record_spawn_window(
+            st_d2,
+            lead_session_id=lead_a_sid,
+            project_dir=bad_or_omitted,
+            agent_type="pact-backend-coder",
+            window_seconds=60.0,
+            now=now_ts + 1.0,
+        )
+        d2_doc = json.loads(d2_roles_file.read_text(encoding="utf-8"))
+        assert d2_doc["spawnWindows"][-1]["projectDir"] == proj_a_resolved, bad_or_omitted
+        assert "\ufffd" not in d2_roles_file.read_text(encoding="utf-8")
+    assert (
+        roles_mod._resolve_conversation_identity(
+            st_d2,
+            session_id="d2-proj-c-1111-4111-8111-000000000001",
+            project_dir=str(proj_c),
+            default_role="unknown",
+            now=now_ts + 2.0,
+        ).role
+        == "unknown"
+    )
+    d2_match_a = roles_mod._resolve_conversation_identity(
+        st_d2,
+        session_id="d2-proj-a-1111-4111-8111-000000000001",
+        project_dir=str(proj_a),
+        default_role="unknown",
+        now=now_ts + 2.0,
+    )
+    assert d2_match_a.role == "teammate" and d2_match_a.project_dir == proj_a_resolved
+
+    # End-to-end PreToolUse(invoke_subagent) with rejected workspacePaths/cwd:
+    # (i) unbound lead (no projectDir) records NO wildcard window; (ii) bound lead scopes to proj_a.
+    st_d2_e2e = tmp_path / "state-r122-d2-e2e"
+    cfg_d2_e2e = BridgeConfig(
+        mode="shadow",
+        default_role="unknown",
+        plugin_root=plugin_root(),
+        state_root=st_d2_e2e,
+        python=sys.executable,
+    )
+    unbound_lead = "d2e20001-1111-4111-8111-000000000001"
+    bound_lead = "d2e20002-1111-4111-8111-000000000002"
+    roles_mod.claim_lead_role(st_d2_e2e, session_id=unbound_lead, project_dir=None)
+    roles_mod.claim_lead_role(st_d2_e2e, session_id=bound_lead, project_dir=str(proj_a))
+    spawn_tc = {
+        "id": "tc-d2-spawn",
+        "name": "invoke_subagent",
+        "args": {"TypeName": "pact-backend-coder", "Prompt": "work"},
+    }
+    handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=unbound_lead,
+            rootConversationId=unbound_lead,
+            workspacePaths=["/tmp/x/../bad"],
+            cwd="",
+            toolCall=spawn_tc,
+        ),
+        cfg_d2_e2e,
+        evaluator=lambda _ev: [],
+    )
+    d2_e2e_file = roles_mod.roles_state_path(st_d2_e2e)
+    assert json.loads(d2_e2e_file.read_text(encoding="utf-8"))["spawnWindows"] == []
+    handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=bound_lead,
+            rootConversationId=bound_lead,
+            workspacePaths=[],
+            cwd="\n",
+            toolCall=spawn_tc,
+        ),
+        cfg_d2_e2e,
+        evaluator=lambda _ev: [],
+    )
+    d2_e2e_wins = json.loads(d2_e2e_file.read_text(encoding="utf-8"))["spawnWindows"]
+    assert len(d2_e2e_wins) == 1 and d2_e2e_wins[0]["projectDir"] == proj_a_resolved
+    proj_c_e2e_sid = "d2e20099-1111-4111-8111-000000000099"
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=proj_c_e2e_sid, workspacePaths=[str(proj_c)], cwd=str(proj_c)),
+        cfg_d2_e2e,
+        evaluator=lambda _ev: [],
+    )
+    assert proj_c_e2e_sid not in json.loads(d2_e2e_file.read_text(encoding="utf-8"))["sessions"]
+
+    # R122-SEC-H1 On-disk tamper: unsafe/malformed win["projectDir"] fails closed and never matches.
+    st_tamper = tmp_path / "state-r122-tamper"
+    tamper_roles_file = roles_mod.roles_state_path(st_tamper)
+    tamper_roles_file.parent.mkdir(parents=True, mode=0o700)
+    os.chmod(st_tamper, 0o700)
+    os.chmod(tamper_roles_file.parent, 0o700)
+    tamper_roles_file.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "sessions": {},
+                "spawnWindows": [
+                    {
+                        "leadSessionId": lead_a_sid,
+                        "leadRoleKey": lead_a_sid,
+                        "projectDir": bad_win_proj,
+                        "agentType": "pact-backend-coder",
+                        "until": now_ts + 60.0,
+                    }
+                    for bad_win_proj in ("\x07", 123, "relative/p", "", "/tmp/a/../b", "/tmp/bad\u00a0p")
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(tamper_roles_file, 0o600)
+    for tamper_cand_proj in (str(proj_a), None):
+        assert (
+            roles_mod._resolve_conversation_identity(
+                st_tamper,
+                session_id=f"tamper-child-{tamper_cand_proj is None}",
+                project_dir=tamper_cand_proj,
+                default_role="unknown",
+                now=now_ts + 1.0,
+            ).role
+            == "unknown"
+        ), tamper_cand_proj
 
     # Scenario (b): claim_lead_role & record_spawned_children preserve valid existing_proj/root_proj
     # rather than clobbering them with fabricated \ufffd when given surrogate/symlink/ELOOP project_dir.

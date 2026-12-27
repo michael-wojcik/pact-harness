@@ -322,6 +322,7 @@ def _is_same_session_antigravity_board_team(
     if (
         not isinstance(canonical_raw, str)
         or not canonical_raw.strip()
+        or _has_unsafe_path_chars(canonical_raw)
         or not Path(canonical_raw).is_absolute()
     ):
         return None
@@ -329,21 +330,30 @@ def _is_same_session_antigravity_board_team(
     if (
         not isinstance(legacy_root_raw, str)
         or not legacy_root_raw.strip()
+        or _has_unsafe_path_chars(legacy_root_raw)
         or not Path(legacy_root_raw).is_absolute()
     ):
         return None
-    raw_cwd = cwd if isinstance(cwd, str) else ""
+    if cwd is not None and not isinstance(cwd, str):
+        return None
+    raw_cwd = "" if cwd is None else cwd
+    if _has_unsafe_path_chars(raw_cwd):
+        return None
     try:
         if Path(legacy_root_raw).resolve(strict=True) != root.resolve(strict=True):
             return None
         canonical_project = Path(canonical_raw).resolve(strict=True)
+        if _has_unsafe_path_chars(str(canonical_project)):
+            return None
         if not raw_cwd.strip():
             resolved_cwd = Path.cwd().resolve(strict=True)
         else:
-            if _has_unsafe_path_chars(raw_cwd):
-                return None
             expanded_cwd = _expand_path_strict(raw_cwd, label="cwd")
-            if _has_unsafe_path_chars(str(expanded_cwd)):
+            if (
+                _has_unsafe_path_chars(str(expanded_cwd))
+                or not expanded_cwd.is_absolute()
+                or ".." in expanded_cwd.parts
+            ):
                 return None
             resolved_cwd = expanded_cwd.resolve(strict=True)
         if _has_unsafe_path_chars(str(resolved_cwd)):
@@ -411,24 +421,16 @@ def _acquire_legacy_projection_lock(state_root: Path) -> Iterator[None]:
 
 
 def _safe_cwd_fallback() -> str:
-    """Return a validated canonical ``Path.cwd()`` or ``"."`` if process cwd is unsafe or unresolvable."""
+    """Return a validated canonical ``Path.cwd()`` or ``"."`` if process cwd is unsafe or unresolvable (R122-ARCH-N2)."""
     try:
         resolved = resolve_reject_eloop(Path.cwd())
     except (OSError, ValueError, RuntimeError):
         return "."
-    resolved_str = str(resolved)
-    if (
-        not resolved_str.strip()
-        or _has_unsafe_path_chars(resolved_str)
-        or not resolved.is_absolute()
-        or ".." in resolved.parts
-    ):
-        return "."
-    return resolved_str
+    return _sanitize_project_dir(str(resolved)) or "."
 
 
 def _normalize_team_cwd(cwd: str | None) -> str:
-    """Resolve empty or relative team member ``cwd`` to a validated absolute path without stripping spaces (R6-B2 / R60-C-S1 / COLD-R121-N1)."""
+    """Resolve empty or relative team member ``cwd`` to a validated absolute path without stripping spaces (R6-B2 / R60-C-S1 / COLD-R121-N1 / R122-ARCH-N2)."""
     raw = cwd if isinstance(cwd, str) else ""
     if not raw.strip() or _has_unsafe_path_chars(raw):
         return _safe_cwd_fallback()
@@ -440,15 +442,7 @@ def _normalize_team_cwd(cwd: str | None) -> str:
         resolved = resolve_reject_eloop(expanded)
     except (OSError, ValueError, RuntimeError):
         return _safe_cwd_fallback()
-    resolved_str = str(resolved)
-    if (
-        not resolved_str.strip()
-        or _has_unsafe_path_chars(resolved_str)
-        or not resolved.is_absolute()
-        or ".." in resolved.parts
-    ):
-        return _safe_cwd_fallback()
-    return resolved_str
+    return _sanitize_project_dir(str(resolved)) or _safe_cwd_fallback()
 
 
 def _ensure_team_locked(

@@ -481,12 +481,26 @@ def _unambiguous_spawn_agent_type(events: Sequence[EventV1]) -> str | None:
     return next(iter(types)) if len(types) == 1 else None
 
 
+def _frame_supplied_project_dir(payload: Mapping[str, Any]) -> bool:
+    """Return True when raw hook ``payload`` supplied a non-empty ``workspacePaths`` or ``cwd`` value (R122-SEC-H1)."""
+    ws = payload.get("workspacePaths")
+    if ws is not None:
+        if isinstance(ws, (list, tuple)):
+            if any(item is not None and item != "" for item in ws):
+                return True
+        elif ws != "":
+            return True
+    raw_cwd = payload.get("cwd")
+    return raw_cwd is not None and raw_cwd != ""
+
+
 def _record_spawn_window_safe(
     state_root: Path,
     *,
     lead_session_id: str,
     project_dir: str | None,
     agent_type: str | None,
+    project_dir_rejected: bool = False,
     stderr: TextIO | None = None,
 ) -> None:
     try:
@@ -495,6 +509,7 @@ def _record_spawn_window_safe(
             lead_session_id=lead_session_id,
             project_dir=project_dir,
             agent_type=agent_type,
+            project_dir_rejected=project_dir_rejected,
         )
     except Exception as exc:  # noqa: BLE001 -- role tracking failure must not break hook execution
         _stderr_log(stderr, f"pact-antigravity: spawn window record skipped: {exc}")
@@ -866,6 +881,7 @@ def _handle_hook_with_ack(
     root_id = root_conversation_id(payload)
     is_deterministic_subagent = is_child_conversation(payload)
     project_dir = _project_dir_from_payload(payload)
+    project_dir_rejected = project_dir is None and _frame_supplied_project_dir(payload)
 
     try:
         state_root = _resolve_state_root(config)
@@ -914,6 +930,7 @@ def _handle_hook_with_ack(
                     project_dir=project_dir,
                     default_role=config.default_role,
                     root_session_id=raw_root_for_role,
+                    project_dir_rejected=project_dir_rejected,
                 )
             except (OSError, ValueError, PactHarnessError) as exc:
                 _stderr_log(err_stream, f"pact-antigravity: role lookup skipped: {exc}")
@@ -1234,6 +1251,7 @@ def _handle_hook_with_ack(
                 project_dir=project_dir,
                 default_role=config.default_role,
                 root_session_id=raw_root_for_role,
+                project_dir_rejected=project_dir_rejected,
             )
         except (OSError, ValueError, PactHarnessError) as exc:
             _stderr_log(err_stream, f"pact-antigravity: role lookup skipped: {exc}")
@@ -1877,6 +1895,7 @@ def _handle_hook_with_ack(
                 lead_session_id=raw_conv_for_role or session_id,
                 project_dir=project_dir,
                 agent_type=_unambiguous_spawn_agent_type(events),
+                project_dir_rejected=project_dir_rejected,
                 stderr=err_stream,
             )
 

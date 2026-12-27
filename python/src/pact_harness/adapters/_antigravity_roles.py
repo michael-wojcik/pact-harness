@@ -95,6 +95,11 @@ def _normalize_project_key(project_dir: str | None) -> str | None:
     return _sanitize_project_dir(str(resolved))
 
 
+def _project_dir_was_supplied(project_dir: Any) -> bool:
+    """Return True when caller supplied a non-empty ``project_dir`` (including whitespace/non-str) (R122-SEC-H1)."""
+    return project_dir is not None and (not isinstance(project_dir, str) or bool(project_dir))
+
+
 def _projects_match(window_project: str | None, incoming_project: str | None) -> bool:
     """Match when projects agree or either side is unscoped."""
     if not window_project or not incoming_project:
@@ -1449,6 +1454,7 @@ def record_spawn_window(
     agent_type: str | None = None,
     window_seconds: float = DEFAULT_SPAWN_WINDOW_SECONDS,
     now: float | None = None,
+    project_dir_rejected: bool = False,
 ) -> Path:
     """Record an active lead spawn window so newly starting subagents pin as teammates."""
     state_dir = harness_state_dir(state_root)
@@ -1459,6 +1465,9 @@ def record_spawn_window(
     lock_path = _roles_lock_path(state_root)
     ts = time.time() if now is None else float(now)
     proj_key = _normalize_project_key(project_dir)
+    supplied_rejected = bool(project_dir_rejected) or (
+        _project_dir_was_supplied(project_dir) and proj_key is None
+    )
     lead_clean = sanitize_session_id(lead_session_id)
 
     with _safe_dir_fd(state_dir, anchor=Path(state_root), create=True) as dir_fd:
@@ -1466,16 +1475,27 @@ def record_spawn_window(
         with _resolve_override("_exclusive_file_lock", _exclusive_file_lock, _ORIG_EXCLUSIVE_FILE_LOCK)(lock_path, dir_fd=dir_fd):
             state = _load_roles_state_locked(path, dir_fd=dir_fd)
             lead_entry = state["sessions"].get(lead_key)
+            lead_proj: str | None = None
             if isinstance(lead_entry, dict):
                 lead_entry["updatedAt"] = ts
+                lead_proj = _normalize_project_key(lead_entry.get("projectDir"))
             _prune_roles_state(state, ts)
+            if supplied_rejected:
+                if lead_proj is None:
+                    # R122-SEC-H1: fail closed instead of recording a wildcard projectDir=None window.
+                    if isinstance(lead_entry, dict):
+                        _write_json_atomic_safe(path, state, dir_fd=dir_fd)
+                    return path
+                window_proj: str | None = lead_proj
+            else:
+                window_proj = proj_key or lead_proj
             win_seconds = _finite_number(window_seconds)
             effective_window_s = max(win_seconds, 0.0) if win_seconds is not None else 0.0
             state["spawnWindows"].append(
                 {
                     "leadSessionId": lead_clean,
                     "leadRoleKey": lead_key,
-                    "projectDir": proj_key,
+                    "projectDir": window_proj,
                     "agentType": _sanitize_teammate_agent_type(agent_type),
                     "until": ts + effective_window_s,
                 }
@@ -1493,6 +1513,7 @@ def _resolve_conversation_identity(
     default_role: str = DEFAULT_ROLE,
     root_session_id: str | None = None,
     now: float | None = None,
+    project_dir_rejected: bool = False,
 ) -> _ResolvedIdentity:
     """Resolve full conversation identity using rootConversationId + antigravity-roles.json.
 
@@ -1537,6 +1558,9 @@ def _resolve_conversation_identity(
         )
     ts = time.time() if now is None else float(now)
     proj_key = _normalize_project_key(project_dir)
+    incoming_rejected = bool(project_dir_rejected) or (
+        _project_dir_was_supplied(project_dir) and proj_key is None
+    )
     state_dir = harness_state_dir(state_root)
 
     # 1. Deterministic subagent: unified leaf + sanitized comparison (COLD-N10)
@@ -1765,19 +1789,28 @@ def _resolve_conversation_identity(
                 )
 
             # Legacy fallback when rootConversationId is absent: only pin if no entry exists.
-            if existing is None:
+            # R122-SEC-H1: never match any spawn window when incoming caller supplied a rejected project_dir.
+            if existing is None and not incoming_rejected:
                 matching_windows: list[dict[str, Any]] = []
                 for win in state["spawnWindows"]:
                     if not isinstance(win, dict):
                         continue
                     until = _finite_number(win.get("until"))
                     if (
-                        until is not None
-                        and until >= ts
-                        and isinstance(win.get("leadSessionId"), str)
-                        and _window_lead_role_key(win) != session_key
-                        and _projects_match(win.get("projectDir"), proj_key)
+                        until is None
+                        or until < ts
+                        or not isinstance(win.get("leadSessionId"), str)
+                        or _window_lead_role_key(win) == session_key
                     ):
+                        continue
+                    raw_win_proj = win.get("projectDir")
+                    if raw_win_proj is not None:
+                        cand_win_proj = _sanitize_project_dir(raw_win_proj)
+                        if cand_win_proj is None:
+                            continue
+                    else:
+                        cand_win_proj = None
+                    if _projects_match(cand_win_proj, proj_key):
                         matching_windows.append(win)
                 if matching_windows:
                     window_types = [
@@ -1847,6 +1880,7 @@ def resolve_conversation_role(
     default_role: str = DEFAULT_ROLE,
     root_session_id: str | None = None,
     now: float | None = None,
+    project_dir_rejected: bool = False,
 ) -> tuple[str, str | None, bool]:
     """Resolve ``(role, agent_type, bootstrapped_session_init)`` for an untyped conversation."""
     ident = _resolve_conversation_identity(
@@ -1856,6 +1890,7 @@ def resolve_conversation_role(
         default_role=default_role,
         root_session_id=root_session_id,
         now=now,
+        project_dir_rejected=project_dir_rejected,
     )
     return ident.role, ident.agent_type, ident.bootstrapped
 
