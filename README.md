@@ -481,6 +481,22 @@ PYTHONPATH=python/src python3 -m pytest python/tests -q
 tools/check-vendor-pin.sh
 ```
 
+Real-installed-host boundary evidence is reproduced explicitly, opt-in, and is not
+part of the default regression suite, hosted CI, or `python/pyproject.toml`
+testpaths. With the pinned installed host present (the bound DSH desktop app ASAR
+path, Node executable and pinned Python executable configured in
+`tools/parity_evidence/boundaries.py`, plus `/usr/local/bin/dsh` and
+`REAL_FROZEN_ANALYSIS` defined in `python/evidence/test_real_host_boundaries.py`),
+run from the repository root:
+
+```sh
+PYTHONPATH=python/src python3 -m pytest python/evidence/test_real_host_boundaries.py -q
+```
+
+That lane fails closed: absent prerequisites raise fixture setup errors (never
+skips), and a present-but-mismatched installed ASAR hash raises the existing
+`BoundaryContractError` instead of passing or re-pinning hashes.
+
 Those are portable examples, not a promise that ambient user state is isolated.
 Hermetic acceptance runs require a clean isolated environment with scratch
 `HOME`, `PACT_HOME` (suffix `.pact`), `DSH_HOME`, XDG directories and a short
