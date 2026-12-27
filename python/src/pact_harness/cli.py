@@ -2135,7 +2135,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     "(upstream creates it on first memory use)"
                 )
 
-    from .state_contract import CONTRACT, CONTRACT_ARTIFACT, contract_payload, contract_problems
+    from .state_contract import (
+        CONTRACT,
+        CONTRACT_ARTIFACT,
+        canonical_contract_problems,
+        contract_payload,
+        contract_problems,
+    )
 
     def _fallback_contract() -> dict[str, Any]:
         return {
@@ -2151,7 +2157,18 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             f"{doctor_home_err or 'invalid HOME'}"
         )
         contract = _fallback_contract()
-        contract_issues: list[str] = []
+        # R115-SEC-L3: HOME-independent checks (canonical memory store integrity and
+        # PACT_TEST_MEMORY_DIR guard) must still run and fail closed even when HOME is invalid.
+        try:
+            contract_issues = canonical_contract_problems(
+                state_root=effective_state.path,
+                env=os.environ,
+            )
+        except (PactHarnessError, OSError, RuntimeError, ValueError) as exc:
+            contract_issues = []
+            errors.append(
+                f"state_contract_error: {_sanitize_diagnostic_text(str(exc), bound=240)}"
+            )
     else:
         doctor_cwd: Path | None = None
         try:

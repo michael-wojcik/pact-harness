@@ -2175,6 +2175,27 @@ class _AntigravityPluginPaths:
     config_warm_socket: Path | None = None
 
 
+def _parse_cfg_err_for_path_field(parse_cfg_err: str | None, field_name: str) -> bool:
+    """True when ``parse_bridge_config()`` failed specifically on ``field_name`` (COLD-R115-S1).
+
+    Matches only the exact snake_case prefixes emitted by ``_optional_path()``,
+    ``_assert_no_dot_segments()``, and ``_expand_path_strict()`` in
+    ``adapters/_antigravity_config.py`` so unrelated ``errors`` entries (such as
+    manifest paths or sibling config values) never suppress field diagnostics.
+    """
+    if parse_cfg_err is None:
+        return False
+    return parse_cfg_err.startswith(
+        (
+            f"{field_name} ",
+            f"invalid {field_name}:",
+            f"invalid {field_name} path:",
+            f"invalid {field_name} parent path:",
+            f"refusing relative dot segment in {field_name}:",
+        )
+    )
+
+
 def _doctor_antigravity_plugin_with_paths(
     state_root: Path,
     env: Mapping[str, str] | None = None,
@@ -2519,6 +2540,16 @@ def _doctor_antigravity_plugin_with_paths(
                     )
                 config_valid = False
 
+            parse_state_root_failed = _parse_cfg_err_for_path_field(
+                parse_cfg_err, "state_root"
+            )
+            parse_warm_socket_failed = _parse_cfg_err_for_path_field(
+                parse_cfg_err, "warm_socket"
+            )
+            parse_plugin_root_failed = _parse_cfg_err_for_path_field(
+                parse_cfg_err, "plugin_root"
+            )
+
             raw_cfg_state = (
                 cfg_doc["stateRoot"]
                 if "stateRoot" in cfg_doc
@@ -2527,7 +2558,7 @@ def _doctor_antigravity_plugin_with_paths(
             normalized_cfg_state: Path | None = None
             if raw_cfg_state is not None:
                 if not isinstance(raw_cfg_state, str):
-                    if not any("state_root" in err or "stateRoot" in err for err in errors):
+                    if not parse_state_root_failed:
                         errors.append(
                             "antigravity_config_invalid: pact-config.json stateRoot must be a string"
                         )
@@ -2559,7 +2590,7 @@ def _doctor_antigravity_plugin_with_paths(
                                     f"stateRoot path {_sanitize_path_display(raw_cfg_state, bound=240)} exists and is not a directory"
                                 )
                     except (AntigravityInstallError, ValueError, OSError) as exc:
-                        if not any("state_root" in err or "stateRoot" in err for err in errors):
+                        if not parse_state_root_failed:
                             errors.append(
                                 f"antigravity_config_invalid: {_sanitize_diagnostic_text(str(exc), bound=1024)}"
                             )
@@ -2613,7 +2644,7 @@ def _doctor_antigravity_plugin_with_paths(
             normalized_cfg_warm_socket: Path | None = None
             if raw_cfg_warm_socket is not None:
                 if not isinstance(raw_cfg_warm_socket, str):
-                    if not any("warm_socket" in err or "warmSocket" in err for err in errors):
+                    if not parse_warm_socket_failed:
                         errors.append(
                             "antigravity_config_invalid: pact-config.json warmSocket must be a string"
                         )
@@ -2653,7 +2684,7 @@ def _doctor_antigravity_plugin_with_paths(
                         ValueError,
                         OSError,
                     ) as exc:
-                        if not any("warm_socket" in err or "warmSocket" in err for err in errors):
+                        if not parse_warm_socket_failed:
                             detail = _sanitize_diagnostic_text(str(exc), bound=1024)
                             if "warmSocket" in detail or "warm_socket" in detail:
                                 errors.append(f"antigravity_config_invalid: {detail}")
@@ -2671,7 +2702,7 @@ def _doctor_antigravity_plugin_with_paths(
             normalized_cfg_plugin: Path | None = None
             if raw_cfg_plugin is not None:
                 if not isinstance(raw_cfg_plugin, str):
-                    if not any("plugin_root" in err or "pluginRoot" in err for err in errors):
+                    if not parse_plugin_root_failed:
                         errors.append(
                             "antigravity_config_invalid: pact-config.json pluginRoot must be a string"
                         )
@@ -2691,7 +2722,7 @@ def _doctor_antigravity_plugin_with_paths(
                                 raw_cfg_plugin, "pluginRoot", env=environ
                             )
                     except (AntigravityInstallError, ValueError, OSError) as exc:
-                        if not any("plugin_root" in err or "pluginRoot" in err for err in errors):
+                        if not parse_plugin_root_failed:
                             errors.append(
                                 f"antigravity_config_invalid: {_sanitize_diagnostic_text(str(exc), bound=1024)}"
                             )

@@ -21573,6 +21573,48 @@ def test_r66_r67_r68_symlink_loop_resolve_nul_identity_and_trailing_space_warm(
                 )
             assert len(r114_dir_fd_stat_calls) == 1
             assert r114_spawn_calls == []
+
+        # (14) R115-SEC-N1: _ping_warm_socket_info enforces a cumulative deadline across
+        #      trickled recv() chunks and returns ("busy", None) within timeout_s.
+        with tempfile.TemporaryDirectory(prefix="ag-r115-", dir="/tmp") as r115_short_raw:
+            r115_ping_sock = Path(r115_short_raw) / "trickle-ping.sock"
+            r115_ping_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            r115_ping_srv.bind(str(r115_ping_sock))
+            r115_ping_srv.listen(2)
+            r115_ping_stop = threading.Event()
+
+            def _serve_trickle_ping_r115() -> None:
+                try:
+                    r115_ping_srv.settimeout(2.0)
+                    conn, _ = r115_ping_srv.accept()
+                    with conn:
+                        conn.settimeout(2.0)
+                        _ = conn.recv(4096)
+                        for _ in range(80):
+                            if r115_ping_stop.is_set():
+                                break
+                            try:
+                                conn.sendall(b" ")
+                            except OSError:
+                                break
+                            time.sleep(0.04)
+                except OSError:
+                    pass
+
+            t_ping_r115 = threading.Thread(target=_serve_trickle_ping_r115, daemon=True)
+            t_ping_r115.start()
+            try:
+                t0_ping_r115 = time.monotonic()
+                ping_status_r115, ping_reply_r115 = _ag_warm_r112._ping_warm_socket_info(
+                    r115_ping_sock, timeout_s=0.2
+                )
+                elapsed_ping_r115 = time.monotonic() - t0_ping_r115
+                assert (ping_status_r115, ping_reply_r115) == ("busy", None)
+                assert elapsed_ping_r115 < 1.5, elapsed_ping_r115
+            finally:
+                r115_ping_stop.set()
+                t_ping_r115.join(timeout=3.0)
+                r115_ping_srv.close()
     finally:
         for locked_p in r112_chmod_restore:
             try:

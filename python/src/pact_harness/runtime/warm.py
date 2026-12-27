@@ -570,19 +570,36 @@ class WarmTransport:
             try:
                 client.sendall(data)
             except (BrokenPipeError, ConnectionResetError):
-                # R56-C-B1 / R57-C-B1 / R57-S1: if the worker already wrote a
-                # pre-dispatch ``stale-tree`` exit frame before shutting down,
-                # recover it rather than treating graceful exit as a hard crash.
-                buffered = b""
+                # R56-C-B1 / R57-C-B1 / R57-S1 / R115-SEC-L2 / R115-COD-N2: if
+                # the worker already wrote a pre-dispatch ``stale-tree`` exit
+                # frame before shutting down, recover it within a bounded
+                # cumulative deadline and frame cap rather than treating
+                # graceful exit as a hard crash.
+                recovery_deadline = min(deadline, time.monotonic() + 0.25)
+                recovery_chunks: list[bytes] = []
+                recovery_bytes = 0
                 try:
-                    client.settimeout(0.25)
-                    while b"\n" not in buffered and len(buffered) < MAX_FRAME_BYTES:
-                        chunk = client.recv(65536)
+                    while True:
+                        remaining = recovery_deadline - time.monotonic()
+                        if remaining <= 0:
+                            recovery_chunks.clear()
+                            break
+                        client.settimeout(remaining)
+                        chunk = client.recv(
+                            min(65536, (MAX_FRAME_BYTES - recovery_bytes) + 1)
+                        )
                         if not chunk:
                             break
-                        buffered += chunk
-                except OSError:
-                    buffered = b""
+                        recovery_bytes += len(chunk)
+                        if recovery_bytes > MAX_FRAME_BYTES:
+                            recovery_chunks.clear()
+                            break
+                        recovery_chunks.append(chunk)
+                        if b"\n" in chunk:
+                            break
+                except (TimeoutError, socket.timeout, OSError):
+                    recovery_chunks.clear()
+                buffered = b"".join(recovery_chunks) if recovery_chunks else b""
                 if buffered:
                     try:
                         recovered = json.loads(buffered.split(b"\n", 1)[0])

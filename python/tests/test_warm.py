@@ -2878,9 +2878,130 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
             t_trickle.join(timeout=3.0)
             r114_trickle_srv.close()
 
-        # R114-SEC-N1: run_forked() relocates child pipe FDs in {0, 1, 2} above 2 before dup2/close
-        # so stdin/stdout/stderr and launch_w work cleanly even when FDs 0/1/2 are closed pre-fork.
+        # R115-SEC-L2 / R115-COD-N2: WarmTransport._roundtrip() BrokenPipeError/ConnectionResetError
+        # stale-tree recovery sub-loop enforces cumulative recovery_deadline (<= 0.25s) and strict
+        # MAX_FRAME_BYTES cap without parsing oversized/truncated frames.
+        import errno as _errno_r115
+
+        r115_real_socket_cls = socket.socket
+
+        def _make_broken_pipe_socket_cls() -> type:
+            class _BrokenPipeRecvSocket(r115_real_socket_cls):
+                def __init__(self, *args: Any, **kwargs: Any) -> None:
+                    super().__init__(*args, **kwargs)
+                    self._is_accepted = (
+                        kwargs.get("fileno") is not None or len(args) >= 4
+                    )
+
+                def sendall(self, data: Any, flags: int = 0) -> None:
+                    if not self._is_accepted:
+                        raise BrokenPipeError(
+                            _errno_r115.EPIPE, "simulated EPIPE before recovery recv"
+                        )
+                    super().sendall(data, flags)
+
+            return _BrokenPipeRecvSocket
+
+        r115_rec_trickle_sock = short_root / "r115-rec-trickle.sock"
+        r115_rec_trickle_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        r115_rec_trickle_srv.bind(str(r115_rec_trickle_sock))
+        r115_rec_trickle_srv.listen(4)
+        r115_rec_trickle_stop = threading.Event()
+
+        def _serve_rec_trickle_r115() -> None:
+            try:
+                r115_rec_trickle_srv.settimeout(2.0)
+                for _ in range(2):
+                    if r115_rec_trickle_stop.is_set():
+                        break
+                    conn, _ = r115_rec_trickle_srv.accept()
+                    with conn:
+                        conn.settimeout(2.0)
+                        for _ in range(80):
+                            if r115_rec_trickle_stop.is_set():
+                                break
+                            try:
+                                conn.sendall(b" ")
+                            except OSError:
+                                break
+                            time.sleep(0.04)
+            except OSError:
+                pass
+
+        t_rec_trickle = threading.Thread(target=_serve_rec_trickle_r115, daemon=True)
+        t_rec_trickle.start()
+        try:
+            with monkeypatch.context() as mp_r115_rec_trickle:
+                mp_r115_rec_trickle.setattr(
+                    warm.socket, "socket", _make_broken_pipe_socket_cls()
+                )
+                t0_rec = time.monotonic()
+                with pytest.raises(BrokenPipeError):
+                    WarmTransport(r115_rec_trickle_sock)._roundtrip(
+                        {"type": "evaluate"}, timeout_s=2.0
+                    )
+                elapsed_rec = time.monotonic() - t0_rec
+                assert elapsed_rec < 1.2, elapsed_rec
+                rec_eval = WarmTransport(r115_rec_trickle_sock).evaluate(
+                    {"kind": "tool.pre"}, timeout_s=2.0
+                )
+                assert rec_eval["status"] == "error", rec_eval
+                assert rec_eval.get("pre_dispatch") is None, rec_eval
+        finally:
+            r115_rec_trickle_stop.set()
+            t_rec_trickle.join(timeout=3.0)
+            r115_rec_trickle_srv.close()
+
+        r115_rec_over_sock = short_root / "r115-rec-over.sock"
+        r115_rec_over_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        r115_rec_over_srv.bind(str(r115_rec_over_sock))
+        r115_rec_over_srv.listen(4)
+
+        def _serve_rec_over_r115() -> None:
+            try:
+                r115_rec_over_srv.settimeout(2.0)
+                for _ in range(2):
+                    conn, _ = r115_rec_over_srv.accept()
+                    with conn:
+                        conn.settimeout(2.0)
+                        try:
+                            conn.sendall(
+                                b'{"type":"evaluate","status":"stale-tree","pad":"'
+                                + (b"Z" * 8192)
+                                + b'"}\n'
+                            )
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+
+        t_rec_over = threading.Thread(target=_serve_rec_over_r115, daemon=True)
+        t_rec_over.start()
+        try:
+            with monkeypatch.context() as mp_r115_rec_over:
+                mp_r115_rec_over.setattr(warm, "MAX_FRAME_BYTES", 4096)
+                mp_r115_rec_over.setattr(
+                    warm.socket, "socket", _make_broken_pipe_socket_cls()
+                )
+                with pytest.raises(BrokenPipeError):
+                    WarmTransport(r115_rec_over_sock)._roundtrip(
+                        {"type": "evaluate"}, timeout_s=1.0
+                    )
+                rec_over_eval = WarmTransport(r115_rec_over_sock).evaluate(
+                    {"kind": "tool.pre"}, timeout_s=1.0
+                )
+                assert rec_over_eval["status"] == "error", rec_over_eval
+                assert rec_over_eval.get("pre_dispatch") is None, rec_over_eval
+        finally:
+            t_rec_over.join(timeout=3.0)
+            r115_rec_over_srv.close()
+
+        # R114-SEC-N1 + R115-TEST-S1: run_forked() relocates child pipe FDs in {0, 1, 2} above 2
+        # before dup2/close so stdin/stdout/stderr and launch_w work cleanly even when FDs 0/1/2
+        # are closed pre-fork. Executed in a fresh single-threaded subprocess so Python 3.12
+        # never emits multi-threaded os.fork() DeprecationWarning under -W error.
         import json as _json_r114
+        import subprocess as _subprocess_r115
 
         h1_stdio_echo = h1_plugin / "r114_stdio_echo.py"
         h1_stdio_echo.write_text(
@@ -2893,103 +3014,104 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
             encoding="utf-8",
         )
         r114_stdio_result_path = short_root / "r114-closed-stdio.json"
-        sys.stdout.flush()
-        sys.stderr.flush()
-        stdio_helper_pid = os.fork()
-        if stdio_helper_pid == 0:  # pragma: no cover -- isolated child with closed FDs 0/1/2
-            exit_rc = 1
-            try:
-                for low_fd in (0, 1, 2):
-                    try:
-                        os.close(low_fd)
-                    except OSError:
-                        pass
-                # (a) Natural pipe allocation with FDs 0, 1, 2 closed -> in_r=0, out_r=2.
-                res_natural = warm.run_forked(
-                    h1_stdio_echo, b"closed-012", env={}, timeout_s=5.0
-                )
-                # (b) Permuted real pipes with FDs 0, 1, 2 closed -> out_w=1.
-                real_pipe_fn = os.pipe
-
-                def _run_with_pipe_order(
-                    order: tuple[int, int, int, int],
-                    payload_arg: bytes,
-                    cwd_arg: str | None = None,
-                ) -> tuple[list[tuple[int, int]], dict[str, Any]]:
-                    pairs = [real_pipe_fn() for _ in range(4)]
-                    ordered = [pairs[idx] for idx in order]
-                    it = iter(ordered)
-                    os.pipe = lambda: next(it)  # type: ignore[assignment]
-                    try:
-                        out_res = warm.run_forked(
-                            h1_stdio_echo,
-                            payload_arg,
-                            env={},
-                            cwd=cwd_arg,
-                            timeout_s=5.0,
-                        )
-                    finally:
-                        os.pipe = real_pipe_fn  # type: ignore[assignment]
-                    return ordered, out_res
-
-                ord_out_w, res_out_w = _run_with_pipe_order((3, 0, 1, 2), b"out-w-fd1")
-                # (c) Occupy FD 0 with /dev/null so FDs 1, 2 are free -> p0=(1, 2) has write_fd=2!
-                devnull_fd = os.open(os.devnull, os.O_RDONLY)
-                try:
-                    ord_err_w, res_err_w = _run_with_pipe_order((3, 1, 0, 2), b"err-w-fd2")
-                    ord_launch_w, res_launch_w = _run_with_pipe_order(
-                        (3, 2, 1, 0),
-                        b"launch-w-fd2",
-                        cwd_arg=str(short_root / "no-such-r114-cwd"),
-                    )
-                finally:
-                    os.close(devnull_fd)
-
-                summary = {
-                    "natural": {
-                        "exit": res_natural["exit"],
-                        "stdout": res_natural["stdout"].decode("ascii"),
-                        "stderr": res_natural["stderr"].decode("ascii"),
-                        "launch_error": res_natural["launch_error"],
-                    },
-                    "out_w_fd": ord_out_w[1][1],
-                    "out_w": {
-                        "exit": res_out_w["exit"],
-                        "stdout": res_out_w["stdout"].decode("ascii"),
-                        "stderr": res_out_w["stderr"].decode("ascii"),
-                        "launch_error": res_out_w["launch_error"],
-                    },
-                    "err_w_fd": ord_err_w[2][1],
-                    "err_w": {
-                        "exit": res_err_w["exit"],
-                        "stdout": res_err_w["stdout"].decode("ascii"),
-                        "stderr": res_err_w["stderr"].decode("ascii"),
-                        "launch_error": res_err_w["launch_error"],
-                    },
-                    "launch_w_fd": ord_launch_w[3][1],
-                    "launch_w": {
-                        "exit": res_launch_w["exit"],
-                        "launch_error": res_launch_w["launch_error"],
-                    },
-                }
-                r114_stdio_result_path.write_text(
-                    _json_r114.dumps(summary), encoding="utf-8"
-                )
-                exit_rc = 0
-            except BaseException as exc:  # pragma: no cover -- surface helper failure to parent
-                try:
-                    r114_stdio_result_path.write_text(
-                        _json_r114.dumps({"helper_error": f"{type(exc).__name__}: {exc}"}),
-                        encoding="utf-8",
-                    )
-                except OSError:
-                    pass
-            finally:
-                os._exit(exit_rc)
-
-        _, helper_status = os.waitpid(stdio_helper_pid, 0)
+        r115_closed_stdio_code = (
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "from pact_harness.runtime import warm\n"
+            "echo_path = Path(sys.argv[1])\n"
+            "result_path = Path(sys.argv[2])\n"
+            "missing_cwd = sys.argv[3]\n"
+            "sys.stdout.flush()\n"
+            "sys.stderr.flush()\n"
+            "exit_rc = 1\n"
+            "try:\n"
+            "    for low_fd in (0, 1, 2):\n"
+            "        try:\n"
+            "            os.close(low_fd)\n"
+            "        except OSError:\n"
+            "            pass\n"
+            "    res_natural = warm.run_forked(echo_path, b'closed-012', env={}, timeout_s=5.0)\n"
+            "    real_pipe_fn = os.pipe\n"
+            "    def _run_with_pipe_order(order, payload_arg, cwd_arg=None):\n"
+            "        pairs = [real_pipe_fn() for _ in range(4)]\n"
+            "        ordered = [pairs[idx] for idx in order]\n"
+            "        it = iter(ordered)\n"
+            "        os.pipe = lambda: next(it)\n"
+            "        try:\n"
+            "            out_res = warm.run_forked(echo_path, payload_arg, env={}, cwd=cwd_arg, timeout_s=5.0)\n"
+            "        finally:\n"
+            "            os.pipe = real_pipe_fn\n"
+            "        return ordered, out_res\n"
+            "    ord_out_w, res_out_w = _run_with_pipe_order((3, 0, 1, 2), b'out-w-fd1')\n"
+            "    devnull_fd = os.open(os.devnull, os.O_RDONLY)\n"
+            "    try:\n"
+            "        ord_err_w, res_err_w = _run_with_pipe_order((3, 1, 0, 2), b'err-w-fd2')\n"
+            "        ord_launch_w, res_launch_w = _run_with_pipe_order((3, 2, 1, 0), b'launch-w-fd2', cwd_arg=missing_cwd)\n"
+            "    finally:\n"
+            "        os.close(devnull_fd)\n"
+            "    summary = {\n"
+            "        'natural': {\n"
+            "            'exit': res_natural['exit'],\n"
+            "            'stdout': res_natural['stdout'].decode('ascii'),\n"
+            "            'stderr': res_natural['stderr'].decode('ascii'),\n"
+            "            'launch_error': res_natural['launch_error'],\n"
+            "        },\n"
+            "        'out_w_fd': ord_out_w[1][1],\n"
+            "        'out_w': {\n"
+            "            'exit': res_out_w['exit'],\n"
+            "            'stdout': res_out_w['stdout'].decode('ascii'),\n"
+            "            'stderr': res_out_w['stderr'].decode('ascii'),\n"
+            "            'launch_error': res_out_w['launch_error'],\n"
+            "        },\n"
+            "        'err_w_fd': ord_err_w[2][1],\n"
+            "        'err_w': {\n"
+            "            'exit': res_err_w['exit'],\n"
+            "            'stdout': res_err_w['stdout'].decode('ascii'),\n"
+            "            'stderr': res_err_w['stderr'].decode('ascii'),\n"
+            "            'launch_error': res_err_w['launch_error'],\n"
+            "        },\n"
+            "        'launch_w_fd': ord_launch_w[3][1],\n"
+            "        'launch_w': {\n"
+            "            'exit': res_launch_w['exit'],\n"
+            "            'launch_error': res_launch_w['launch_error'],\n"
+            "        },\n"
+            "    }\n"
+            "    result_path.write_text(json.dumps(summary), encoding='utf-8')\n"
+            "    exit_rc = 0\n"
+            "except BaseException as exc:\n"
+            "    try:\n"
+            "        result_path.write_text(json.dumps({'helper_error': f'{type(exc).__name__}: {exc}'}), encoding='utf-8')\n"
+            "    except OSError:\n"
+            "        pass\n"
+            "finally:\n"
+            "    os._exit(exit_rc)\n"
+        )
+        r115_sub_env = dict(os.environ)
+        r115_active_src = str(Path(warm.__file__).resolve().parents[2])
+        r115_sub_env["PYTHONPATH"] = r115_active_src + (
+            os.pathsep + r115_sub_env["PYTHONPATH"] if r115_sub_env.get("PYTHONPATH") else ""
+        )
+        r115_sub_proc = _subprocess_r115.run(
+            [
+                sys.executable,
+                "-W",
+                "error",
+                "-c",
+                r115_closed_stdio_code,
+                str(h1_stdio_echo),
+                str(r114_stdio_result_path),
+                str(short_root / "no-such-r114-cwd"),
+            ],
+            env=r115_sub_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert r114_stdio_result_path.is_file(), (r115_sub_proc.returncode, r115_sub_proc.stderr)
         stdio_summary = _json_r114.loads(r114_stdio_result_path.read_text(encoding="utf-8"))
-        assert os.waitstatus_to_exitcode(helper_status) == 0, stdio_summary
+        assert r115_sub_proc.returncode == 0, (r115_sub_proc.stderr, stdio_summary)
+        assert r115_sub_proc.stderr == "", r115_sub_proc.stderr
         assert stdio_summary["natural"] == {
             "exit": 0,
             "stdout": "OUT:closed-012",

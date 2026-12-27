@@ -304,6 +304,7 @@ class LegacyTransaction:
         self.control_fd = -1
         self.lock_fd = -1
         self.marker: dict[str, Any] | None = None
+        self._marker_preexisted = False
         self.snapshots: dict[str, bytes | None] = {}
         self.written: set[str] = set()
         self.created_directories: set[str] = set()
@@ -371,6 +372,7 @@ class LegacyTransaction:
 
     def retain(self) -> None:
         self.retained = True
+        self._created_root_ancestors.clear()
 
     def _close(self) -> None:
         fds = (
@@ -408,8 +410,8 @@ class LegacyTransaction:
         except OSError:
             pass
 
-    def _rollback_enter(self) -> None:
-        """Roll back ONLY lock files and empty lock dirs created by this __enter__ call."""
+    def _cleanup_locks_and_root(self) -> None:
+        """Unlink newly created lock files while locked, prune empty lock dirs, restore legacy_root, close fds, and rmdir created root ancestors."""
         try:
             if (
                 self._created_ns_lock
@@ -484,6 +486,10 @@ class LegacyTransaction:
                 except OSError:
                     pass
             self._created_root_ancestors.clear()
+
+    def _rollback_enter(self) -> None:
+        """Roll back ONLY lock files, empty lock dirs, and created root ancestors from __enter__."""
+        self._cleanup_locks_and_root()
 
     def _acquire_verified_lock(
         self,
@@ -633,6 +639,131 @@ class LegacyTransaction:
         ):
             raise BoardError("unsafe_state", "legacy root changed during inspection")
 
+    def _open_platform_alias_ancestor(self, candidate: Path, *, euid: int) -> tuple[Path, int]:
+        """Resolve and safely open a root-owned OS platform-alias directory ancestor."""
+        try:
+            resolved_alias = Path(os.path.realpath(candidate, strict=True))
+            alias_lstat = os.lstat(resolved_alias)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise BoardError(
+                "unsafe_state",
+                "legacy_root platform alias ancestor cannot be resolved",
+            ) from exc
+        if _has_lone_surrogate(str(resolved_alias)):
+            raise BoardError(
+                "invalid_legacy_root",
+                "legacy_root must be valid UTF-8 without lone surrogates",
+            )
+        if stat.S_ISLNK(alias_lstat.st_mode) or not stat.S_ISDIR(alias_lstat.st_mode):
+            raise BoardError(
+                "unsafe_state",
+                "legacy_root platform alias ancestor is not a real directory",
+            )
+        if alias_lstat.st_uid not in (0, euid):
+            raise BoardError(
+                "unsafe_state",
+                "legacy_root platform alias ancestor is owned by another user",
+            )
+        try:
+            next_fd = os.open(str(resolved_alias), _dir_flags())
+        except OSError as exc:
+            raise BoardError(
+                "unsafe_state",
+                "legacy_root platform alias ancestor cannot be opened safely",
+            ) from exc
+        try:
+            alias_fstat = os.fstat(next_fd)
+            if (
+                not stat.S_ISDIR(alias_fstat.st_mode)
+                or (alias_fstat.st_dev, alias_fstat.st_ino)
+                != (alias_lstat.st_dev, alias_lstat.st_ino)
+                or alias_fstat.st_uid not in (0, euid)
+            ):
+                raise BoardError(
+                    "unsafe_state",
+                    "legacy_root platform alias ancestor changed during inspection",
+                )
+        except BaseException:
+            os.close(next_fd)
+            raise
+        return resolved_alias, next_fd
+
+    def _resolve_explicit_root_readonly(self, raw_path: Path) -> Path | None:
+        """Read-only walk of ``raw_path`` resolving ONLY root-owned platform-alias ancestors.
+
+        Creates zero directories. Refuses leaf symlinks and user-owned/foreign
+        symlink ancestors with ``unsafe_state``. Returns the safely resolved path
+        (including any uncreated lexical suffix) or ``None`` if a non-symlink
+        component cannot be traversed.
+        """
+        parts = raw_path.parts[1:]
+        if not parts:
+            return None
+        is_posix = os.name == "posix" and hasattr(os, "geteuid")
+        euid = os.geteuid() if is_posix else None
+        try:
+            cur_fd = os.open(raw_path.anchor, _dir_flags())
+        except OSError:
+            return None
+        cur = Path(raw_path.anchor)
+        try:
+            for index, name in enumerate(parts):
+                is_final = index == len(parts) - 1
+                candidate = cur / name
+                try:
+                    entry_stat = os.stat(name, dir_fd=cur_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    return cur.joinpath(*parts[index:])
+                except OSError:
+                    return None
+
+                if stat.S_ISLNK(entry_stat.st_mode):
+                    if (
+                        not is_final
+                        and is_posix
+                        and euid is not None
+                        and euid != 0
+                        and entry_stat.st_uid == 0
+                    ):
+                        resolved_alias, next_fd = self._open_platform_alias_ancestor(
+                            candidate, euid=euid
+                        )
+                        os.close(cur_fd)
+                        cur_fd = next_fd
+                        cur = resolved_alias
+                        continue
+                    raise BoardError(
+                        "unsafe_state",
+                        "legacy_root must not traverse or target symlinks",
+                    )
+
+                if not stat.S_ISDIR(entry_stat.st_mode):
+                    return None
+
+                if is_final:
+                    return candidate
+
+                try:
+                    next_fd = os.open(name, _dir_flags(), dir_fd=cur_fd)
+                except OSError:
+                    return None
+                try:
+                    info = os.fstat(next_fd)
+                except OSError:
+                    os.close(next_fd)
+                    return None
+                if not stat.S_ISDIR(info.st_mode) or (
+                    is_posix and info.st_uid not in (0, euid)
+                ):
+                    os.close(next_fd)
+                    return None
+                os.close(cur_fd)
+                cur_fd = next_fd
+                cur = candidate
+            return cur
+        finally:
+            os.close(cur_fd)
+
     def _walk_and_create_explicit_root(self, raw_path: Path) -> tuple[Path, tuple[int, int]]:
         """Walk explicit legacy_root ancestors with dir_fd+O_NOFOLLOW and create missing leaves 0700.
 
@@ -688,54 +819,16 @@ class LegacyTransaction:
                     ) from exc
 
                 if stat.S_ISLNK(entry_stat.st_mode):
-                    if not is_final and is_posix and euid != 0 and entry_stat.st_uid == 0:
-                        try:
-                            resolved_alias = Path(os.path.realpath(candidate, strict=True))
-                            alias_lstat = os.lstat(resolved_alias)
-                        except (OSError, RuntimeError, ValueError) as exc:
-                            raise BoardError(
-                                "unsafe_state",
-                                "legacy_root platform alias ancestor cannot be resolved",
-                            ) from exc
-                        if _has_lone_surrogate(str(resolved_alias)):
-                            raise BoardError(
-                                "invalid_legacy_root",
-                                "legacy_root must be valid UTF-8 without lone surrogates",
-                            )
-                        if stat.S_ISLNK(alias_lstat.st_mode) or not stat.S_ISDIR(
-                            alias_lstat.st_mode
-                        ):
-                            raise BoardError(
-                                "unsafe_state",
-                                "legacy_root platform alias ancestor is not a real directory",
-                            )
-                        if alias_lstat.st_uid not in (0, euid):
-                            raise BoardError(
-                                "unsafe_state",
-                                "legacy_root platform alias ancestor is owned by another user",
-                            )
-                        try:
-                            next_fd = os.open(str(resolved_alias), _dir_flags())
-                        except OSError as exc:
-                            raise BoardError(
-                                "unsafe_state",
-                                "legacy_root platform alias ancestor cannot be opened safely",
-                            ) from exc
-                        try:
-                            alias_fstat = os.fstat(next_fd)
-                            if (
-                                not stat.S_ISDIR(alias_fstat.st_mode)
-                                or (alias_fstat.st_dev, alias_fstat.st_ino)
-                                != (alias_lstat.st_dev, alias_lstat.st_ino)
-                                or alias_fstat.st_uid not in (0, euid)
-                            ):
-                                raise BoardError(
-                                    "unsafe_state",
-                                    "legacy_root platform alias ancestor changed during inspection",
-                                )
-                        except BaseException:
-                            os.close(next_fd)
-                            raise
+                    if (
+                        not is_final
+                        and is_posix
+                        and euid is not None
+                        and euid != 0
+                        and entry_stat.st_uid == 0
+                    ):
+                        resolved_alias, next_fd = self._open_platform_alias_ancestor(
+                            candidate, euid=euid
+                        )
                         os.close(cur_fd)
                         cur_fd = next_fd
                         cur = resolved_alias
@@ -840,10 +933,12 @@ class LegacyTransaction:
             ):
                 raise BoardError("invalid_legacy_root", "legacy_root must be absolute")
             if stored and Path(stored) != path:
-                raise BoardError(
-                    "legacy_root_mismatch",
-                    "legacy_root is fixed at team creation and cannot be changed later",
-                )
+                resolved_readonly = self._resolve_explicit_root_readonly(path)
+                if resolved_readonly != Path(stored):
+                    raise BoardError(
+                        "legacy_root_mismatch",
+                        "legacy_root is fixed at team creation and cannot be changed later",
+                    )
             try:
                 pre_resolved = resolve_reject_eloop(path)
             except (OSError, RuntimeError, ValueError):
@@ -871,6 +966,11 @@ class LegacyTransaction:
                     ) from exc
                 if not _is_real_dir_lstat(canonical):
                     raise BoardError("unsafe_state", "legacy root must be a directory")
+                if stored and canonical != Path(stored):
+                    raise BoardError(
+                        "legacy_root_mismatch",
+                        "legacy_root is fixed at team creation and cannot be changed later",
+                    )
                 canonical_text = str(canonical)
                 if _has_lone_surrogate(canonical_text):
                     raise BoardError(
@@ -1151,6 +1251,7 @@ class LegacyTransaction:
             raise BoardError("malformed_state", "legacy project binding is invalid JSON") from exc
         if not isinstance(value, dict):
             raise BoardError("malformed_state", "legacy project binding must be an object")
+        self._marker_preexisted = True
         return value
 
     def _assert_no_peer_namespace_binding(self) -> None:
@@ -1806,14 +1907,24 @@ class LegacyTransaction:
                     self._atomic_write(relative, previous)
             except OSError:
                 failures.append(relative)
-        for relative in sorted(self.created_directories, key=lambda item: item.count("/"), reverse=True):
+        lock_dirs = {SHARED_LOCK_DIR, self.namespace}
+        for relative in sorted(
+            (item for item in self.created_directories if item not in lock_dirs),
+            key=lambda item: item.count("/"),
+            reverse=True,
+        ):
             parts = tuple(relative.split("/"))
             try:
-                descriptor = self._open_directory(parts[:-1], create=False) if parts[:-1] else os.dup(self.root_fd)
+                descriptor = (
+                    self._open_directory(parts[:-1], create=False)
+                    if parts[:-1]
+                    else os.dup(self.root_fd)
+                )
                 try:
                     os.rmdir(parts[-1], dir_fd=descriptor)
                 finally:
                     os.close(descriptor)
+                self.created_directories.discard(relative)
             except OSError:
                 pass
         if failures:
@@ -1821,3 +1932,5 @@ class LegacyTransaction:
                 "legacy_rollback_failed",
                 f"legacy projection rollback failed for: {', '.join(failures)}",
             )
+        if not self._marker_preexisted:
+            self._cleanup_locks_and_root()

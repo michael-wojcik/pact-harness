@@ -1011,3 +1011,80 @@ def test_cycle52_r52_n1_tilde_double_slash_contained_in_home(
     ):
         assert err_code in contract_doc_text, err_code
         assert err_code in (state_contract.contract_problems.__doc__ or ""), err_code
+
+    # 8) R115-SEC-L3: canonical_contract_problems() runs all four HOME-independent checks
+    #    under invalid HOME without calling resolve_safe_home(), and validates
+    #    PACT_TEST_MEMORY_DIR even when state_root is None.
+    r115_sym_victim = tmp_path / "r115-sc-sym-victim"
+    r115_sym_victim.mkdir()
+    (r115_sym_victim / "memory.db").write_bytes(b"outside")
+    r115_sym_state = tmp_path / "r115-sc-sym-state"
+    r115_sym_state.mkdir()
+    (r115_sym_state / "memory").symlink_to(r115_sym_victim, target_is_directory=True)
+
+    for r115_bad_home in ("", " /tmp/evil", "relative-home"):
+        assert (
+            state_contract.canonical_contract_problems(
+                state_root=state, env={"HOME": r115_bad_home}
+            )
+            == []
+        )
+        r115_sym_probs = state_contract.canonical_contract_problems(
+            state_root=r115_sym_state, env={"HOME": r115_bad_home}
+        )
+        assert any(
+            p.startswith("memory_canonical_symlinked:") for p in r115_sym_probs
+        ), (r115_bad_home, r115_sym_probs)
+        assert any(
+            p.startswith("memory_canonical_outside_pact_home:") for p in r115_sym_probs
+        ), (r115_bad_home, r115_sym_probs)
+
+        r115_eloop_probs = state_contract.canonical_contract_problems(
+            state_root=sc_loop_dir / "a" / "state", env={"HOME": r115_bad_home}
+        )
+        assert any(
+            p.startswith("memory_canonical_unreadable:") for p in r115_eloop_probs
+        ), (r115_bad_home, r115_eloop_probs)
+
+        r115_oot_probs = state_contract.canonical_contract_problems(
+            state_root=Path("/pact-harness-durable-state-r115"),
+            env={
+                "HOME": r115_bad_home,
+                "PACT_TEST_MEMORY_DIR": str(tmp_path / "r115-mem"),
+            },
+        )
+        assert any(
+            p.startswith("test_memory_dir_outside_temp_root:") for p in r115_oot_probs
+        ), (r115_bad_home, r115_oot_probs)
+
+        assert (
+            state_contract.canonical_contract_problems(
+                state_root=None,
+                env={
+                    "HOME": r115_bad_home,
+                    "PACT_TEST_MEMORY_DIR": str(tmp_path / "r115-mem"),
+                },
+            )
+            == []
+        )
+        for r115_bad_tmd in (" /tmp/evil", "/tmp/bad\x00path", "/tmp/bad\u00a0path"):
+            with pytest.raises(ValueError):
+                state_contract.canonical_contract_problems(
+                    state_root=state,
+                    env={"HOME": r115_bad_home, "PACT_TEST_MEMORY_DIR": r115_bad_tmd},
+                )
+            with pytest.raises(ValueError):
+                state_contract.canonical_contract_problems(
+                    state_root=None,
+                    env={"HOME": r115_bad_home, "PACT_TEST_MEMORY_DIR": r115_bad_tmd},
+                )
+
+    for canonical_err_code in (
+        "memory_canonical_symlinked",
+        "memory_canonical_outside_pact_home",
+        "memory_canonical_unreadable",
+        "test_memory_dir_outside_temp_root",
+    ):
+        assert canonical_err_code in (
+            state_contract.canonical_contract_problems.__doc__ or ""
+        ), canonical_err_code

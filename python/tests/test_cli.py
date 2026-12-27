@@ -2465,10 +2465,165 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
             cap_py_spaces = capsys.readouterr()
             assert rc_py_spaces == cli.EXIT_PROBLEM, cap_py_spaces
             assert "'  /tmp/My  Work/python3  '" in cap_py_spaces.err, cap_py_spaces.err
+
+            # COLD-R115-S1 Scenario B: sibling config field values containing warmSocket/stateRoot
+            # must NEVER suppress genuine field errors via whole-list substring scanning.
+            r88_cfg_path.write_text(
+                json.dumps(
+                    {
+                        **r88_orig_cfg,
+                        "mode": "warmSocket",
+                        "warmSocket": "/etc/evil.sock",
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rc_r115_b1 = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_r115_b1 = json.loads(capsys.readouterr().out)
+            assert rc_r115_b1 == cli.EXIT_PROBLEM, doc_r115_b1
+            errs_r115_b1 = [
+                e for e in doc_r115_b1["errors"] if e.startswith("antigravity_config_invalid:")
+            ]
+            assert any("mode must be one of" in e for e in errs_r115_b1), errs_r115_b1
+            assert any(
+                ("warmSocket" in e or "warm_socket" in e) and "mode must be one of" not in e
+                for e in errs_r115_b1
+            ), errs_r115_b1
+
+            r88_cfg_path.write_text(
+                json.dumps(
+                    {
+                        **r88_orig_cfg,
+                        "stateRoot": "/tmp/warmSocket/../bad",
+                        "warmSocket": 123,
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rc_r115_b2 = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_r115_b2 = json.loads(capsys.readouterr().out)
+            assert rc_r115_b2 == cli.EXIT_PROBLEM, doc_r115_b2
+            errs_r115_b2 = [
+                e for e in doc_r115_b2["errors"] if e.startswith("antigravity_config_invalid:")
+            ]
+            assert any(
+                "refusing relative dot segment in state_root" in e for e in errs_r115_b2
+            ), errs_r115_b2
+            assert any(
+                "pact-config.json warmSocket must be a string" in e for e in errs_r115_b2
+            ), errs_r115_b2
+
+            r88_cfg_path.write_text(
+                json.dumps(
+                    {
+                        **r88_orig_cfg,
+                        "pluginRoot": "/tmp/stateRoot/../bad",
+                        "stateRoot": 456,
+                        "warmSocket": 789,
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rc_r115_b3 = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_r115_b3 = json.loads(capsys.readouterr().out)
+            assert rc_r115_b3 == cli.EXIT_PROBLEM, doc_r115_b3
+            errs_r115_b3 = [
+                e for e in doc_r115_b3["errors"] if e.startswith("antigravity_config_invalid:")
+            ]
+            assert len(errs_r115_b3) == 3, errs_r115_b3
+            assert any(
+                "refusing relative dot segment in plugin_root" in e for e in errs_r115_b3
+            ), errs_r115_b3
+            assert any(
+                "pact-config.json stateRoot must be a string" in e for e in errs_r115_b3
+            ), errs_r115_b3
+            assert any(
+                "pact-config.json warmSocket must be a string" in e for e in errs_r115_b3
+            ), errs_r115_b3
+
+            # COLD-R115-S1 positive dedup: genuine parse_bridge_config() failures on
+            # stateRoot/warmSocket/pluginRoot emit exactly 1 antigravity_config_invalid error.
+            for r115_dedup_lbl, r115_override in (
+                ("stateRoot_non_str", {"stateRoot": 123}),
+                ("stateRoot_dot", {"stateRoot": "/tmp/a/../b"}),
+                ("stateRoot_tilde", {"stateRoot": "~nonexistent_user_r115/state"}),
+                ("warmSocket_non_str", {"warmSocket": 123}),
+                ("warmSocket_dot", {"warmSocket": "/tmp/a/../b.sock"}),
+                ("warmSocket_tilde", {"warmSocket": "~nonexistent_user_r115/w.sock"}),
+                ("warmSocket_sym_parent", {"warmSocket": str(r90_ws_sym_parent / "w.sock")}),
+                ("pluginRoot_non_str", {"pluginRoot": 123}),
+                ("pluginRoot_dot", {"pluginRoot": "/tmp/a/../plugin"}),
+                ("pluginRoot_tilde", {"pluginRoot": "~nonexistent_user_r115/plugin"}),
+            ):
+                r88_cfg_path.write_text(
+                    json.dumps({**r88_orig_cfg, **r115_override}, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                rc_dd = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                doc_dd = json.loads(capsys.readouterr().out)
+                assert rc_dd == cli.EXIT_PROBLEM, (r115_dedup_lbl, doc_dd)
+                dd_errs = [
+                    e for e in doc_dd["errors"] if e.startswith("antigravity_config_invalid:")
+                ]
+                assert len(dd_errs) == 1, (r115_dedup_lbl, dd_errs)
         finally:
             r88_cfg_path.write_text(
                 json.dumps(r88_orig_cfg, indent=2) + "\n", encoding="utf-8"
             )
+
+    # COLD-R115-S1 Scenario A: plugin dir ancestor path containing warm_socket / state_root
+    # with missing plugin.json must emit BOTH antigravity_plugin_manifest_missing AND
+    # antigravity_config_invalid for warmSocket / stateRoot.
+    r115_reg_state = tmp_path / "r115-reg-state-file"
+    r115_reg_state.write_text("not-a-dir\n", encoding="utf-8")
+    for r115_anc, r115_patch, r115_expected_sub in (
+        ("warm_socket", {"warmSocket": "/etc/evil.sock"}, "warmSocket"),
+        ("state_root", {"stateRoot": str(r115_reg_state)}, "not a directory"),
+    ):
+        r115_agy = tmp_path / f"r115_{r115_anc}" / "agy"
+        r115_st = tmp_path / f"r115_st_{r115_anc}"
+        r115_agy.mkdir(parents=True)
+        r115_st.mkdir(parents=True)
+        rc_r115_i = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(r115_agy),
+                "--state-root",
+                str(r115_st),
+                "--no-skills",
+                "--json",
+            ]
+        )
+        assert rc_r115_i == cli.EXIT_OK, r115_anc
+        r115_inst = json.loads(capsys.readouterr().out)
+        r115_cfg_p = Path(r115_inst["config_path"])
+        r115_pdir = r115_cfg_p.parent
+        (r115_pdir / "plugin.json").unlink()
+        r115_doc_cfg = json.loads(r115_cfg_p.read_text(encoding="utf-8"))
+        r115_doc_cfg.update(r115_patch)
+        r115_cfg_p.write_text(json.dumps(r115_doc_cfg, indent=2) + "\n", encoding="utf-8")
+        with monkeypatch.context() as mp_r115_a:
+            mp_r115_a.setenv("ANTIGRAVITY_CONFIG_DIR", str(r115_agy))
+            mp_r115_a.setenv("PACT_HOME", str(r115_st))
+            rc_r115_a = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_r115_a = json.loads(capsys.readouterr().out)
+        assert rc_r115_a == cli.EXIT_PROBLEM, (r115_anc, doc_r115_a)
+        assert any(
+            e.startswith("antigravity_plugin_manifest_missing:") and r115_anc in e
+            for e in doc_r115_a["errors"]
+        ), (r115_anc, doc_r115_a["errors"])
+        assert any(
+            e.startswith("antigravity_config_invalid:") and r115_expected_sub in e
+            for e in doc_r115_a["errors"]
+        ), (r115_anc, doc_r115_a["errors"])
 
     # COLD-R93-B2 Scenarios 1 & 3: unpinned install with trailing-space PACT_HOME keeps
     # resolve_state_root, live hooks (activation record), and pact doctor in exact agreement,
@@ -12822,6 +12977,91 @@ def test_cycle53_doctor_invalid_home_guards_memory_backlog_contract_and_gh(
         assert rc_dsh_txt == cli.EXIT_OK, (bad_home_label, cap_dsh_txt)
         assert "Traceback" not in cap_dsh_txt.err, (bad_home_label, cap_dsh_txt.err)
         assert "agent memory : unavailable" in cap_dsh_txt.out, (bad_home_label, cap_dsh_txt.out)
+
+    # R115-SEC-L3: invalid HOME with explicit --state-root still enforces the four
+    # HOME-independent canonical_contract_problems() checks without calling contract_problems().
+    r115_victim = tmp_path / "r115-sym-mem-victim"
+    r115_victim.mkdir()
+    r115_sym_state = tmp_path / "r115-sym-mem-state"
+    r115_sym_state.mkdir()
+    (r115_sym_state / "memory").symlink_to(r115_victim, target_is_directory=True)
+    r115_durable_state = Path("/pact-harness-durable-state-r115")
+
+    for r115_home_lbl, r115_home_val in (
+        ("empty_home", ""),
+        ("leading_space_home", " /tmp/evil"),
+    ):
+        r115_recorded_cprob: list[Path | None] = []
+
+        def _spy_r115_cprob(**kwargs: Any) -> list[str]:
+            r115_recorded_cprob.append(kwargs.get("home"))
+            return sc_mod.contract_problems(**kwargs)
+
+        with monkeypatch.context() as mp_r115_sec:
+            mp_r115_sec.setenv("HOME", r115_home_val)
+            mp_r115_sec.delenv("PACT_PLUGIN_ROOT", raising=False)
+            mp_r115_sec.delenv("PACT_GH", raising=False)
+            mp_r115_sec.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+            mp_r115_sec.setenv("ANTIGRAVITY_CONFIG_DIR", str(empty_agy))
+            mp_r115_sec.setattr(sc_mod, "contract_problems", _spy_r115_cprob)
+
+            # (a) Symlinked <state_root>/memory reports memory_canonical_symlinked and exits 1
+            rc_sym = cli.main(
+                [
+                    "doctor",
+                    "--adapter",
+                    "antigravity",
+                    "--state-root",
+                    str(r115_sym_state),
+                    "--json",
+                ]
+            )
+            doc_sym = json.loads(capsys.readouterr().out)
+            assert rc_sym == cli.EXIT_PROBLEM, (r115_home_lbl, doc_sym)
+            assert any(
+                e.startswith("memory_canonical_symlinked:") for e in doc_sym["errors"]
+            ), (r115_home_lbl, doc_sym["errors"])
+            assert any(
+                "state contract home-pinned checks skipped:" in n for n in doc_sym["notes"]
+            ), (r115_home_lbl, doc_sym["notes"])
+
+            # (b) Out-of-temp PACT_TEST_MEMORY_DIR reports test_memory_dir_outside_temp_root and exits 1
+            mp_r115_sec.setenv("PACT_TEST_MEMORY_DIR", str(tmp_path / "r115-test-mem"))
+            rc_oot = cli.main(
+                [
+                    "doctor",
+                    "--adapter",
+                    "antigravity",
+                    "--state-root",
+                    str(r115_durable_state),
+                    "--json",
+                ]
+            )
+            doc_oot = json.loads(capsys.readouterr().out)
+            assert rc_oot == cli.EXIT_PROBLEM, (r115_home_lbl, doc_oot)
+            assert any(
+                e.startswith("test_memory_dir_outside_temp_root:") for e in doc_oot["errors"]
+            ), (r115_home_lbl, doc_oot["errors"])
+
+            # (c) Malformed PACT_TEST_MEMORY_DIR=" /tmp/evil" reports state_contract_error and exits 1
+            mp_r115_sec.setenv("PACT_TEST_MEMORY_DIR", " /tmp/evil")
+            rc_mal = cli.main(
+                [
+                    "doctor",
+                    "--adapter",
+                    "antigravity",
+                    "--state-root",
+                    str(abs_state),
+                    "--json",
+                ]
+            )
+            doc_mal = json.loads(capsys.readouterr().out)
+            assert rc_mal == cli.EXIT_PROBLEM, (r115_home_lbl, doc_mal)
+            assert any(
+                e.startswith("state_contract_error:") for e in doc_mal["errors"]
+            ), (r115_home_lbl, doc_mal["errors"])
+
+        assert r115_recorded_cprob == [], (r115_home_lbl, r115_recorded_cprob)
 
 
 def test_r67_s2_migrate_state_handles_python312_symlink_loop_runtime_errors(

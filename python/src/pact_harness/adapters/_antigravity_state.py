@@ -225,6 +225,18 @@ def _open_safe_dir_fd(
     component before any mkdir/chmod runs. In unanchored mode (``anchor=None``),
     only newly created directories are ``fchmod(0o700)``'d so shared system
     directories like ``/tmp`` are never modified.
+
+    Boundary in anchored create mode (``anchor is not None`` and ``create=True``,
+    R115-COD-S2): ``os.mkdir(str(start), 0o700)`` runs first to preserve
+    single-hop existing mount-level symlink parents above ``start`` (such as a
+    symlinked ``$HOME`` when creating ``~/.pact``, matching
+    ``_warm_socket_parent_anchor()``'s contract), while ``start`` itself and
+    every descendant below ``start`` must never be symlinks. Whenever
+    ``start.parent`` is missing (``FileNotFoundError``), creation falls back to
+    a strict recursive unanchored ``_open_safe_dir_fd(start.parent, anchor=None,
+    create=True)`` walk plus ``os.mkdir(start.name, 0o700, dir_fd=parent_fd)``
+    so untrusted multi-hop symlink ancestors are never blindly created through
+    (only ``_OS_ROOT_SYMLINKS`` prefixes are resolved).
     """
     _assert_no_dot_segments(directory, label="state directory")
     target = Path(directory)

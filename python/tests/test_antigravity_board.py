@@ -1935,6 +1935,359 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
     )
     assert "mirroredBy" not in json.loads(r114_bridge_cfg.read_text(encoding="utf-8"))
 
+    # (K) R115-SEC-L1 / R115-COD-S1: Post-__enter__ failures (inside project() or _write_state())
+    # on an unretained first bind roll back lock files (while locked), empty lock dirs,
+    # state["project"]["legacy_root"], and created root ancestors so immediate retries succeed;
+    # failures on a second operation for an already-bound legacy_root preserve lock infrastructure.
+    r115_base_proj = tmp_path / "r115-base-proj"
+    r115_base_proj.mkdir()
+    r115_base_proj.chmod(0o700)
+    r115_nested_proj = r115_base_proj / "anc-proj-a" / "anc-proj-b"
+    r115_state_proj = tmp_path / "state-r115-proj"
+    r115_opts_proj = ToolOptions(adapter_id="antigravity", state_root=r115_state_proj)
+
+    def _fail_project(_tx: LegacyTransaction) -> None:
+        raise OSError("simulated post-__enter__ project() failure")
+
+    with monkeypatch.context() as mp_r115_proj:
+        mp_r115_proj.setattr(LegacyTransaction, "project", _fail_project)
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-r115-proj-1",
+                    "team": "pact-r115-proj-1",
+                    "legacy_root": str(r115_nested_proj),
+                },
+                r115_opts_proj,
+            ),
+            "board_io_error",
+        )
+    assert not (r115_base_proj / "anc-proj-a").exists()
+    assert list(r115_base_proj.iterdir()) == []
+    _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "s-r115-proj-1",
+                "team": "pact-r115-proj-1",
+                "legacy_root": str(r115_nested_proj),
+            },
+            r115_opts_proj,
+        )
+    )
+    assert (r115_nested_proj / "teams" / "pact-r115-proj-1" / "config.json").is_file()
+
+    # (K2) Fault injected inside _write_state() (AFTER project() wrote legacy-project.json and
+    # _validate_existing() recorded snapshots[marker] = None) on a newly created custom explicit
+    # legacy_root with newly created ancestors cleans up locks/dirs/ancestors & retries cleanly.
+    r115_base_ws = tmp_path / "r115-base-ws"
+    r115_base_ws.mkdir()
+    r115_base_ws.chmod(0o700)
+    r115_nested_ws = r115_base_ws / "anc-ws-a" / "anc-ws-b"
+    r115_state_ws = tmp_path / "state-r115-ws"
+    r115_opts_ws = ToolOptions(adapter_id="antigravity", state_root=r115_state_ws)
+
+    def _fail_write_state(_directory_fd: int, _state: dict[str, Any]) -> None:
+        raise OSError("simulated post-project _write_state() failure")
+
+    with monkeypatch.context() as mp_r115_ws:
+        mp_r115_ws.setattr("pact_harness.mcp.board._write_state", _fail_write_state)
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-r115-ws-1",
+                    "team": "pact-r115-ws-1",
+                    "legacy_root": str(r115_nested_ws),
+                },
+                r115_opts_ws,
+            ),
+            "board_io_error",
+        )
+    assert not (r115_base_ws / "anc-ws-a").exists()
+    assert list(r115_base_ws.iterdir()) == []
+    _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "s-r115-ws-1",
+                "team": "pact-r115-ws-1",
+                "legacy_root": str(r115_nested_ws),
+            },
+            r115_opts_ws,
+        )
+    )
+    assert (r115_nested_ws / "teams" / "pact-r115-ws-1" / "config.json").is_file()
+
+    # Direct LegacyTransaction verification: post-__enter__ failure restores state["project"]["legacy_root"]
+    # to None and removes all lock files/dirs and created ancestors; retain() clears _created_root_ancestors.
+    r115_direct_base = tmp_path / "r115-direct-base"
+    r115_direct_base.mkdir()
+    r115_direct_base.chmod(0o700)
+    r115_direct_root = r115_direct_base / "direct-a" / "direct-b"
+    r115_direct_state_root = tmp_path / "state-r115-direct"
+    r115_direct_state_root.mkdir()
+    r115_direct_state: dict[str, Any] = {
+        "project": {
+            "id": "r115-direct-proj-id",
+            "canonical_path": str(project.resolve()),
+            "legacy_root": None,
+        },
+        "teams": {},
+    }
+    with pytest.raises(RuntimeError, match="post-project direct fault"):
+        with LegacyTransaction(
+            r115_direct_state_root,
+            r115_direct_state,
+            requested_root=str(r115_direct_root),
+            namespace="antigravity",
+        ) as r115_tx:
+            assert r115_direct_state["project"]["legacy_root"] == str(r115_direct_root.resolve())
+            r115_tx.project()
+            raise RuntimeError("post-project direct fault")
+    assert r115_direct_state["project"]["legacy_root"] is None
+    assert not (r115_direct_base / "direct-a").exists()
+    assert list(r115_direct_base.iterdir()) == []
+    with pytest.raises(RuntimeError, match="post-retain fault"):
+        with LegacyTransaction(
+            r115_direct_state_root,
+            r115_direct_state,
+            requested_root=str(r115_direct_root),
+            namespace="antigravity",
+        ) as r115_tx_retained:
+            assert len(r115_tx_retained._created_root_ancestors) == 2
+            r115_tx_retained.project()
+            r115_tx_retained.retain()
+            assert r115_tx_retained._created_root_ancestors == []
+            raise RuntimeError("post-retain fault")
+    assert (r115_direct_root / "antigravity" / "legacy-project.json").is_file()
+    assert r115_direct_state["project"]["legacy_root"] == str(r115_direct_root.resolve())
+
+    # (K3) Pre-existing empty custom explicit legacy_root + post-__enter__ _write_state() fault:
+    # pre-existing root is preserved empty (zero locks/dirs), immediate retry succeeds, and a
+    # subsequent post-__enter__ failure on the now-bound root preserves existing lock infrastructure.
+    r115_pre_empty = tmp_path / "r115-pre-empty"
+    r115_pre_empty.mkdir()
+    r115_pre_empty.chmod(0o700)
+    r115_state_pre = tmp_path / "state-r115-pre"
+    r115_opts_pre = ToolOptions(adapter_id="antigravity", state_root=r115_state_pre)
+    with monkeypatch.context() as mp_r115_pre:
+        mp_r115_pre.setattr("pact_harness.mcp.board._write_state", _fail_write_state)
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-r115-pre-1",
+                    "team": "pact-r115-pre-1",
+                    "legacy_root": str(r115_pre_empty),
+                },
+                r115_opts_pre,
+            ),
+            "board_io_error",
+        )
+    assert r115_pre_empty.is_dir()
+    assert list(r115_pre_empty.iterdir()) == []
+    _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "s-r115-pre-1",
+                "team": "pact-r115-pre-1",
+                "legacy_root": str(r115_pre_empty),
+            },
+            r115_opts_pre,
+        )
+    )
+    r115_marker_path = r115_pre_empty / "antigravity" / "legacy-project.json"
+    r115_ns_lock_path = r115_pre_empty / "antigravity" / "legacy.lock"
+    r115_shared_lock_path = r115_pre_empty / "pact-harness" / ".legacy-projection.lock"
+    r115_team1_cfg_path = r115_pre_empty / "teams" / "pact-r115-pre-1" / "config.json"
+    r115_marker_bytes = r115_marker_path.read_bytes()
+    r115_ns_lock_ino = r115_ns_lock_path.stat().st_ino
+    r115_shared_lock_ino = r115_shared_lock_path.stat().st_ino
+    r115_team1_cfg_bytes = r115_team1_cfg_path.read_bytes()
+
+    with monkeypatch.context() as mp_r115_second:
+        mp_r115_second.setattr("pact_harness.mcp.board._write_state", _fail_write_state)
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-r115-pre-2",
+                    "team": "pact-r115-pre-2",
+                    "legacy_root": str(r115_pre_empty),
+                },
+                r115_opts_pre,
+            ),
+            "board_io_error",
+        )
+    assert r115_marker_path.read_bytes() == r115_marker_bytes
+    assert r115_ns_lock_path.is_file() and r115_ns_lock_path.stat().st_ino == r115_ns_lock_ino
+    assert (
+        r115_shared_lock_path.is_file()
+        and r115_shared_lock_path.stat().st_ino == r115_shared_lock_ino
+    )
+    assert r115_team1_cfg_path.read_bytes() == r115_team1_cfg_bytes
+    assert not (r115_pre_empty / "teams" / "pact-r115-pre-2").exists()
+    _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "s-r115-pre-2",
+                "team": "pact-r115-pre-2",
+                "legacy_root": str(r115_pre_empty),
+            },
+            r115_opts_pre,
+        )
+    )
+    assert (r115_pre_empty / "teams" / "pact-r115-pre-2" / "config.json").is_file()
+
+    # (L) R115-SEC-N2: Re-using a root-owned OS platform-alias ancestor (e.g. /tmp -> /private/tmp)
+    # matches stored canonical legacy_root without failing legacy_root_mismatch, while user-owned
+    # symlinks (ancestor or leaf) and leaf symlinks are still refused with unsafe_state and genuine
+    # different paths raise legacy_root_mismatch with zero directory creation.
+    if os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() != 0:
+        r115_private_tmp = tmp_path / "r115-private-tmp"
+        r115_private_tmp.mkdir()
+        r115_private_tmp.chmod(0o700)
+        r115_alias_tmp = tmp_path / "r115-alias-tmp"
+        r115_alias_tmp.symlink_to(r115_private_tmp, target_is_directory=True)
+        r115_alias_st = os.lstat(r115_alias_tmp)
+
+        r115_root_leaf_sym = tmp_path / "r115-root-leaf-sym"
+        r115_root_leaf_sym.symlink_to(r115_private_tmp / "proj-alias-root", target_is_directory=True)
+        r115_root_leaf_st = os.lstat(r115_root_leaf_sym)
+
+        root_alias_keys = {
+            (r115_alias_st.st_dev, r115_alias_st.st_ino),
+            (r115_root_leaf_st.st_dev, r115_root_leaf_st.st_ino),
+        }
+        real_stat_r115 = os.stat
+
+        def _stat_with_root_platform_alias(*args: Any, **kwargs: Any) -> os.stat_result:
+            res = real_stat_r115(*args, **kwargs)
+            if (
+                kwargs.get("follow_symlinks") is False
+                and (res.st_dev, res.st_ino) in root_alias_keys
+            ):
+                fields = list(res)
+                fields[stat.ST_UID] = 0
+                return os.stat_result(fields)
+            return res
+
+        r115_alias_state = tmp_path / "state-r115-alias"
+        r115_alias_opts = ToolOptions(adapter_id="antigravity", state_root=r115_alias_state)
+        r115_alias_legacy = r115_alias_tmp / "proj-alias-root"
+        r115_canonical_legacy = (r115_private_tmp / "proj-alias-root").resolve()
+
+        with monkeypatch.context() as mp_r115_alias:
+            mp_r115_alias.setattr(os, "stat", _stat_with_root_platform_alias)
+            # (L1) Team 1 binds via root-owned platform alias; stored legacy_root is canonical.
+            created_alias_1 = _ok(
+                call_board_tool(
+                    "pact_team_create",
+                    {
+                        "project_dir": str(project),
+                        "session_id": "s-r115-alias-1",
+                        "team": "pact-r115-alias-1",
+                        "legacy_root": str(r115_alias_legacy),
+                    },
+                    r115_alias_opts,
+                )
+            )
+            alias_state_file = (
+                r115_alias_state
+                / "antigravity"
+                / "board"
+                / "projects"
+                / created_alias_1["project_id"]
+                / "state.json"
+            )
+            stored_alias_root = json.loads(alias_state_file.read_text(encoding="utf-8"))[
+                "project"
+            ]["legacy_root"]
+            assert stored_alias_root == str(r115_canonical_legacy)
+            assert Path(stored_alias_root) != r115_alias_legacy
+
+            # Team 2 re-uses the exact same platform-alias path and succeeds cleanly.
+            _ok(
+                call_board_tool(
+                    "pact_team_create",
+                    {
+                        "project_dir": str(project),
+                        "session_id": "s-r115-alias-2",
+                        "team": "pact-r115-alias-2",
+                        "legacy_root": str(r115_alias_legacy),
+                    },
+                    r115_alias_opts,
+                )
+            )
+            assert (r115_canonical_legacy / "teams" / "pact-r115-alias-2" / "config.json").is_file()
+
+            # (L2) User-owned ancestor symlink, user-owned leaf symlink, and even a root-owned
+            # leaf symlink pointing to stored MUST all be rejected with unsafe_state.
+            r115_user_anc_sym = tmp_path / "r115-user-anc-sym"
+            r115_user_anc_sym.symlink_to(r115_private_tmp, target_is_directory=True)
+            r115_user_leaf_sym = tmp_path / "r115-user-leaf-sym"
+            r115_user_leaf_sym.symlink_to(r115_canonical_legacy, target_is_directory=True)
+            for sym_reuse in (
+                str(r115_user_anc_sym / "proj-alias-root"),
+                str(r115_user_leaf_sym),
+                str(r115_root_leaf_sym),
+            ):
+                sym_err = _error(
+                    call_board_tool(
+                        "pact_team_create",
+                        {
+                            "project_dir": str(project),
+                            "session_id": "s-r115-alias-sym",
+                            "team": "pact-r115-alias-sym",
+                            "legacy_root": sym_reuse,
+                        },
+                        r115_alias_opts,
+                    ),
+                    "unsafe_state",
+                )
+                assert "symlink" in sym_err["message"]
+
+            # (L3) Genuine different paths (nonexistent direct, nonexistent under root alias,
+            # and existing different dir) still raise legacy_root_mismatch with zero dir creation.
+            r115_diff_direct = tmp_path / "r115-diff-direct" / "nested"
+            r115_diff_via_alias = r115_alias_tmp / "r115-diff-alias" / "nested"
+            r115_diff_existing = tmp_path / "r115-diff-existing"
+            r115_diff_existing.mkdir()
+            r115_diff_existing.chmod(0o700)
+            for diff_candidate in (
+                str(r115_diff_direct),
+                str(r115_diff_via_alias),
+                str(r115_diff_existing),
+            ):
+                _error(
+                    call_board_tool(
+                        "pact_team_create",
+                        {
+                            "project_dir": str(project),
+                            "session_id": "s-r115-alias-diff",
+                            "team": "pact-r115-alias-diff",
+                            "legacy_root": diff_candidate,
+                        },
+                        r115_alias_opts,
+                    ),
+                    "legacy_root_mismatch",
+                )
+            assert not (tmp_path / "r115-diff-direct").exists()
+            assert not (r115_private_tmp / "r115-diff-alias").exists()
+            assert list(r115_diff_existing.iterdir()) == []
+
 
 def test_bridge_adoption_hardening_rejects_cross_project_missing_cwd_and_foreign_artifacts(
     tmp_path: Path,

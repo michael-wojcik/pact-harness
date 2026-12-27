@@ -572,13 +572,21 @@ def _ping_warm_socket_info(
       - ``"dead"``: socket refused connection or vanished (safe to reap if PID dead)
     """
     try:
+        deadline = time.monotonic() + timeout_s
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(timeout_s)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return "busy", None
+            client.settimeout(remaining)
             client.connect(str(socket_path))
             client.sendall(b'{"type":"ping"}\n')
             chunks: list[bytes] = []
             total_bytes = 0
             while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return "busy", None
+                client.settimeout(remaining)
                 chunk = client.recv(4096)
                 if not chunk:
                     break
