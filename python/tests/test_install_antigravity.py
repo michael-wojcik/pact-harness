@@ -4121,15 +4121,20 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
     ):
         assert shim_mod._valid_python_setting(sys.executable) is False
 
-    # (c2) R110-SEC-M1 / R110-COD-B1 / R110-TEST-B1 / R110-SEC-L1 / R110-COD-S2:
-    #      standalone shim _resolve_reject_eloop (native + pure-stdlib fallback),
-    #      _valid_python_setting (os.lstat failing closed on ELOOP/EACCES/ENOTDIR),
-    #      and _is_symlink_strict / _validate_cli_overrides / _valid_optional_path /
-    #      _stdlib_pretooluse_enforced under mode="off".
-    expected_native_am = (
-        getattr(os.path, "ALLOW_MISSING", None) if sys.version_info >= (3, 14) else None
+    # (c2) R110-SEC-M1 / R110-COD-B1 / R110-TEST-B1 / R110-SEC-L1 / R110-COD-S2 / R111-SEC-N1:
+    #      standalone shim _resolve_reject_eloop is unified with paths.py (no _NATIVE_ALLOW_MISSING
+    #      split), matches paths._realpath_allow_missing_fallback byte-for-byte, enforces
+    #      _MAX_SYMLINK_HOPS=40 and missing/../locked_0000/.. EACCES, and hardens
+    #      _valid_python_setting, _is_symlink_strict, _safe_expand_config_path,
+    #      _validate_cli_overrides, _valid_optional_path, and _stdlib_pretooluse_enforced.
+    import errno as _errno_r111
+    import inspect as _inspect_r111
+
+    assert not hasattr(shim_mod, "_NATIVE_ALLOW_MISSING")
+    assert shim_mod._MAX_SYMLINK_HOPS == paths._MAX_SYMLINK_HOPS == 40
+    assert _inspect_r111.getsource(paths._realpath_allow_missing_fallback) == _inspect_r111.getsource(
+        shim_mod._realpath_allow_missing_fallback
     )
-    assert shim_mod._NATIVE_ALLOW_MISSING == expected_native_am
 
     r110_shim_dir = tmp_path / "r110-shim-eloop"
     r110_shim_dir.mkdir(mode=0o700)
@@ -4156,66 +4161,75 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
 
     resolved_r110_dir = r110_shim_dir.resolve(strict=True)
     resolved_r110_okdir = r110_okdir.resolve(strict=True)
-    for use_fallback in (False, True):
-        am_ctx = (
-            mock.patch.object(shim_mod, "_NATIVE_ALLOW_MISSING", None)
-            if use_fallback
-            else mock.patch.object(shim_mod, "_NATIVE_ALLOW_MISSING", shim_mod._NATIVE_ALLOW_MISSING)
+    for bad_loop in (
+        r110_loop_a,
+        r110_loop_a / "child",
+        r110_shim_dir / "missing" / ".." / "loop_a",
+        r110_shim_dir / "missing" / ".." / "loop_a" / "..",
+        r110_shim_dir / "missing" / ".." / "loop_a" / ".." / "okdir",
+        r110_sym_bypass,
+        r110_abs_loop_sym,
+    ):
+        with pytest.raises((OSError, RuntimeError)):
+            shim_mod._resolve_reject_eloop(bad_loop)
+    for bad_enotdir in (
+        r110_shim_dir / "missing" / ".." / "regfile" / ".." / "okdir",
+        r110_shim_dir / "missing" / ".." / "regfile" / "child",
+    ):
+        with pytest.raises(NotADirectoryError):
+            shim_mod._resolve_reject_eloop(bad_enotdir)
+    assert shim_mod._resolve_reject_eloop(r110_okdir) == resolved_r110_okdir
+    assert (
+        shim_mod._resolve_reject_eloop(r110_shim_dir / "plain_missing")
+        == resolved_r110_dir / "plain_missing"
+    )
+    assert (
+        shim_mod._resolve_reject_eloop(r110_shim_dir / "plain_missing" / ".." / "okdir")
+        == resolved_r110_okdir
+    )
+    assert (
+        shim_mod._resolve_reject_eloop(r110_dangling_rel)
+        == resolved_r110_dir / "does_not_exist"
+    )
+    assert (
+        shim_mod._resolve_reject_eloop(r110_dangling_abs)
+        == resolved_r110_dir / "abs_does_not_exist"
+    )
+    assert (
+        shim_mod._resolve_reject_eloop(r110_sym_dot)
+        == resolved_r110_dir / "missing_dot"
+    )
+    assert (
+        shim_mod._resolve_reject_eloop(
+            r110_dir_link / "missing" / ".." / ".." / "dir_link" / "missing2"
         )
-        with am_ctx:
-            for bad_loop in (
-                r110_loop_a,
-                r110_loop_a / "child",
-                r110_shim_dir / "missing" / ".." / "loop_a",
-                r110_shim_dir / "missing" / ".." / "loop_a" / "..",
-                r110_shim_dir / "missing" / ".." / "loop_a" / ".." / "okdir",
-                r110_sym_bypass,
-                r110_abs_loop_sym,
-            ):
-                with pytest.raises((OSError, RuntimeError)):
-                    shim_mod._resolve_reject_eloop(bad_loop)
-            for bad_enotdir in (
-                r110_shim_dir / "missing" / ".." / "regfile" / ".." / "okdir",
-                r110_shim_dir / "missing" / ".." / "regfile" / "child",
-            ):
-                with pytest.raises(NotADirectoryError):
-                    shim_mod._resolve_reject_eloop(bad_enotdir)
-            assert shim_mod._resolve_reject_eloop(r110_okdir) == resolved_r110_okdir
-            assert (
-                shim_mod._resolve_reject_eloop(r110_shim_dir / "plain_missing")
-                == resolved_r110_dir / "plain_missing"
-            )
-            assert (
-                shim_mod._resolve_reject_eloop(r110_shim_dir / "plain_missing" / ".." / "okdir")
-                == resolved_r110_okdir
-            )
-            assert (
-                shim_mod._resolve_reject_eloop(r110_dangling_rel)
-                == resolved_r110_dir / "does_not_exist"
-            )
-            assert (
-                shim_mod._resolve_reject_eloop(r110_dangling_abs)
-                == resolved_r110_dir / "abs_does_not_exist"
-            )
-            assert (
-                shim_mod._resolve_reject_eloop(r110_sym_dot)
-                == resolved_r110_dir / "missing_dot"
-            )
-            assert (
-                shim_mod._resolve_reject_eloop(
-                    r110_dir_link / "missing" / ".." / ".." / "dir_link" / "missing2"
-                )
-                == resolved_r110_okdir / "missing2"
-            )
-            saved_shim_cwd = os.getcwd()
-            try:
-                os.chdir(r110_shim_dir)
-                assert (
-                    shim_mod._resolve_reject_eloop(Path("rel_missing_shim/sub"))
-                    == resolved_r110_dir / "rel_missing_shim" / "sub"
-                )
-            finally:
-                os.chdir(saved_shim_cwd)
+        == resolved_r110_okdir / "missing2"
+    )
+    saved_shim_cwd = os.getcwd()
+    try:
+        os.chdir(r110_shim_dir)
+        assert (
+            shim_mod._resolve_reject_eloop(Path("rel_missing_shim/sub"))
+            == resolved_r110_dir / "rel_missing_shim" / "sub"
+        )
+    finally:
+        os.chdir(saved_shim_cwd)
+
+    # R111-SEC-N1: 41-hop non-cyclic symlink chain to missing leaf raises ELOOP (40 hops succeeds).
+    r111_hop_dir = r110_shim_dir / "r111-hops"
+    r111_hop_dir.mkdir(mode=0o700)
+    r111_hop_target = r111_hop_dir / "missing_leaf"
+    for r111_hop_i in range(41):
+        r111_hop_link = r111_hop_dir / f"h{r111_hop_i}"
+        r111_hop_link.symlink_to(r111_hop_target)
+        r111_hop_target = r111_hop_link
+    assert (
+        shim_mod._resolve_reject_eloop(r111_hop_dir / "h39")
+        == resolved_r110_dir / "r111-hops" / "missing_leaf"
+    )
+    with pytest.raises(OSError) as r111_hop_exc:
+        shim_mod._resolve_reject_eloop(r111_hop_dir / "h40")
+    assert r111_hop_exc.value.errno == _errno_r111.ELOOP
 
     # _valid_python_setting, _is_symlink_strict, _validate_cli_overrides, _valid_optional_path,
     # and _stdlib_pretooluse_enforced on ELOOP, ENOTDIR, and 0o000 EACCES parents (including mode="off").
@@ -4223,6 +4237,46 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
     (r110_noaccess_shim / "sub").mkdir(parents=True)
     os.chmod(r110_noaccess_shim, 0o000)
     try:
+        if os.geteuid() != 0:
+            # R111-SEC-N1: missing/../locked_0000/.. raises PermissionError via os.lstat(join(path, ".."))
+            with pytest.raises(PermissionError):
+                shim_mod._resolve_reject_eloop(
+                    r110_shim_dir / "missing" / ".." / "noaccess-000" / ".."
+                )
+        # R111-SEC-N1: _safe_expand_config_path & _stdlib_pretooluse_enforced fail closed under
+        # Py3.14-simulated Path.is_symlink -> False (symlinked config, ELOOP, 0000 parent).
+        r111_cfg_link = r110_shim_dir / "cfg_link.json"
+        r111_off_target = r110_okdir / "off_target.json"
+        r111_off_target.write_text('{"mode":"off"}\n', encoding="utf-8")
+        r111_cfg_link.symlink_to(r111_off_target)
+        with mock.patch.object(Path, "is_symlink", return_value=False):
+            assert shim_mod._stdlib_pretooluse_enforced(r111_cfg_link) is True
+            assert shim_mod._stdlib_pretooluse_enforced(r110_loop_a / "pact-config.json") is True
+            assert (
+                shim_mod._stdlib_pretooluse_enforced(r110_loop_a / "sub" / "pact-config.json")
+                is True
+            )
+            assert (
+                shim_mod._safe_expand_config_path(str(r110_loop_a / "sub" / "pact-config.json"))
+                is None
+            )
+            if os.geteuid() != 0:
+                assert (
+                    shim_mod._stdlib_pretooluse_enforced(r110_noaccess_shim / "pact-config.json")
+                    is True
+                )
+                assert (
+                    shim_mod._stdlib_pretooluse_enforced(
+                        r110_noaccess_shim / "sub" / "pact-config.json"
+                    )
+                    is True
+                )
+                assert (
+                    shim_mod._safe_expand_config_path(
+                        str(r110_noaccess_shim / "sub" / "pact-config.json")
+                    )
+                    is None
+                )
         assert shim_mod._valid_python_setting(str(r110_loop_a / "python3")) is False
         assert shim_mod._valid_python_setting(str(r110_regfile / "python3")) is False
         assert shim_mod._valid_python_setting(str(r110_shim_dir / "plain_missing" / "python3")) is True
@@ -7250,6 +7304,214 @@ def test_r41_c_s1_preserved_config_rejects_trailing_space_symlinks_relative_stat
     )
     assert reset_after_r41.state_root is None
     assert reset_after_r41.warm_socket is None
+
+    # R111-SEC-M1 / R111-ARCH-N2: _assert_not_symlink, _assert_absent_or_real_dir,
+    # _assert_absent_or_non_dir_file, _preflight_destination_entries, preflight_install_destination,
+    # _audit_wrapped_skill_target, and _has_symlink_ancestor_within fail closed on 0000/ELOOP
+    # with ZERO partial writes even when Path.is_symlink/exists/is_dir return False (Py3.14).
+    from unittest import mock as _mock_r111
+    from pact_harness.install import _antigravity_fs as _ag_fs_r111
+
+    r111_root = tmp_path / "r111-sec-m1"
+    r111_root.mkdir(mode=0o700)
+    r111_loop_a = r111_root / "loop_a"
+    r111_loop_b = r111_root / "loop_b"
+    r111_loop_a.symlink_to(r111_loop_b)
+    r111_loop_b.symlink_to(r111_loop_a)
+    r111_real_dir = r111_root / "real_dir"
+    r111_real_dir.mkdir(mode=0o700)
+    r111_reg_file = r111_root / "reg_file"
+    r111_reg_file.write_text("file\n", encoding="utf-8")
+    r111_sym_entry = r111_root / "sym_entry"
+    r111_sym_entry.symlink_to(r111_real_dir, target_is_directory=True)
+    r111_locked = r111_root / "locked_000"
+    (r111_locked / "nested").mkdir(parents=True)
+    os.chmod(r111_locked, 0o000)
+    try:
+        # Direct unit checks under Py3.14-simulated Path.is_symlink/exists/is_dir -> False
+        with (
+            _mock_r111.patch.object(Path, "is_symlink", return_value=False),
+            _mock_r111.patch.object(Path, "exists", return_value=False),
+            _mock_r111.patch.object(Path, "is_dir", return_value=False),
+        ):
+            with pytest.raises(AntigravityInstallError, match="symlink"):
+                _ag_fs_r111._assert_not_symlink(r111_sym_entry, "entry")
+            with pytest.raises(AntigravityInstallError, match="is invalid"):
+                _ag_fs_r111._assert_not_symlink(r111_loop_a / "child", "entry")
+
+            assert _ag_fs_r111._assert_absent_or_real_dir(r111_root / "absent", "dir") is False
+            assert _ag_fs_r111._assert_absent_or_real_dir(r111_real_dir, "dir") is True
+            with pytest.raises(AntigravityInstallError, match="exists and is not a directory"):
+                _ag_fs_r111._assert_absent_or_real_dir(r111_reg_file, "dir")
+            with pytest.raises(AntigravityInstallError, match="symlink"):
+                _ag_fs_r111._assert_absent_or_real_dir(r111_sym_entry, "dir")
+            with pytest.raises(AntigravityInstallError, match="is invalid"):
+                _ag_fs_r111._assert_absent_or_real_dir(r111_loop_a / "child", "dir")
+
+            assert _ag_fs_r111._assert_absent_or_non_dir_file(r111_root / "absent", "file") is None
+            assert _ag_fs_r111._assert_absent_or_non_dir_file(r111_reg_file, "file") is None
+            with pytest.raises(AntigravityInstallError, match="is a directory"):
+                _ag_fs_r111._assert_absent_or_non_dir_file(r111_real_dir, "file")
+            with pytest.raises(AntigravityInstallError, match="symlink"):
+                _ag_fs_r111._assert_absent_or_non_dir_file(r111_sym_entry, "file")
+            with pytest.raises(AntigravityInstallError, match="is invalid"):
+                _ag_fs_r111._assert_absent_or_non_dir_file(r111_loop_a / "child", "file")
+
+            # _preflight_destination_entries fails closed on ELOOP destination
+            with pytest.raises(AntigravityInstallError, match="is invalid"):
+                _ag_fs_r111._preflight_destination_entries(r111_loop_a)
+
+            # _has_symlink_ancestor_within fails closed on symlink & ELOOP (positive contrast clean)
+            assert _ag_fs_r111._has_symlink_ancestor_within(r111_real_dir / "x", r111_root) is False
+            assert _ag_fs_r111._has_symlink_ancestor_within(r111_sym_entry / "x", r111_root) is True
+            assert _ag_fs_r111._has_symlink_ancestor_within(r111_loop_a / "x", r111_root) is True
+
+            if os.geteuid() != 0:
+                with pytest.raises(AntigravityInstallError, match="is invalid"):
+                    _ag_fs_r111._assert_not_symlink(r111_locked / "nested", "entry")
+                with pytest.raises(AntigravityInstallError, match="is invalid"):
+                    _ag_fs_r111._assert_absent_or_real_dir(r111_locked / "nested", "dir")
+                with pytest.raises(AntigravityInstallError, match="is invalid"):
+                    _ag_fs_r111._assert_absent_or_non_dir_file(r111_locked / "nested", "file")
+                assert (
+                    _ag_fs_r111._has_symlink_ancestor_within(r111_locked / "nested", r111_root)
+                    is True
+                )
+    finally:
+        os.chmod(r111_locked, 0o700)
+
+    # Full preflight_install_destination() + _preflight_destination_entries() + install_antigravity()
+    # zero-partial-write checks for mode-0000 destination / assets / scripts / rules and ELOOP subentries.
+    r111_agy = r111_root / "agy-preflight"
+    r111_inst = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=r111_agy,
+        include_mcp=False,
+        include_skills=False,
+    )
+    r111_dest = r111_inst.plugin_dir
+    r111_manifest_path = r111_dest / MANIFEST_NAME
+    r111_orig_manifest = r111_manifest_path.read_bytes()
+    r111_orig_cfg = r111_inst.config_path.read_bytes()
+
+    # ELOOP leaf inside assets/scripts/rules fails closed under Py3.14-simulated mocks with zero writes
+    for r111_sub_name, r111_leaf_name in (
+        ("assets", "logo.svg"),
+        ("scripts", "pact-hook.py"),
+        ("rules", "AGENTS.md"),
+    ):
+        r111_eloop_dest = r111_root / f"eloop-dest-{r111_sub_name}"
+        r111_eloop_sub = r111_eloop_dest / r111_sub_name
+        r111_eloop_sub.mkdir(parents=True)
+        (r111_eloop_sub / r111_leaf_name).symlink_to(r111_loop_a)
+        with (
+            _mock_r111.patch.object(Path, "is_symlink", return_value=False),
+            _mock_r111.patch.object(Path, "exists", return_value=False),
+            _mock_r111.patch.object(Path, "is_dir", return_value=False),
+        ):
+            with pytest.raises(AntigravityInstallError, match="symlink"):
+                _ag_fs_r111._preflight_destination_entries(r111_eloop_dest)
+
+    # Mode-0000 destination, assets, scripts, and rules directories (non-root)
+    if os.geteuid() != 0:
+        _orig_is_sym_r111 = Path.is_symlink
+        _orig_exists_r111 = Path.exists
+        _orig_is_dir_r111 = Path.is_dir
+
+        def _py314_dest_false(orig_fn):
+            def _wrapped(self: Path) -> bool:
+                try:
+                    if self == r111_dest or self.is_relative_to(r111_dest):
+                        return False
+                except ValueError:
+                    pass
+                return orig_fn(self)
+
+            return _wrapped
+
+        # (a) destination itself is mode 0000 -> preflight & install fail with zero writes
+        r111_before_names = sorted(p.name for p in r111_dest.iterdir())
+        os.chmod(r111_dest, 0o000)
+        try:
+            with pytest.raises(AntigravityInstallError, match="is invalid"):
+                preflight_install_destination(scope="global", antigravity_home=r111_agy)
+            with (
+                _mock_r111.patch.object(Path, "is_symlink", _py314_dest_false(_orig_is_sym_r111)),
+                _mock_r111.patch.object(Path, "exists", _py314_dest_false(_orig_exists_r111)),
+                _mock_r111.patch.object(Path, "is_dir", _py314_dest_false(_orig_is_dir_r111)),
+            ):
+                with pytest.raises(AntigravityInstallError, match="is invalid"):
+                    preflight_install_destination(scope="global", antigravity_home=r111_agy)
+                with pytest.raises(AntigravityInstallError, match="is invalid"):
+                    install_antigravity(
+                        source,
+                        scope="global",
+                        antigravity_home=r111_agy,
+                        include_mcp=False,
+                        include_skills=False,
+                    )
+        finally:
+            os.chmod(r111_dest, 0o700)
+        assert sorted(p.name for p in r111_dest.iterdir()) == r111_before_names
+        assert r111_manifest_path.read_bytes() == r111_orig_manifest
+        assert r111_inst.config_path.read_bytes() == r111_orig_cfg
+
+        # (b) each of assets/, scripts/, rules/ is mode 0000 -> _preflight_destination_entries,
+        # preflight_install_destination, and install_antigravity fail closed with ZERO partial writes
+        for r111_sub_name in ("assets", "scripts", "rules"):
+            r111_sub_dir = r111_dest / r111_sub_name
+            r111_sub_dir.mkdir(exist_ok=True)
+            os.chmod(r111_sub_dir, 0o000)
+            try:
+                with pytest.raises(AntigravityInstallError, match="is invalid"):
+                    _ag_fs_r111._preflight_destination_entries(r111_dest)
+                with (
+                    _mock_r111.patch.object(Path, "is_symlink", return_value=False),
+                    _mock_r111.patch.object(Path, "exists", return_value=False),
+                    _mock_r111.patch.object(Path, "is_dir", return_value=False),
+                ):
+                    with pytest.raises(AntigravityInstallError, match="is invalid"):
+                        _ag_fs_r111._preflight_destination_entries(r111_dest)
+                with pytest.raises(AntigravityInstallError, match="is invalid"):
+                    preflight_install_destination(scope="global", antigravity_home=r111_agy)
+                with pytest.raises(AntigravityInstallError, match="is invalid"):
+                    install_antigravity(
+                        source,
+                        scope="global",
+                        antigravity_home=r111_agy,
+                        include_mcp=False,
+                        include_skills=False,
+                        mode="enforce",
+                    )
+            finally:
+                os.chmod(r111_sub_dir, 0o755)
+            # Zero partial writes: manifest and config bytes unchanged (mode not flipped to enforce)
+            assert r111_manifest_path.read_bytes() == r111_orig_manifest
+            assert r111_inst.config_path.read_bytes() == r111_orig_cfg
+
+        # (c) _audit_wrapped_skill_target(is_command=True) consumes _assert_absent_or_real_dir bool
+        r111_cmd_skill = r111_root / "cmd-skill-r111"
+        r111_cmd_refs = r111_cmd_skill / "references"
+        r111_cmd_refs.mkdir(parents=True)
+        os.chmod(r111_cmd_refs, 0o000)
+        try:
+            def _false_refs_is_dir(self: Path) -> bool:
+                if self == r111_cmd_refs:
+                    return False
+                return _orig_is_dir_r111(self)
+
+            with _mock_r111.patch.object(Path, "is_dir", _false_refs_is_dir):
+                with pytest.raises(AntigravityInstallError, match="is invalid"):
+                    _ag_fs_r111._audit_wrapped_skill_target(
+                        r111_cmd_skill,
+                        full_ref_name="full.md",
+                        is_command=True,
+                        previous_source_roots=(),
+                        allow_existing_regular_file=True,
+                    )
+        finally:
+            os.chmod(r111_cmd_refs, 0o755)
 
 
 def test_r11_s1_enforce_mode_prunes_shadowed_and_off_gates_from_enforce_gates(

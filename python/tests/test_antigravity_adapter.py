@@ -18752,8 +18752,8 @@ def test_cycle21_track1_regressions(
         mp.setattr(Path, "home", staticmethod(_boom_home))
         mp.setattr(Path, "expanduser", _boom_tilde_expanduser)
         _check_pretooluse_read_allows("~/foo.txt", conv_id="c21-nohome-boom-1")
-        assert bridge_mod._is_cwd_or_home(tmp_path) is False
-        assert warm_mod._is_cwd_or_home(tmp_path) is False
+        assert bridge_mod._is_cwd_or_home(tmp_path) is True
+        assert warm_mod._is_cwd_or_home(tmp_path) is True
         assert bridge_mod._is_cwd_or_home(Path("/")) is True
         assert warm_mod._is_cwd_or_home(Path("/")) is True
         assert ag_mod._canonical_home_root() is None
@@ -20706,6 +20706,171 @@ def test_r66_r67_r68_symlink_loop_resolve_nul_identity_and_trailing_space_warm(
         assert bypass_cfg_err is not None and "invalid --config path:" in bypass_cfg_err
     finally:
         os.chmod(r110_noexec_dir, 0o700)
+
+    # R111-SEC-M2 & R111-SEC-L2: _antigravity_roles (_bootstrap_allowed_plugin_roots,
+    # _is_bootstrap_read_trigger), _antigravity_team (_is_kimi_legacy_owned), and
+    # antigravity_bridge (_board_projects_dir_exists, _validate_cli_config_value) fail closed
+    # under 0o000 EACCES and ELOOP even with Py3.14-simulated Path.is_symlink/exists/is_dir -> False.
+    from unittest import mock as _mock_r111
+    from pact_harness.adapters import _antigravity_team as _ag_team_r111
+
+    r111_sec_dir = r66_loop_root / "r111-sec-m2-l2"
+    r111_sec_dir.mkdir(mode=0o700)
+    r111_chmod_restore: list[Path] = []
+    try:
+        # (a) R111-SEC-M2: workspace .agents (0o000), skills (0o000), and ELOOP workspace plugin
+        ws_locked_agents = r111_sec_dir / "ws-locked-agents"
+        ws_locked_agents_dir = ws_locked_agents / ".agents"
+        ws_locked_pact = ws_locked_agents_dir / "plugins" / "pact"
+        ws_locked_skill = ws_locked_pact / "skills" / "pact-bootstrap" / "SKILL.md"
+        ws_locked_skill.parent.mkdir(parents=True)
+        ws_locked_skill.write_text("# bootstrap\n", encoding="utf-8")
+
+        ws_locked_skills = r111_sec_dir / "ws-locked-skills"
+        ws_ls_pact = ws_locked_skills / ".agents" / "plugins" / "pact"
+        ws_ls_skills_dir = ws_ls_pact / "skills"
+        ws_ls_skill = ws_ls_skills_dir / "pact-bootstrap" / "SKILL.md"
+        ws_ls_skill.parent.mkdir(parents=True)
+        ws_ls_skill.write_text("# bootstrap\n", encoding="utf-8")
+
+        ws_eloop = r111_sec_dir / "ws-eloop"
+        (ws_eloop / ".agents").mkdir(parents=True)
+        ws_eloop_a = ws_eloop / ".agents" / "loop_a"
+        ws_eloop_b = ws_eloop / ".agents" / "loop_b"
+        ws_eloop_a.symlink_to(ws_eloop_b)
+        ws_eloop_b.symlink_to(ws_eloop_a)
+        (ws_eloop / ".agents" / "plugins").symlink_to(ws_eloop_a)
+        ws_eloop_pact = ws_eloop / ".agents" / "plugins" / "pact"
+        ws_eloop_skill = ws_eloop_pact / "skills" / "pact-bootstrap" / "SKILL.md"
+
+        os.chmod(ws_locked_agents_dir, 0o000)
+        r111_chmod_restore.append(ws_locked_agents_dir)
+        os.chmod(ws_ls_skills_dir, 0o000)
+        r111_chmod_restore.append(ws_ls_skills_dir)
+
+        with _mock_r111.patch.object(Path, "is_symlink", lambda self: False):
+            # ELOOP workspace plugin is excluded from allowed roots and never triggers bootstrap.
+            eloop_allowed = bridge_mod._bootstrap_allowed_plugin_roots(
+                {"cwd": str(ws_eloop)},
+                project_dir=str(ws_eloop),
+            )
+            assert ws_eloop_pact not in eloop_allowed, eloop_allowed
+            assert (
+                bridge_mod._is_bootstrap_read_trigger(
+                    {
+                        "cwd": str(ws_eloop),
+                        "toolCall": {
+                            "name": "read_file",
+                            "args": {"Path": str(ws_eloop_skill)},
+                        },
+                    },
+                    plugin_root=ws_eloop_pact,
+                    project_dir=str(ws_eloop),
+                )
+                is False
+            )
+            if os.geteuid() != 0:
+                locked_allowed = bridge_mod._bootstrap_allowed_plugin_roots(
+                    {"cwd": str(ws_locked_agents)},
+                    project_dir=str(ws_locked_agents),
+                )
+                assert ws_locked_pact not in locked_allowed, locked_allowed
+                assert (
+                    bridge_mod._is_bootstrap_read_trigger(
+                        {
+                            "cwd": str(ws_locked_agents),
+                            "toolCall": {
+                                "name": "read_file",
+                                "args": {"Path": str(ws_locked_skill)},
+                            },
+                        },
+                        plugin_root=ws_locked_pact,
+                        project_dir=str(ws_locked_agents),
+                    )
+                    is False
+                )
+                assert (
+                    bridge_mod._is_bootstrap_read_trigger(
+                        {
+                            "cwd": str(ws_locked_skills),
+                            "toolCall": {
+                                "name": "read_file",
+                                "args": {"Path": str(ws_ls_skill)},
+                            },
+                        },
+                        plugin_root=ws_ls_pact,
+                        project_dir=str(ws_locked_skills),
+                    )
+                    is False
+                )
+
+        # (b) R111-SEC-L2: _is_kimi_legacy_owned and _board_projects_dir_exists fail closed
+        #     on 0o000 EACCES and ELOOP even when Path.is_symlink/exists/is_dir return False.
+        kimi_ok_sr = r111_sec_dir / "kimi-ok"
+        (kimi_ok_sr / "kimi-code").mkdir(parents=True)
+        (kimi_ok_sr / "kimi-code" / "legacy-project.json").write_text("{}\n", encoding="utf-8")
+        assert _ag_team_r111._is_kimi_legacy_owned(kimi_ok_sr) is True
+        assert _ag_team_r111._is_kimi_legacy_owned(r111_sec_dir / "kimi-missing") is False
+        kimi_reg_sr = r111_sec_dir / "kimi-reg"
+        kimi_reg_sr.mkdir()
+        (kimi_reg_sr / "kimi-code").write_text("file\n", encoding="utf-8")
+        assert _ag_team_r111._is_kimi_legacy_owned(kimi_reg_sr) is False
+
+        kimi_locked_sr = r111_sec_dir / "kimi-locked"
+        kimi_locked_dir = kimi_locked_sr / "kimi-code"
+        kimi_locked_dir.mkdir(parents=True)
+        (kimi_locked_dir / "legacy-project.json").write_text("{}\n", encoding="utf-8")
+        os.chmod(kimi_locked_dir, 0o000)
+        r111_chmod_restore.append(kimi_locked_dir)
+
+        board_ok_sr = r111_sec_dir / "board-ok"
+        (board_ok_sr / "antigravity" / "board" / "projects").mkdir(parents=True)
+        assert bridge_mod._board_projects_dir_exists(board_ok_sr) is True
+        assert bridge_mod._board_projects_dir_exists(r111_sec_dir / "board-missing") is False
+        board_reg_sr = r111_sec_dir / "board-reg"
+        (board_reg_sr / "antigravity" / "board").mkdir(parents=True)
+        (board_reg_sr / "antigravity" / "board" / "projects").write_text("file\n", encoding="utf-8")
+        assert bridge_mod._board_projects_dir_exists(board_reg_sr) is False
+
+        board_locked_sr = r111_sec_dir / "board-locked"
+        board_locked_dir = board_locked_sr / "antigravity" / "board"
+        (board_locked_dir / "projects").mkdir(parents=True)
+        os.chmod(board_locked_dir, 0o000)
+        r111_chmod_restore.append(board_locked_dir)
+
+        cfg_locked_parent = r111_sec_dir / "cfg-locked-root"
+        (cfg_locked_parent / "sub").mkdir(parents=True)
+        os.chmod(cfg_locked_parent, 0o000)
+        r111_chmod_restore.append(cfg_locked_parent)
+
+        with (
+            _mock_r111.patch.object(Path, "is_symlink", lambda self: False),
+            _mock_r111.patch.object(Path, "exists", lambda self: False),
+            _mock_r111.patch.object(Path, "is_dir", lambda self: False),
+        ):
+            assert _ag_team_r111._is_kimi_legacy_owned(kimi_ok_sr) is True
+            assert bridge_mod._board_projects_dir_exists(board_ok_sr) is True
+            with pytest.raises(OSError) as kimi_eloop_exc:
+                _ag_team_r111._is_kimi_legacy_owned(r66_loop_a / "sr")
+            assert kimi_eloop_exc.value.errno == errno.ELOOP
+            with pytest.raises(OSError) as board_eloop_exc:
+                bridge_mod._board_projects_dir_exists(r66_loop_a / "sr")
+            assert board_eloop_exc.value.errno == errno.ELOOP
+            if os.geteuid() != 0:
+                with pytest.raises(PermissionError):
+                    _ag_team_r111._is_kimi_legacy_owned(kimi_locked_sr)
+                with pytest.raises(PermissionError):
+                    bridge_mod._board_projects_dir_exists(board_locked_sr)
+                locked_cfg_err = bridge_mod._validate_cli_config_value(
+                    str(cfg_locked_parent / "sub" / "pact-config.json")
+                )
+                assert locked_cfg_err is not None and "invalid --config path:" in locked_cfg_err
+    finally:
+        for locked_p in r111_chmod_restore:
+            try:
+                os.chmod(locked_p, 0o700)
+            except OSError:
+                pass
 
     # (1) _is_same_session_antigravity_board_team returns None cleanly on symlink-loop cwd
     #     AND on symlink-loop canonical_path in legacy-project.json.

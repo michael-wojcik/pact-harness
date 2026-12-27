@@ -31,6 +31,7 @@ from .paths import (
     StateRoot,
     expand_tilde_path_strict,
     find_harness_root,
+    is_symlink_strict,
     plugin_dir,
     resolve_plugin_root,
     resolve_reject_eloop as _resolve_reject_eloop,
@@ -291,7 +292,7 @@ def _read_antigravity_activation(
         errors.append(msg)
         return None, msg, errors
     try:
-        state_is_sym = state_path.is_symlink()
+        state_is_sym = is_symlink_strict(state_path)
     except (OSError, ValueError) as exc:
         msg = (
             f"antigravity_activation_unreadable: cannot inspect "
@@ -311,7 +312,7 @@ def _read_antigravity_activation(
     activation_path = harness_dir / "antigravity-activation.json"
 
     try:
-        harness_is_sym = harness_dir.is_symlink()
+        harness_is_sym = is_symlink_strict(harness_dir)
     except (OSError, ValueError) as exc:
         msg = (
             f"antigravity_activation_unreadable: cannot inspect "
@@ -342,7 +343,7 @@ def _read_antigravity_activation(
             return None, msg, errors
         if isinstance(exc, OSError) and exc.errno == errno.ENOTDIR:
             try:
-                is_sym_now = harness_dir.is_symlink()
+                is_sym_now = is_symlink_strict(harness_dir)
             except (OSError, ValueError):
                 is_sym_now = False
             if is_sym_now:
@@ -1663,9 +1664,9 @@ def _is_plugin_hook_shim_token(tok: str, plugin_dir: Path) -> bool:
     # Reject direct symlinks at leaf, scripts/ parent, or plugin-dir grandparent (closes alias bypass).
     try:
         if (
-            tok_path.is_symlink()
-            or tok_path.parent.is_symlink()
-            or tok_path.parent.parent.is_symlink()
+            is_symlink_strict(tok_path)
+            or is_symlink_strict(tok_path.parent)
+            or is_symlink_strict(tok_path.parent.parent)
         ):
             return False
     except (OSError, ValueError):
@@ -2254,11 +2255,7 @@ def _doctor_antigravity_plugin_with_paths(
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
 
     try:
-        agy_home_is_sym = agy_home.is_symlink()
-        agy_home_exists = agy_home.exists()
-        agy_home_is_dir = agy_home.is_dir() if agy_home_exists else False
-        plugins_dir_is_sym = plugins_dir.is_symlink()
-        plugin_dir_is_sym = plugin_dir.is_symlink()
+        agy_home_is_sym = is_symlink_strict(agy_home)
     except (OSError, ValueError) as exc:
         errors.append(
             f"antigravity_home_invalid: {_sanitize_path_display(str(plugin_dir), bound=240)}: "
@@ -2270,14 +2267,49 @@ def _doctor_antigravity_plugin_with_paths(
             f"antigravity_home_symlink: {_sanitize_path_display(str(agy_home), bound=240)} is a symlink"
         )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
+    try:
+        agy_home_st = os.lstat(agy_home)
+    except (FileNotFoundError, NotADirectoryError):
+        agy_home_exists = False
+        agy_home_is_dir = False
+    except (OSError, ValueError) as exc:
+        errors.append(
+            f"antigravity_home_invalid: {_sanitize_path_display(str(plugin_dir), bound=240)}: "
+            f"{_sanitize_diagnostic_text(str(exc), bound=1024)}"
+        )
+        return payload, _AntigravityPluginPaths(effective_state_root=state_root)
+    else:
+        if stat.S_ISLNK(agy_home_st.st_mode):
+            errors.append(
+                f"antigravity_home_symlink: {_sanitize_path_display(str(agy_home), bound=240)} is a symlink"
+            )
+            return payload, _AntigravityPluginPaths(effective_state_root=state_root)
+        agy_home_exists = True
+        agy_home_is_dir = stat.S_ISDIR(agy_home_st.st_mode)
     if agy_home_exists and not agy_home_is_dir:
         errors.append(
             f"antigravity_home_not_dir: {_sanitize_path_display(str(agy_home), bound=240)} is not a directory"
         )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
+    try:
+        plugins_dir_is_sym = is_symlink_strict(plugins_dir)
+    except (OSError, ValueError) as exc:
+        errors.append(
+            f"antigravity_home_invalid: {_sanitize_path_display(str(plugin_dir), bound=240)}: "
+            f"{_sanitize_diagnostic_text(str(exc), bound=1024)}"
+        )
+        return payload, _AntigravityPluginPaths(effective_state_root=state_root)
     if plugins_dir_is_sym:
         errors.append(
             f"antigravity_plugin_symlink: {_sanitize_path_display(str(plugins_dir), bound=240)} is a symlink"
+        )
+        return payload, _AntigravityPluginPaths(effective_state_root=state_root)
+    try:
+        plugin_dir_is_sym = is_symlink_strict(plugin_dir)
+    except (OSError, ValueError) as exc:
+        errors.append(
+            f"antigravity_home_invalid: {_sanitize_path_display(str(plugin_dir), bound=240)}: "
+            f"{_sanitize_diagnostic_text(str(exc), bound=1024)}"
         )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
     if plugin_dir_is_sym:
@@ -4333,7 +4365,11 @@ def _peek_antigravity_pinned_state_root(
     if "\x00" in str(agy_home) or "\x00" in str(plugins_dir) or "\x00" in str(plugin_dir):
         return None
     try:
-        if agy_home.is_symlink() or plugins_dir.is_symlink() or plugin_dir.is_symlink():
+        if (
+            is_symlink_strict(agy_home)
+            or is_symlink_strict(plugins_dir)
+            or is_symlink_strict(plugin_dir)
+        ):
             return None
     except (OSError, ValueError):
         return None
@@ -4678,7 +4714,7 @@ def _validate_antigravity_cli_path(
             f"{field_name} must not contain '..' segments: {_sanitize_path_display(expanded_text, bound=240)}",
         )
     try:
-        expanded_is_symlink = expanded.is_symlink()
+        expanded_is_symlink = is_symlink_strict(expanded)
     except (OSError, ValueError) as exc:
         return (
             None,
@@ -4712,7 +4748,7 @@ def _validate_antigravity_cli_path(
                     f"{field_name} resolved path must not contain non-ASCII-space whitespace: "
                     f"{_format_whitespace_display(norm_text, bound=240)}",
                 )
-        if norm_path.is_symlink():
+        if is_symlink_strict(norm_path):
             return (
                 None,
                 f"{field_name} must not be a symlink: {_sanitize_path_display(str(norm_path), bound=240)}",
@@ -4721,18 +4757,12 @@ def _validate_antigravity_cli_path(
         current = norm_path
         for part in leaf_parts:
             current = current / part
-            if current.is_symlink():
+            if is_symlink_strict(current):
                 return (
                     None,
                     f"{field_name} install path must not be a symlink: "
                     f"{_sanitize_path_display(str(current), bound=240)}",
                 )
-            # Python 3.14 Path.is_symlink() swallows EACCES/ELOOP and returns False;
-            # probe with os.lstat() so unreadable/looped leaf paths still fail closed.
-            try:
-                os.lstat(current)
-            except (FileNotFoundError, NotADirectoryError):
-                pass
     except (OSError, RuntimeError, ValueError) as exc:
         return (
             None,

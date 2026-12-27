@@ -776,8 +776,8 @@ def test_cycle52_r52_n1_tilde_double_slash_contained_in_home(
     assert len(state_contract.COMPAT_WRITES) == 4
     assert len(state_contract.AUDITOR_ALLOWED_TOP) == 17
 
-    # 5) R110-COD-B1 / R110-SEC-M1: state_contract._inside rejects missing/../loop/..
-    #    and symlink-target bypasses on both native ALLOW_MISSING and fallback paths.
+    # 5) R110-COD-B1 / R110-SEC-M1 / R111-SEC-L1: state_contract._inside rejects
+    #    missing/../loop/.. and symlink-target bypasses via unified resolve_reject_eloop.
     sc_loop_dir = tmp_path / "r110-sc-eloop"
     sc_loop_dir.mkdir()
     (sc_loop_dir / "a").symlink_to("b")
@@ -786,10 +786,6 @@ def test_cycle52_r52_n1_tilde_double_slash_contained_in_home(
     sc_sym_bypass = sc_loop_dir / "sym_bypass"
     sc_sym_bypass.symlink_to("missing/../a/../okdir")
     sc_missing_up = sc_loop_dir / "missing" / ".." / "a" / ".."
-    for use_fallback in (False, True):
-        with monkeypatch.context() as mp_sc_fb:
-            if use_fallback:
-                mp_sc_fb.setattr(paths, "_NATIVE_ALLOW_MISSING", None)
-            for bad_cand in (sc_missing_up, sc_sym_bypass):
-                assert state_contract._inside(bad_cand, sc_loop_dir) is False
-                assert state_contract._inside(sc_loop_dir / "okdir", bad_cand) is False
+    for bad_cand in (sc_missing_up, sc_sym_bypass):
+        assert state_contract._inside(bad_cand, sc_loop_dir) is False
+        assert state_contract._inside(sc_loop_dir / "okdir", bad_cand) is False

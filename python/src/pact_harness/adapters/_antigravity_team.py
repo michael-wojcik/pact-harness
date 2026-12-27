@@ -23,6 +23,7 @@ from typing import Any, Iterator, Mapping, Sequence, TextIO
 from ..contract import EventV1
 from ..errors import PactHarnessError
 from ..mcp.board import is_lead_impersonating_value
+from ..paths import is_symlink_strict
 from .antigravity import TEAMMATE_FALLBACK_AGENT_TYPE
 from ._antigravity_config import (
     AntigravityBridgeError,
@@ -176,15 +177,19 @@ def resolve_session_team_name(
 def _is_kimi_legacy_owned(state_root: Path) -> bool:
     """True when the Kimi Code MCP board owns legacy PACT_HOME/teams & tasks."""
     root = Path(state_root)
-    if root.is_symlink():
+    if is_symlink_strict(root):
         return False
     kimi_dir = root / "kimi-code"
-    if kimi_dir.is_symlink():
+    if is_symlink_strict(kimi_dir):
         return False
     marker = kimi_dir / "legacy-project.json"
-    if marker.is_symlink():
+    if is_symlink_strict(marker):
         return False
-    return marker.exists()
+    try:
+        os.lstat(marker)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
 
 
 def _is_team_board_owned(state_root: Path, normalized_team: str) -> bool:

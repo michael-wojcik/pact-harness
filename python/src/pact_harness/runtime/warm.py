@@ -57,7 +57,6 @@ from ..errors import PactHarnessError
 from ..paths import (
     expand_tilde_path_strict,
     is_cwd_or_home,
-    resolve_reject_eloop,
     resolve_safe_home,
 )
 from .launch import HookResult, hook_name_for, validate_launch_inputs
@@ -661,12 +660,35 @@ def _terminate_worker(signum: int, frame: Any) -> None:
     raise SystemExit(0)
 
 
-def _inside(path: Path, root: Path) -> bool:
+def _resolve_script_inside(path: Path | str, root: Path) -> Path | None:
+    """Resolve an existing regular hook script strictly inside ``root``, or return ``None``."""
     try:
-        resolve_reject_eloop(path).relative_to(resolve_reject_eloop(root))
-        return True
-    except (OSError, RuntimeError, ValueError):
-        return False
+        raw_path = os.fspath(path)
+    except TypeError:
+        return None
+    if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path:
+        return None
+    try:
+        candidate = Path(raw_path)
+        if not candidate.is_absolute():
+            return None
+        resolved_root = Path(root).resolve(strict=True)
+        if not stat.S_ISDIR(os.lstat(resolved_root).st_mode):
+            return None
+        resolved_script = candidate.resolve(strict=True)
+        if resolved_script == resolved_root or not resolved_script.is_relative_to(
+            resolved_root
+        ):
+            return None
+        if not stat.S_ISREG(os.lstat(resolved_script).st_mode):
+            return None
+        return resolved_script
+    except (TypeError, OSError, RuntimeError, ValueError):
+        return None
+
+
+def _inside(path: Path, root: Path) -> bool:
+    return _resolve_script_inside(path, root) is not None
 
 
 _is_cwd_or_home = is_cwd_or_home
@@ -1369,18 +1391,24 @@ def _handle(
         return _evaluate(request, plugin_root)
     if request.get("type") == "resolve_project_memory":
         return _resolve_project_memory(request, plugin_root)
-    script = Path(str(request.get("script", "")))
-    if not _inside(script, plugin_root):
+    raw_script = request.get("script")
+    resolved_script = (
+        _resolve_script_inside(raw_script, plugin_root)
+        if isinstance(raw_script, str)
+        else None
+    )
+    if resolved_script is None:
+        display = raw_script if isinstance(raw_script, str) else repr(raw_script)
         return {
             "exit": None,
             "stdout": "",
             "stderr": "",
             "duration_ms": 0,
             "timed_out": False,
-            "launch_error": f"script is outside the plugin root: {script}",
+            "launch_error": f"script is outside the plugin root: {display}",
         }
     result = run_forked(
-        script,
+        resolved_script,
         _b64decode(str(request.get("stdin", ""))),
         env={str(key): str(value) for key, value in (request.get("env") or {}).items()},
         cwd=request.get("cwd"),

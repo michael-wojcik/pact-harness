@@ -28,10 +28,10 @@ export const NOT_APPLICABLE_DELAY_MS = 500;
 const PROVIDER_STATES = new Set(['ready', 'unauthenticated', 'unavailable']);
 // Matches Python's exact 28-codepoint `ch != " " and ch.isspace()` set (excludes U+FEFF BOM).
 const NON_ASCII_SPACE_WS = /[\t\n\v\f\r\x1c-\x1f\x85\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
-// Matches pact_harness.paths._has_unsafe_control_char (C0, DEL/C1, line-separator, bidi controls,
-// and unpaired/lone UTF-16 surrogates — preserving valid astral surrogate pairs).
+// Matches pact_harness.paths._has_unsafe_control_char (C0, DEL/C1, line-separator, and bidi controls).
 const UNSAFE_PATH_CONTROLS = /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 
+// Matches unpaired/lone UTF-16 surrogates — preserving valid astral surrogate pairs.
 function hasLoneSurrogate(value) {
   if (typeof value.isWellFormed === 'function') {
     return !value.isWellFormed();

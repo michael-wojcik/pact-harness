@@ -33,6 +33,7 @@ from ..errors import PactHarnessError
 from ..paths import (
     expand_tilde_path_strict,
     is_cwd_or_home,
+    is_symlink_strict,
     resolve_reject_eloop,
 )
 from ..runtime.decode import (
@@ -657,13 +658,7 @@ def _optional_path(
         raise ValueError(f"{name} must be an absolute path: {raw_text!r}")
     if reject_symlink:
         try:
-            expanded_is_symlink = expanded.is_symlink()
-            if not expanded_is_symlink:
-                try:
-                    expanded_st = os.lstat(expanded)
-                    expanded_is_symlink = stat.S_ISLNK(expanded_st.st_mode)
-                except (FileNotFoundError, NotADirectoryError):
-                    pass
+            expanded_is_symlink = is_symlink_strict(expanded)
         except (OSError, ValueError) as exc:
             raise ValueError(f"invalid {name} path: {scrub_surrogates(str(exc))}") from exc
         if expanded_is_symlink:
@@ -672,13 +667,7 @@ def _optional_path(
             )
     if reject_parent_symlink:
         try:
-            parent_is_symlink = expanded.parent.is_symlink()
-            if not parent_is_symlink:
-                try:
-                    parent_st = os.lstat(expanded.parent)
-                    parent_is_symlink = stat.S_ISLNK(parent_st.st_mode)
-                except (FileNotFoundError, NotADirectoryError):
-                    pass
+            parent_is_symlink = is_symlink_strict(expanded.parent)
         except (OSError, ValueError) as exc:
             raise ValueError(
                 f"invalid {name} parent path: {scrub_surrogates(str(exc))}"
@@ -893,7 +882,7 @@ def _open_read_regular_safe(
     safe_path = _safe_path_text(path)
     if dir_fd is None:
         try:
-            is_sym = path.is_symlink()
+            is_sym = is_symlink_strict(path)
         except (OSError, ValueError) as exc:
             raise ValueError(
                 f"invalid file path {safe_path}: {scrub_surrogates(str(exc))}"
@@ -1068,7 +1057,7 @@ def load_bridge_config(
 
     resolved_config_dir: Path | None
     try:
-        parent_is_symlink = config_path.parent.is_symlink()
+        parent_is_symlink = is_symlink_strict(config_path.parent)
     except (OSError, ValueError) as exc:
         raise ValueError(
             f"invalid config parent path {_safe_path_text(config_path.parent)}: {scrub_surrogates(str(exc))}"

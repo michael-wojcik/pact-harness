@@ -7315,6 +7315,209 @@ def test_r21_s3_unexpandable_tilde_and_poisoned_home_never_crash_doctor_install_
         assert rc_ok == cli.EXIT_OK, (ok_label, cap_ok)
         assert (ok_dest / "plugins" / "pact" / "pact-config.json").is_file()
 
+    # 8) R111-ARCH-N2 + sibling Py3.14 parity: pact doctor --adapter antigravity
+    #    (_inspect_antigravity_plugin), _validate_antigravity_cli_path, _read_antigravity_activation,
+    #    _is_plugin_hook_shim_token, and _peek_antigravity_pinned_state_root fail closed on
+    #    0000 (EACCES) and ELOOP even under Py3.14-simulated Path.is_symlink/exists/is_dir -> False.
+    from pact_harness import cli_antigravity as _cli_ag_r111
+
+    r111_cli_root = tmp_path / "r111-cli-p314"
+    r111_cli_root.mkdir(mode=0o700)
+    r111_loop_a = r111_cli_root / "loop_a"
+    r111_loop_b = r111_cli_root / "loop_b"
+    r111_loop_a.symlink_to(r111_loop_b)
+    r111_loop_b.symlink_to(r111_loop_a)
+    r111_real_dir = r111_cli_root / "real_dir"
+    r111_real_dir.mkdir(mode=0o700)
+    r111_reg_file = r111_cli_root / "reg_file"
+    r111_reg_file.write_text("not-a-dir\n", encoding="utf-8")
+    r111_sym_to_loop = r111_cli_root / "sym_to_loop"
+    r111_sym_to_loop.symlink_to(r111_loop_a)
+    r111_sym_plugins_home = r111_cli_root / "sym_plugins_home"
+    r111_sym_plugins_home.mkdir(mode=0o700)
+    (r111_sym_plugins_home / "plugins").symlink_to(r111_loop_a)
+    r111_sym_plugin_home = r111_cli_root / "sym_plugin_home"
+    (r111_sym_plugin_home / "plugins").mkdir(parents=True)
+    (r111_sym_plugin_home / "plugins" / "pact").symlink_to(r111_real_dir, target_is_directory=True)
+    r111_sym_target = r111_cli_root / "sym_target"
+    r111_sym_target.symlink_to(r111_real_dir, target_is_directory=True)
+    r111_act_harness_sym_state = r111_cli_root / "act_harness_sym_state"
+    r111_act_harness_sym_state.mkdir(mode=0o700)
+    (r111_act_harness_sym_state / "pact-harness").symlink_to(
+        r111_real_dir, target_is_directory=True
+    )
+    r111_locked_home = r111_cli_root / "locked_home_000"
+    (r111_locked_home / "plugins" / "pact").mkdir(parents=True)
+    r111_locked_plugins_home = r111_cli_root / "locked_plugins_home"
+    (r111_locked_plugins_home / "plugins" / "pact").mkdir(parents=True)
+    r111_locked_parent = r111_cli_root / "locked_parent_000"
+    (r111_locked_parent / "agy").mkdir(parents=True)
+
+    _orig_is_sym_cli = Path.is_symlink
+    _orig_exists_cli = Path.exists
+    _orig_is_dir_cli = Path.is_dir
+
+    def _py314_cli_false(orig_fn):
+        def _wrapped(self: Path) -> bool:
+            try:
+                if self == r111_cli_root or self.is_relative_to(r111_cli_root):
+                    return False
+            except ValueError:
+                pass
+            return orig_fn(self)
+
+        return _wrapped
+
+    os.chmod(r111_locked_home, 0o000)
+    os.chmod(r111_locked_plugins_home / "plugins", 0o000)
+    os.chmod(r111_locked_parent, 0o000)
+    try:
+        for simulate_py314 in (False, True):
+            with monkeypatch.context() as mp_r111:
+                if simulate_py314:
+                    mp_r111.setattr(Path, "is_symlink", _py314_cli_false(_orig_is_sym_cli))
+                    mp_r111.setattr(Path, "exists", _py314_cli_false(_orig_exists_cli))
+                    mp_r111.setattr(Path, "is_dir", _py314_cli_false(_orig_is_dir_cli))
+
+                # (a) pact doctor --adapter antigravity (_inspect_antigravity_plugin)
+                doctor_cases: list[tuple[str, Path, str]] = [
+                    ("eloop_home", r111_loop_a / "agy", "antigravity_home_invalid:"),
+                    ("reg_file_home", r111_reg_file, "antigravity_home_not_dir:"),
+                    ("sym_home_to_loop", r111_sym_to_loop, "antigravity_home_symlink:"),
+                    ("sym_plugins_to_loop", r111_sym_plugins_home, "antigravity_plugin_symlink:"),
+                    ("sym_plugin_dir", r111_sym_plugin_home, "antigravity_plugin_symlink:"),
+                ]
+                if os.geteuid() != 0:
+                    doctor_cases.extend(
+                        [
+                            ("locked_home_000", r111_locked_home, "antigravity_home_invalid:"),
+                            (
+                                "locked_plugins_000",
+                                r111_locked_plugins_home,
+                                "antigravity_home_invalid:",
+                            ),
+                            (
+                                "locked_parent_000",
+                                r111_locked_parent / "agy",
+                                "antigravity_home_invalid:",
+                            ),
+                        ]
+                    )
+                for d_label, d_home, expected_prefix in doctor_cases:
+                    mp_r111.setenv("ANTIGRAVITY_CONFIG_DIR", str(d_home))
+                    rc_d = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                    cap_d = capsys.readouterr()
+                    assert rc_d == cli.EXIT_PROBLEM, (simulate_py314, d_label, cap_d)
+                    assert "Traceback" not in cap_d.err
+                    doc_d = json.loads(cap_d.out)
+                    assert any(
+                        err.startswith(expected_prefix) for err in doc_d["errors"]
+                    ), (simulate_py314, d_label, expected_prefix, doc_d["errors"])
+
+                # (b) _validate_antigravity_cli_path (expanded, norm_path after CWD join, leaf_parts)
+                p_sym, e_sym = _cli_ag_r111._validate_antigravity_cli_path(
+                    str(r111_sym_target), "--target"
+                )
+                assert p_sym is None and e_sym is not None and "must not be a symlink" in e_sym
+                p_eloop, e_eloop = _cli_ag_r111._validate_antigravity_cli_path(
+                    str(r111_loop_a / "sub"), "--antigravity-home"
+                )
+                assert p_eloop is None and e_eloop is not None and "cannot be inspected" in e_eloop
+                p_leaf_sym, e_leaf_sym = _cli_ag_r111._validate_antigravity_cli_path(
+                    str(r111_sym_plugin_home),
+                    "--antigravity-home",
+                    leaf_parts=("plugins", "pact"),
+                )
+                assert (
+                    p_leaf_sym is None
+                    and e_leaf_sym is not None
+                    and "install path must not be a symlink" in e_leaf_sym
+                )
+                with monkeypatch.context() as mp_rel_sym:
+                    mp_rel_sym.chdir(r111_cli_root)
+                    p_rel, e_rel = _cli_ag_r111._validate_antigravity_cli_path(
+                        "sym_target", "--target"
+                    )
+                    assert p_rel is None and e_rel is not None and "must not be a symlink" in e_rel
+                    # Directly exercises norm_path check (line ~4715) where expanded='.' is not a symlink
+                    mp_rel_sym.setattr(Path, "cwd", staticmethod(lambda: r111_sym_target))
+                    p_dot_sym, e_dot_sym = _cli_ag_r111._validate_antigravity_cli_path(
+                        ".", "--target"
+                    )
+                    assert (
+                        p_dot_sym is None
+                        and e_dot_sym is not None
+                        and "must not be a symlink" in e_dot_sym
+                    )
+                if os.geteuid() != 0:
+                    p_lp, e_lp = _cli_ag_r111._validate_antigravity_cli_path(
+                        str(r111_locked_parent / "agy"), "--antigravity-home"
+                    )
+                    assert p_lp is None and e_lp is not None and "cannot be inspected" in e_lp
+                    p_lh, e_lh = _cli_ag_r111._validate_antigravity_cli_path(
+                        str(r111_locked_home),
+                        "--antigravity-home",
+                        leaf_parts=("plugins", "pact"),
+                    )
+                    assert p_lh is None and e_lh is not None and "cannot be inspected" in e_lh
+                    p_lpl, e_lpl = _cli_ag_r111._validate_antigravity_cli_path(
+                        str(r111_locked_plugins_home),
+                        "--antigravity-home",
+                        leaf_parts=("plugins", "pact"),
+                    )
+                    assert p_lpl is None and e_lpl is not None and "cannot be inspected" in e_lpl
+
+                # (c) sibling cli_antigravity.py guards (_read_antigravity_activation,
+                #     _is_plugin_hook_shim_token, _peek_antigravity_pinned_state_root)
+                act_sym, act_sym_err, _ = _cli_ag_r111._read_antigravity_activation(r111_sym_target)
+                assert (
+                    act_sym is None
+                    and act_sym_err is not None
+                    and act_sym_err.startswith("antigravity_activation_symlink_state_root:")
+                )
+                act_loop, act_loop_err, _ = _cli_ag_r111._read_antigravity_activation(
+                    r111_loop_a / "state"
+                )
+                assert (
+                    act_loop is None
+                    and act_loop_err is not None
+                    and act_loop_err.startswith("antigravity_activation_unreadable:")
+                )
+                act_h, act_h_err, _ = _cli_ag_r111._read_antigravity_activation(
+                    r111_act_harness_sym_state
+                )
+                assert act_h is None and act_h_err is not None and "is a symlink" in act_h_err
+                assert (
+                    _cli_ag_r111._is_plugin_hook_shim_token(
+                        str(r111_sym_plugin_home / "plugins" / "pact" / "scripts" / "pact-hook.py"),
+                        r111_sym_plugin_home / "plugins" / "pact",
+                    )
+                    is False
+                )
+                assert (
+                    _cli_ag_r111._is_plugin_hook_shim_token(
+                        str(r111_loop_a / "scripts" / "pact-hook.py"),
+                        r111_real_dir,
+                    )
+                    is False
+                )
+                assert (
+                    _cli_ag_r111._peek_antigravity_pinned_state_root(
+                        antigravity_home=r111_sym_to_loop
+                    )
+                    is None
+                )
+                assert (
+                    _cli_ag_r111._peek_antigravity_pinned_state_root(
+                        antigravity_home=r111_sym_plugin_home
+                    )
+                    is None
+                )
+    finally:
+        os.chmod(r111_locked_parent, 0o700)
+        os.chmod(r111_locked_plugins_home / "plugins", 0o700)
+        os.chmod(r111_locked_home, 0o700)
+
 
 def test_r22_s1_s2_n1_doctor_hardens_home_pact_home_and_partial_mcp_env(
     tmp_path: Path,

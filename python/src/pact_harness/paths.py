@@ -76,8 +76,21 @@ def _scrub_surrogates(text: str) -> str:
     return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in text)
 
 
+_MAX_SYMLINK_HOPS = 40
+
+
+def is_symlink_strict(path: Path) -> bool:
+    """Return True if ``path`` is a symlink, propagating ``ELOOP``/``EACCES`` across Python 3.12-3.14+."""
+    if path.is_symlink():
+        return True
+    try:
+        return stat.S_ISLNK(os.lstat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
 def _realpath_allow_missing_fallback(candidate: Path) -> Path:
-    """Pure-stdlib ``ALLOW_MISSING`` fallback when ``os.path.ALLOW_MISSING`` is absent."""
+    """Pure-stdlib ``ALLOW_MISSING`` path resolver failing closed on loops, EACCES, and >40 symlink hops."""
     raw = os.fspath(candidate)
     if os.path.isabs(raw):
         base = os.sep
@@ -86,22 +99,19 @@ def _realpath_allow_missing_fallback(candidate: Path) -> Path:
         base = os.path.realpath(os.getcwd(), strict=True)
         rest = raw
     seen: dict[str, str | None] = {}
+    hops = 0
 
     def _walk(path: str, remaining: str) -> str:
+        nonlocal hops
         while remaining:
             name, _, remaining = remaining.partition(os.sep)
             if not name or name == ".":
                 continue
             if name == "..":
                 try:
-                    parent_st = os.lstat(path)
+                    os.lstat(os.path.join(path, ".."))
                 except FileNotFoundError:
                     pass
-                else:
-                    if not stat.S_ISDIR(parent_st.st_mode):
-                        raise NotADirectoryError(
-                            errno.ENOTDIR, os.strerror(errno.ENOTDIR), path
-                        )
                 path = os.path.dirname(path)
                 continue
             newpath = os.path.join(path, name)
@@ -111,6 +121,9 @@ def _realpath_allow_missing_fallback(candidate: Path) -> Path:
                 path = newpath
                 continue
             if stat.S_ISLNK(st.st_mode):
+                hops += 1
+                if hops > _MAX_SYMLINK_HOPS:
+                    raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), newpath)
                 if newpath in seen:
                     cached = seen[newpath]
                     if cached is None:
@@ -132,20 +145,11 @@ def _realpath_allow_missing_fallback(candidate: Path) -> Path:
     return Path(_walk(base, rest))
 
 
-_NATIVE_ALLOW_MISSING = (
-    getattr(os.path, "ALLOW_MISSING", None)
-    if sys.version_info >= (3, 14)
-    else None
-)
-
-
 def resolve_reject_eloop(candidate: Path) -> Path:
-    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14."""
+    """Resolve ``candidate`` while failing closed on symlink loops across Python 3.12-3.14+."""
     try:
         return candidate.resolve(strict=True)
     except FileNotFoundError:
-        if _NATIVE_ALLOW_MISSING is not None:
-            return Path(os.path.realpath(candidate, strict=_NATIVE_ALLOW_MISSING))
         return _realpath_allow_missing_fallback(candidate)
 
 
@@ -290,13 +294,13 @@ def is_cwd_or_home(
         if resolved == resolve_reject_eloop(Path.cwd()):
             return True
     except (OSError, ValueError, RuntimeError):
-        pass
+        return True
     try:
         resolved_home = resolve_reject_eloop(resolve_safe_home(env=env, home=home))
         if resolved == resolved_home:
             return True
     except (OSError, ValueError, RuntimeError):
-        pass
+        return True
     return False
 
 

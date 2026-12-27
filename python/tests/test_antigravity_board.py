@@ -5125,7 +5125,7 @@ def test_cycle52_r52_c_b3_board_and_legacy_reject_lead_impersonation(
         for m in merged_cfg["members"]
     )
 
-    # 5) B3: board_legacy._is_cwd_or_home guards filesystem root anchor & rejects relative HOME
+    # 5) B3 / R111-SEC-N1: board_legacy._is_cwd_or_home guards filesystem root anchor & fails closed on relative HOME
     work_cwd = tmp_path / "work-cwd"
     work_cwd.mkdir()
     rel_home_dir = work_cwd / "rel-home"
@@ -5138,7 +5138,7 @@ def test_cycle52_r52_c_b3_board_and_legacy_reject_lead_impersonation(
         assert legacy_mod._is_cwd_or_home(Path("/")) is True
         mp.setenv("HOME", "rel-home")
         assert legacy_mod._is_cwd_or_home(Path("/")) is True
-        assert legacy_mod._is_cwd_or_home(rel_home_dir) is False
+        assert legacy_mod._is_cwd_or_home(rel_home_dir) is True
         mp.setenv("HOME", str(valid_home))
         assert legacy_mod._is_cwd_or_home(valid_home) is True
         assert legacy_mod._is_cwd_or_home(work_cwd) is True

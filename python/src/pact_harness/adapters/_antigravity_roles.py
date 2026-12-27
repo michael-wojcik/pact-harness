@@ -20,6 +20,7 @@ from typing import Any, Mapping, Sequence
 from ..errors import PactHarnessError
 from ..mcp.board import is_lead_impersonating_value
 from ..paths import (
+    is_symlink_strict,
     plugin_dir,
     resolve_plugin_root,
     resolve_safe_home,
@@ -2101,7 +2102,7 @@ def _bootstrap_allowed_plugin_roots(
             ws_plugins = ws_agents / "plugins"
             ws_pact = ws_plugins / "pact"
             try:
-                if any(p.is_symlink() for p in (ws_agents, ws_plugins, ws_pact)):
+                if any(is_symlink_strict(p) for p in (ws_agents, ws_plugins, ws_pact)):
                     continue
             except (OSError, ValueError, RuntimeError):
                 continue
@@ -2221,7 +2222,7 @@ def _is_bootstrap_read_trigger(
         symlink_check_paths.append(candidate_root.parent)
         symlink_check_paths.append(candidate_root.parents[1])
     try:
-        if any(p.is_symlink() for p in symlink_check_paths):
+        if any(is_symlink_strict(p) for p in symlink_check_paths):
             return False
         candidate_norm = _normalize_compare_path(candidate_root)
         candidate_os_norm = _os_prefix_normalized(candidate_root)

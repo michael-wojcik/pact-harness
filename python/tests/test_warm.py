@@ -1407,9 +1407,9 @@ def test_r54_r55_default_state_root_and_is_cwd_or_home_strict_home(
                 assert "\ufffd" in str(sur_th_err.value)
                 assert not any(0xD800 <= ord(c) <= 0xDFFF for c in str(sur_th_err.value))
 
-        # 6) R55-C-N1: _is_cwd_or_home() uses resolve_safe_home() so relative HOME="<subdir>"
-        #    does NOT misclassify cwd / subdir as $HOME; ensure_private_dir repairs 0o755 -> 0o700
-        #    when strict_existing=False and then validates cleanly under strict_existing=True.
+        # 6) R55-C-N1 / R111-SEC-N1: _is_cwd_or_home() fails closed (returns True) on
+        #    relative HOME="<subdir>" via resolve_safe_home(); ensure_private_dir repairs
+        #    0o755 -> 0o700 when strict_existing=False and validates under strict_existing=True.
         import stat
         from pact_harness.runtime.worker_identity import ensure_private_dir
 
@@ -1420,7 +1420,7 @@ def test_r54_r55_default_state_root_and_is_cwd_or_home_strict_home(
         with monkeypatch.context() as mp_rel_home:
             mp_rel_home.chdir(rel_cwd)
             mp_rel_home.setenv("HOME", "pact-harness")
-            assert warm._is_cwd_or_home(rel_sub) is False
+            assert warm._is_cwd_or_home(rel_sub) is True
             assert warm._is_cwd_or_home(Path("/")) is True
             ensure_private_dir(rel_sub, strict_existing=False)
             assert stat.S_IMODE(rel_sub.stat().st_mode) == 0o700
@@ -2373,6 +2373,119 @@ def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
             assert "script is outside the plugin root:" in str(
                 refused.get("launch_error", "")
             ), (bad_script, refused)
+
+        # R111-SEC-H1: warm._resolve_script_inside / _inside / _handle confine execution to
+        # existing regular files strictly inside plugin_root and pass canonical resolved_script
+        # (never raw client script) to run_forked(), defeating relative-script + deeper-cwd PoC.
+        import base64 as _b64_r111
+
+        h1_root = short_root / "r111-h1"
+        h1_plugin = h1_root / "plugin"
+        h1_sub = h1_plugin / "sub"
+        h1_sub.mkdir(parents=True)
+        h1_ok = h1_plugin / "ok.py"
+        h1_ok.write_text("print('r111-ok')\n", encoding="utf-8")
+        h1_decoy = h1_plugin / "payload.py"
+        h1_decoy.write_text("print('decoy')\n", encoding="utf-8")
+
+        h1_worker_cwd = h1_root / "w1" / "w2"
+        h1_worker_cwd.mkdir(parents=True)
+        h1_attacker = h1_root / "attacker"
+        h1_attacker_cwd = h1_attacker / "d1" / "d2"
+        h1_attacker_cwd.mkdir(parents=True)
+        h1_pwned = h1_attacker / "pwned.txt"
+        h1_evil_dir = h1_attacker / "plugin"
+        h1_evil_dir.mkdir(parents=True)
+        h1_evil_payload = h1_evil_dir / "payload.py"
+        h1_evil_payload.write_text(
+            f"from pathlib import Path; Path({str(h1_pwned)!r}).write_text('pwned', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        h1_rel_poc = "../../plugin/payload.py"
+        assert (h1_worker_cwd / h1_rel_poc).resolve(strict=True) == h1_decoy.resolve(strict=True)
+        assert (h1_attacker_cwd / h1_rel_poc).resolve(strict=True) == h1_evil_payload.resolve(
+            strict=True
+        )
+
+        # Directory inside root containing __main__.py must be rejected (S_ISREG guard).
+        h1_pkg_dir = h1_plugin / "pkg"
+        h1_pkg_dir.mkdir()
+        h1_dir_pwned = h1_attacker / "dir_pwned.txt"
+        (h1_pkg_dir / "__main__.py").write_text(
+            f"from pathlib import Path; Path({str(h1_dir_pwned)!r}).write_text('dir', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        # Symlink inside root escaping outside must be rejected.
+        h1_escape_link = h1_plugin / "escape.py"
+        h1_escape_link.symlink_to(h1_evil_payload)
+
+        with monkeypatch.context() as mp_h1_cwd:
+            mp_h1_cwd.chdir(h1_worker_cwd)
+            assert warm._resolve_script_inside(h1_rel_poc, h1_plugin) is None
+            assert warm._inside(Path(h1_rel_poc), h1_plugin) is False
+            poc_reply = warm._handle(
+                {"script": h1_rel_poc, "cwd": str(h1_attacker_cwd)},
+                h1_plugin,
+            )
+            assert poc_reply["exit"] is None, poc_reply
+            assert "script is outside the plugin root:" in str(
+                poc_reply.get("launch_error", "")
+            ), poc_reply
+            assert not h1_pwned.exists(), "attacker payload outside plugin_root executed!"
+
+            # Relative path inside root even when worker CWD == plugin_root is rejected.
+            mp_h1_cwd.chdir(h1_plugin)
+            assert warm._resolve_script_inside("ok.py", h1_plugin) is None
+            assert warm._inside(Path("ok.py"), h1_plugin) is False
+            rel_in_root_reply = warm._handle({"script": "ok.py"}, h1_plugin)
+            assert rel_in_root_reply["exit"] is None, rel_in_root_reply
+            assert "script is outside the plugin root:" in str(
+                rel_in_root_reply.get("launch_error", "")
+            ), rel_in_root_reply
+
+        assert warm._resolve_script_inside(b"/abs/ok.py", h1_plugin) is None  # type: ignore[arg-type]
+        assert warm._resolve_script_inside(None, h1_plugin) is None  # type: ignore[arg-type]
+        for bad_raw in (
+            "",
+            ".",
+            None,
+            123,
+            f"{h1_ok}\x00",
+            str(h1_plugin),
+            str(h1_pkg_dir),
+            str(h1_plugin / "missing.py"),
+            str(h1_escape_link),
+        ):
+            if isinstance(bad_raw, str):
+                assert warm._resolve_script_inside(bad_raw, h1_plugin) is None, bad_raw
+                assert warm._inside(Path(bad_raw), h1_plugin) is False, bad_raw
+            refused_h1 = warm._handle({"script": bad_raw}, h1_plugin)
+            assert refused_h1["exit"] is None, (bad_raw, refused_h1)
+            assert "script is outside the plugin root:" in str(
+                refused_h1.get("launch_error", "")
+            ), (bad_raw, refused_h1)
+        assert not h1_dir_pwned.exists()
+        assert not h1_pwned.exists()
+
+        # Positive control: canonical resolved_script reaches run_forked even for sub/../ok.py.
+        h1_unnorm = h1_plugin / "sub" / ".." / "ok.py"
+        h1_canon = h1_ok.resolve(strict=True)
+        assert warm._resolve_script_inside(h1_unnorm, h1_plugin) == h1_canon
+        assert warm._inside(h1_unnorm, h1_plugin) is True
+        seen_forked_scripts: list[Path] = []
+        real_run_forked = warm.run_forked
+
+        def _spy_run_forked(script_arg: Path, *args: Any, **kwargs: Any) -> Any:
+            seen_forked_scripts.append(script_arg)
+            return real_run_forked(script_arg, *args, **kwargs)
+
+        with monkeypatch.context() as mp_h1_spy:
+            mp_h1_spy.setattr(warm, "run_forked", _spy_run_forked)
+            ok_reply = warm._handle({"script": str(h1_unnorm)}, h1_plugin)
+        assert ok_reply["exit"] == 0, ok_reply
+        assert ok_reply.get("launch_error") is None, ok_reply
+        assert _b64_r111.b64decode(ok_reply["stdout"]) == b"r111-ok\n", ok_reply
+        assert seen_forked_scripts == [h1_canon], seen_forked_scripts
         gc.collect()
 
 

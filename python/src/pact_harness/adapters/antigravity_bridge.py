@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import json
 import os  # noqa: F401  # re-export: bridge facade compat
+import stat
 import subprocess  # noqa: F401  # re-export: bridge facade compat
 import sys
 from dataclasses import dataclass, replace
@@ -51,7 +52,10 @@ from ..engine import (
 )
 from ..errors import PactHarnessError
 from ..mcp.board import is_lead_impersonating_value
-from ..paths import resolve_reject_eloop as _resolve_reject_eloop
+from ..paths import (
+    is_symlink_strict as _is_symlink_strict,
+    resolve_reject_eloop as _resolve_reject_eloop,
+)
 from ..runtime.decode import (
     BLOCK_REASON_MAX_CHARS,
     CONTEXT_MAX_CHARS,
@@ -491,18 +495,22 @@ def _record_spawned_children_safe(
 def _board_projects_dir_exists(state_root: Path) -> bool:
     """Fast-path check avoiding mcp.board import when no Antigravity board exists (§4.4.5)."""
     root = Path(state_root)
-    if root.is_symlink():
+    if _is_symlink_strict(root):
         return False
     ag_dir = root / "antigravity"
-    if ag_dir.is_symlink():
+    if _is_symlink_strict(ag_dir):
         return False
     board_dir = ag_dir / "board"
-    if board_dir.is_symlink():
+    if _is_symlink_strict(board_dir):
         return False
     projects_dir = board_dir / "projects"
-    if projects_dir.is_symlink():
+    if _is_symlink_strict(projects_dir):
         return False
-    return projects_dir.is_dir()
+    try:
+        st = os.lstat(projects_dir)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return stat.S_ISDIR(st.st_mode)
 
 
 _QUIET_BOARD_DRAIN_CODES: frozenset[str] = frozenset(
@@ -2206,7 +2214,7 @@ def _validate_cli_config_value(raw_val: str) -> str | None:
             return (
                 f"invalid --config path: config parent must not contain non-ASCII-space whitespace: {_scrub_json_surrogates(parent_str)!r}"
             )
-        if not expanded.parent.is_symlink():
+        if not _is_symlink_strict(expanded.parent):
             resolved_parent_str = str(_resolve_reject_eloop(expanded).parent)
             _assert_no_control_chars_in_path(resolved_parent_str, "config")
             if any(0xD800 <= ord(ch) <= 0xDFFF for ch in resolved_parent_str):

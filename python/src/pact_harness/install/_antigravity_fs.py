@@ -31,6 +31,7 @@ from ..adapters.antigravity_bridge import (
 from ..errors import PactHarnessError
 from ..paths import (
     expand_tilde_path_strict,
+    is_symlink_strict,
     resolve_reject_eloop as _resolve_reject_eloop,
     resolve_safe_home,
 )
@@ -472,7 +473,7 @@ def _is_owned_wrapped_vendored_dir(
 def _assert_not_symlink(path: Path, label: str = "path") -> None:
     """Refuse any symlink (including dangling symlinks) at ``path``."""
     try:
-        is_sym = path.is_symlink()
+        is_sym = is_symlink_strict(path)
     except (OSError, ValueError) as exc:
         raise AntigravityInstallError(
             f"{_sanitize_note_text(path)} is invalid ({_sanitize_note_text(exc)}); "
@@ -542,13 +543,7 @@ def _assert_non_symlink_config_path(
             f"lone UTF-16 surrogate characters{hint}"
         )
     try:
-        is_leaf_symlink = path.is_symlink()
-        if not is_leaf_symlink:
-            try:
-                leaf_st = os.lstat(path)
-                is_leaf_symlink = stat.S_ISLNK(leaf_st.st_mode)
-            except (FileNotFoundError, NotADirectoryError):
-                pass
+        is_leaf_symlink = is_symlink_strict(path)
     except (OSError, ValueError) as exc:
         raise AntigravityInstallError(
             f"{field_name} path {_sanitize_note_text(path)} is invalid "
@@ -568,13 +563,7 @@ def _assert_non_symlink_config_path(
                 f"lone UTF-16 surrogate characters{hint}"
             )
         try:
-            is_parent_symlink = parent.is_symlink()
-            if not is_parent_symlink:
-                try:
-                    parent_st = os.lstat(parent)
-                    is_parent_symlink = stat.S_ISLNK(parent_st.st_mode)
-                except (FileNotFoundError, NotADirectoryError):
-                    pass
+            is_parent_symlink = is_symlink_strict(parent)
         except (OSError, ValueError) as exc:
             raise AntigravityInstallError(
                 f"{field_name} parent {_sanitize_note_text(parent)} is invalid "
@@ -954,21 +943,48 @@ def _ensure_contained_dirs(base: Path, rel_parts: tuple[str, ...]) -> Path:
     return _assert_contained_destination(base, rel_parts, action="install")
 
 
-def _assert_absent_or_real_dir(path: Path, label: str) -> None:
-    """Ensure ``path`` is either absent or a real non-symlink directory (R06-N4)."""
+def _assert_absent_or_real_dir(path: Path, label: str) -> bool:
+    """Ensure ``path`` is either absent or a real non-symlink directory (R06-N4, R111-SEC-M1)."""
     _assert_not_symlink(path, label)
-    if path.exists() and not path.is_dir():
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, ValueError) as exc:
         raise AntigravityInstallError(
-            f"{path} exists and is not a directory; refusing to overwrite {label}"
+            f"{_sanitize_note_text(path)} is invalid ({_sanitize_note_text(exc)}); "
+            f"refusing to modify {label}"
+        ) from exc
+    if stat.S_ISLNK(st.st_mode):
+        raise AntigravityInstallError(
+            f"{_sanitize_note_text(path)} is a symlink; refusing to modify a symlinked {label}"
         )
+    if not stat.S_ISDIR(st.st_mode):
+        raise AntigravityInstallError(
+            f"{_sanitize_note_text(path)} exists and is not a directory; refusing to overwrite {label}"
+        )
+    return True
 
 
 def _assert_absent_or_non_dir_file(path: Path, label: str) -> None:
-    """Ensure ``path`` is not a symlink and not a directory."""
+    """Ensure ``path`` is not a symlink and not a directory (R111-SEC-M1)."""
     _assert_not_symlink(path, label)
-    if path.exists() and path.is_dir():
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except (OSError, ValueError) as exc:
         raise AntigravityInstallError(
-            f"{path} is a directory; refusing to overwrite {label}"
+            f"{_sanitize_note_text(path)} is invalid ({_sanitize_note_text(exc)}); "
+            f"refusing to modify {label}"
+        ) from exc
+    if stat.S_ISLNK(st.st_mode):
+        raise AntigravityInstallError(
+            f"{_sanitize_note_text(path)} is a symlink; refusing to modify a symlinked {label}"
+        )
+    if stat.S_ISDIR(st.st_mode):
+        raise AntigravityInstallError(
+            f"{_sanitize_note_text(path)} is a directory; refusing to overwrite {label}"
         )
 
 
@@ -1005,6 +1021,7 @@ def _preflight_destination_entries(
         (mcp_target_path, "MCP config"),
     ):
         _assert_absent_or_non_dir_file(path, label)
+    dir_exists: dict[Path, bool] = {}
     for path, label in (
         (assets_dir, "assets directory"),
         (scripts_dir, "scripts directory"),
@@ -1015,12 +1032,12 @@ def _preflight_destination_entries(
         (agents_dir, "agents directory"),
         (skills_dir, "skills directory"),
     ):
-        _assert_absent_or_real_dir(path, label)
-    if assets_dir.is_dir():
+        dir_exists[path] = _assert_absent_or_real_dir(path, label)
+    if dir_exists[assets_dir]:
         _assert_absent_or_non_dir_file(logo_path, "plugin logo")
-    if scripts_dir.is_dir():
+    if dir_exists[scripts_dir]:
         _assert_absent_or_non_dir_file(hook_shim_path, "hook shim")
-    if rules_dir.is_dir():
+    if dir_exists[rules_dir]:
         _assert_absent_or_non_dir_file(rules_path, "rules file")
 
 
@@ -1362,7 +1379,7 @@ def _audit_wrapped_skill_target(
 
     refs_dir = skill_dir / "references"
     if is_command:
-        _assert_absent_or_real_dir(refs_dir, "command skill references directory")
+        refs_is_dir = _assert_absent_or_real_dir(refs_dir, "command skill references directory")
     else:
         if refs_dir.is_symlink():
             if _is_owned_skill_link(refs_dir, previous_source_roots):
@@ -1372,8 +1389,9 @@ def _audit_wrapped_skill_target(
             )
         if refs_dir.exists() and not refs_dir.is_dir():
             raise AntigravityInstallError(f"{refs_dir} exists and is not a directory")
+        refs_is_dir = refs_dir.is_dir()
 
-    if not refs_dir.is_dir():
+    if not refs_is_dir:
         return
 
     label = "command skill full reference" if is_command else "vendored skill full reference"
@@ -1835,7 +1853,7 @@ def _has_symlink_ancestor_within(path: Path, root: Path) -> bool:
     cur = path
     while cur != root:
         try:
-            if cur.is_symlink():
+            if is_symlink_strict(cur):
                 return True
         except (OSError, ValueError):
             return True
