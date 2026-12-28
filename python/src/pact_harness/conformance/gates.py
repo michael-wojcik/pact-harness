@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+from ..adapters.registry import normalize_adapter_id
 from ..errors import PactHarnessError
 from ..runtime.manifest import MANIFEST_BY_KIND
 from ..runtime.matchers import MatcherSyntaxError, matcher_tokens, parse_matcher
@@ -252,6 +253,7 @@ class GateReport:
 
 def harness_matrix_path(harness_root: Path, adapter_id: str = "dsh") -> Path:
     """The matrix path for one adapter inside a harness checkout."""
+    adapter_id = normalize_adapter_id(adapter_id)
     if adapter_id == "dsh":
         return Path(harness_root) / GATE_MATRIX_RELATIVE
     return (
@@ -651,6 +653,7 @@ def evaluate_matrix(
     raises for a semantic contradiction: a contradiction is evidence to print,
     and the mutation test depends on seeing it.
     """
+    adapter_id = normalize_adapter_id(adapter_id)
     failures: list[str] = []
     warnings: list[str] = []
     index = _registration_index(registry) if registry is not None else None

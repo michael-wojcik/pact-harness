@@ -173,6 +173,15 @@ def test_validate_refuses_a_duplicate_declaration() -> None:
     assert declaration_for("antigravity", "ToolSearch", (aliased,)) == aliased
     assert declarations_for("antigravity", (aliased,)) == (aliased,)
 
+    with pytest.raises(ValueError, match="declaration needs a platform"):
+        ProseDeclaration(
+            platform="   ",
+            pattern="ToolSearch",
+            expected_count=15,
+            disposition="declare",
+            rationale="blank platform must be rejected",
+        )
+
 
 def test_validate_refuses_a_declaration_on_a_native_platform() -> None:
     pointless = ProseDeclaration(

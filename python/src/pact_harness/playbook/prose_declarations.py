@@ -60,7 +60,7 @@ class ProseDeclaration:
     rationale: str
 
     def __post_init__(self) -> None:
-        if not self.platform:
+        if not self.platform or not self.platform.strip():
             raise ValueError("declaration needs a platform")
         if not self.pattern:
             raise ValueError("declaration needs a pattern")
@@ -192,6 +192,8 @@ def validate_declarations(
     seen: set[tuple[str, str]] = set()
     for declaration in declarations:
         canonical_platform = normalize_adapter_id(declaration.platform)
+        if not canonical_platform:
+            raise ValueError("declaration needs a platform")
         if declaration.platform != canonical_platform:
             raise ValueError(
                 f"declaration platform {declaration.platform!r} must use canonical id "

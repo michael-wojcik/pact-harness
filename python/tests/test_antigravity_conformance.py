@@ -149,6 +149,63 @@ def test_antigravity_gate_matrix_evaluates_clean_against_registry_and_default_co
     assert len(stall_regs) == 1
     assert matrix.by_id["acceptance_stall_launcher"].matcher == stall_regs[0].matcher
 
+    # Cold-r3-S1: shorthand "agy" alias resolves identically across conformance evaluators and paths
+    assert gates.harness_matrix_path(root, "agy") == gates.harness_matrix_path(root, "antigravity")
+    assert catalog.catalog_path(root, "agy") == catalog.catalog_path(root, "antigravity")
+    assert claims.witness_bindings_path(root, "agy") == claims.witness_bindings_path(
+        root, "antigravity"
+    )
+    assert claims.unsupported_declaration_path(root, "agy") == claims.unsupported_declaration_path(
+        root, "antigravity"
+    )
+    assert coverage.evaluate_coverage(plugin, "agy", inventory) == coverage.evaluate_coverage(
+        plugin, "antigravity", inventory
+    )
+    agy_gate_report = gates.evaluate_matrix(
+        matrix,
+        registry=registry,
+        emitted_kinds=[item.kind for item in inventory.emitted],
+        emitted_hooks={item.kind: item.dsh_hook for item in inventory.emitted},
+        profile=default_profile,
+        activation=default_profile,
+        adapter_id="agy",
+        unsupported_events=[item.manifest for item in inventory.unsupported],
+        unsupported_tools=[item.tool for item in inventory.unsupported_tools],
+    )
+    assert agy_gate_report.to_dict() == report.to_dict()
+    ag_catalog_payload = catalog.read_catalog(catalog.catalog_path(root, "agy"))
+    assert (
+        catalog.evaluate_catalog(ag_catalog_payload, matrix=matrix, adapter_id="agy").to_dict()
+        == catalog.evaluate_catalog(
+            ag_catalog_payload, matrix=matrix, adapter_id="antigravity"
+        ).to_dict()
+    )
+    ag_claim_payload = claims.read_claim_matrix(
+        root / "docs" / "conformance" / "antigravity-claim-matrix.json"
+    )
+    ag_unsupported_doc = claims.unsupported_declaration_path(root, "agy").read_text(encoding="utf-8")
+    ag_declared = {cap.value for cap in get_adapter("agy").capabilities.capabilities}
+    assert (
+        claims.evaluate_claim_matrix(
+            ag_claim_payload,
+            declared=ag_declared,
+            repo_root=root,
+            unsupported_doc=ag_unsupported_doc,
+            adapter_id="agy",
+            witness_bindings_relative=claims.witness_bindings_path(root, "agy").relative_to(root),
+        ).to_dict()
+        == claims.evaluate_claim_matrix(
+            ag_claim_payload,
+            declared=ag_declared,
+            repo_root=root,
+            unsupported_doc=ag_unsupported_doc,
+            adapter_id="antigravity",
+            witness_bindings_relative=claims.witness_bindings_path(
+                root, "antigravity"
+            ).relative_to(root),
+        ).to_dict()
+    )
+
 
 def test_direct_claude_vs_antigravity_real_vendored_git_commit_check_parity(
     tmp_path: Path,

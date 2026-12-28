@@ -1526,7 +1526,7 @@ def test_corrupt_existing_config_refuses_reinstall_until_reset(tmp_path: Path) -
 
 
 def test_cli_install_reinstall_reset_and_uninstall_global_and_workspace(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     agy_home = tmp_path / "agy"
     code = cli.main(
@@ -1627,12 +1627,27 @@ def test_cli_install_reinstall_reset_and_uninstall_global_and_workspace(
     assert pb_data["platform_notes"].strip()
     assert "Antigravity" in pb_data["platform_notes"]
 
-    # Shorthand "agy" workspace install, uninstall, and scope-conflict rejection
+    # Shorthand "agy" workspace install, uninstall, and scope-conflict rejection (pre-ensure_venv)
+    from pact_harness.install import venv as venv_mod
+
+    def _forbid_ensure_venv(*_args, **_kwargs):
+        raise AssertionError("ensure_venv must not run when agy preflight fails")
+
     agy_ws = tmp_path / "ws-agy-alias"
     agy_ws.mkdir()
-    code_conflict = cli.main(
-        ["install", "agy", "--scope", "workspace", "--antigravity-home", str(agy_alias_home)]
-    )
+    with monkeypatch.context() as mp_venv:
+        mp_venv.setattr(venv_mod, "ensure_venv", _forbid_ensure_venv)
+        code_conflict = cli.main(
+            [
+                "install",
+                "agy",
+                "--scope",
+                "workspace",
+                "--antigravity-home",
+                str(agy_alias_home),
+                "--venv",
+            ]
+        )
     assert code_conflict == cli.EXIT_USAGE
     _ = capsys.readouterr()
     assert not (agy_alias_home / "plugins" / PLUGIN_NAME).exists()

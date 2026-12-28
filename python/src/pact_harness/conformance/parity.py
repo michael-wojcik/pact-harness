@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from ..adapters.base import AdapterContext
-from ..adapters.registry import get_adapter
+from ..adapters.registry import get_adapter, normalize_adapter_id
 from ..errors import PactHarnessError
 from ..runtime.abi import run_event
 from ..runtime.registry import HookRegistry
@@ -173,6 +173,7 @@ def run_parity(
     extra_frames: tuple[CorpusFrame, ...] = (),
 ) -> ParityReport:
     """Run every corpus cell directly and through the shim, then compare."""
+    adapter_id = normalize_adapter_id(adapter_id)
     if adapter_id != "claude-code":
         raise PactHarnessError(
             f"byte parity is defined against the native adapter; {adapter_id!r} is not covered"

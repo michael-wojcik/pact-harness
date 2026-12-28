@@ -205,6 +205,33 @@ def test_status_reports_t0_and_the_registry(
     assert observed_config == ["antigravity", "antigravity", "mcp", "mcp"]
     assert observed_get_adapter == ["antigravity", "antigravity", "mcp", "mcp"]
 
+    # Cold-r3-N1: McpServer(adapter_id="agy") matches "antigravity" initialize + tools/list identically.
+    agy_server = McpServer(
+        options=ToolOptions(
+            adapter_id="agy",
+            plugin_root=server.options.plugin_root,
+            state_root=server.options.state_root,
+        )
+    )
+    ag_server = McpServer(
+        options=ToolOptions(
+            adapter_id="antigravity",
+            plugin_root=server.options.plugin_root,
+            state_root=server.options.state_root,
+        )
+    )
+    agy_init = agy_server.handle({"jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {}})
+    ag_init = ag_server.handle({"jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {}})
+    assert agy_init == ag_init
+    assert "native platform hooks enforce active PACT gates" in agy_init["result"]["instructions"]
+    agy_list = agy_server.handle({"jsonrpc": "2.0", "id": 11, "method": "tools/list"})
+    ag_list = ag_server.handle({"jsonrpc": "2.0", "id": 11, "method": "tools/list"})
+    assert agy_list == ag_list
+    assert len(agy_list["result"]["tools"]) == 19
+    by_name = {tool["name"]: tool["description"] for tool in agy_list["result"]["tools"]}
+    assert "native platform hooks" in by_name["pact_gate"]
+    assert "native platform hooks" in by_name["pact_event"]
+
 
 def test_event_evaluates_a_real_frame(server: McpServer) -> None:
     event = {
