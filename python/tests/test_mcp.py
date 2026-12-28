@@ -101,7 +101,7 @@ def test_tools_are_listed_with_schemas(server: McpServer) -> None:
 
 
 def test_status_reports_t0_and_the_registry(
-    server: McpServer, pin, monkeypatch: pytest.MonkeyPatch
+    server: McpServer, pin, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     response = server.handle(
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "pact_status", "arguments": {}}}
@@ -182,6 +182,8 @@ def test_status_reports_t0_and_the_registry(
     monkeypatch.setattr(mcp_tools, "config_for", _spy_config_for)
     monkeypatch.setattr(mcp_tools, "get_adapter", _spy_get_adapter)
 
+    gate_cwd = tmp_path / "gate-cwd"
+    gate_cwd.mkdir()
     for raw_adapter, expected, expected_banner in (
         ("agy", "antigravity", mcp_tools._NATIVE_HOOKS_GATE_BANNER),
         (None, "mcp", mcp_tools._ADVISORY_GATE_BANNER),
@@ -194,8 +196,8 @@ def test_status_reports_t0_and_the_registry(
         gate_res = call_tool(
             "pact_gate",
             {
-                "tool": {"canonical": "Read", "native": "read_file", "input": {"Path": "/tmp/x"}},
-                "session": {"id": "sess-s2", "cwd": str(Path.cwd())},
+                "tool": {"canonical": "Read", "native": "read_file", "input": {"Path": str(gate_cwd / "x")}},
+                "session": {"id": "sess-s2", "cwd": str(gate_cwd)},
             },
             opts,
         )

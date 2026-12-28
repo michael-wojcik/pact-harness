@@ -105,7 +105,9 @@ def test_antigravity_inventory_exposes_hooks_and_19_live_native_tools() -> None:
         }
 
 
-def test_antigravity_gate_matrix_evaluates_clean_against_registry_and_default_config() -> None:
+def test_antigravity_gate_matrix_evaluates_clean_against_registry_and_default_config(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     root = _harness_root()
     plugin = _plugin_root()
     inventory = coverage.read_antigravity_inventory()
@@ -236,6 +238,16 @@ def test_antigravity_gate_matrix_evaluates_clean_against_registry_and_default_co
         suite.collect_corpus_runs(plugin, adapter_id="agy")
     with pytest.raises(PactHarnessError, match="'antigravity'"):
         parity.run_parity(plugin, adapter_id="agy")
+
+    # CLI-level `pact conformance --adapter agy` parity with `--adapter antigravity`
+    rc_agy = cli.main(["conformance", "--adapter", "agy", "--plugin-root", str(plugin)])
+    cap_agy = capsys.readouterr()
+    rc_ag = cli.main(["conformance", "--adapter", "antigravity", "--plugin-root", str(plugin)])
+    cap_ag = capsys.readouterr()
+    assert rc_agy == rc_ag == cli.EXIT_PROBLEM
+    assert cap_agy.err == cap_ag.err
+    assert "'antigravity'" in cap_agy.err
+    assert cap_agy.out == ""
 
 
 def test_direct_claude_vs_antigravity_real_vendored_git_commit_check_parity(

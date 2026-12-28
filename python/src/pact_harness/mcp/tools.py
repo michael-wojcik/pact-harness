@@ -319,7 +319,7 @@ def _status(options: ToolOptions) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "harness": __version__,
         "contract": CONTRACT_VERSION,
-        "adapter": adapter.id,
+        "adapter": canonical_adapter,
         "tier": adapter.capabilities.tier.value,
         "advisory": adapter.capabilities.tier.value == "T0",
         "plugin_root": str(plugin) if plugin else None,
