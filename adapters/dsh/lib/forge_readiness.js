@@ -26,47 +26,158 @@ export const PROBE_TIMEOUT_MS = 5000;
 export const NOT_APPLICABLE_DELAY_MS = 500;
 
 const PROVIDER_STATES = new Set(['ready', 'unauthenticated', 'unavailable']);
+// Matches Python's exact 28-codepoint `ch != " " and ch.isspace()` set (excludes U+FEFF BOM).
+const NON_ASCII_SPACE_WS = /[\t\n\v\f\r\x1c-\x1f\x85\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+// Matches pact_harness.paths._has_unsafe_control_char (C0, DEL/C1, line-separator, and bidi controls).
+const UNSAFE_PATH_CONTROLS = /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+
+// Matches unpaired/lone UTF-16 surrogates — preserving valid astral surrogate pairs.
+function hasLoneSurrogate(value) {
+  if (typeof value.isWellFormed === 'function') {
+    return !value.isWellFormed();
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.codePointAt(index);
+    if (code >= 0xd800 && code <= 0xdfff) {
+      return true;
+    }
+    if (code > 0xffff) {
+      index += 1;
+    }
+  }
+  return false;
+}
+
+function hasUnsafeControlChar(value) {
+  return UNSAFE_PATH_CONTROLS.test(value);
+}
 
 /**
  * The bridge-side twin of pact_harness.paths.resolve_state_root (adapter dsh).
  *
  * The agreement with the Python truth covers ENV-DERIVED resolution: PACT_HOME
- * (an empty value is absent), then ~/.pact, with '~' expanding against home.
+ * (an empty value is absent), then ~/.pact, with bare '~' and '~/...' ('~\...')
+ * expanding against home. Named '~<user>' prefixes (including existing OS users)
+ * are intentionally rejected because this bridge module stays fs-only without
+ * getpwnam lookups or subprocesses (unlike Python's Path.expanduser()).
  * An explicit plugin config.stateRoot has no Python twin: a deployment that sets
  * it must also give the doctor the same PACT_HOME or the doctor reads another
  * state root. The witness asserts the env half only and does not claim more.
  * A null config value is absent (base f01bbb1 fell back to PACT_HOME; this must
- * keep doing so), while a supplied but empty/non-string value is rejected.
+ * keep doing so), while a supplied but empty/non-string value is rejected; valid
+ * explicit config.stateRoot values enforce the same control/whitespace/leading-
+ * space/".." checks and fs-only '~'/'~/...' expansion (rejecting '~<user>') as
+ * PACT_HOME.
  *
  * A '..' segment is rejected outright. JS path.join folds it lexically while the
  * OS resolves symlinks before '..', so with a symlinked HOME the bridge and the
  * doctor (which opens the literal path) can disagree on the target. Refusing is
  * the honest choice: the record is never written where the doctor will not read.
  */
-export function resolveStateRoot({ configStateRoot, env = process.env, home = os.homedir() } = {}) {
+export function resolveStateRoot({ configStateRoot, env = process.env, home } = {}) {
   const hasParentSegment = (value) => String(value).split(/[\\/]+/).includes('..');
+  const envObj = env !== null && typeof env === 'object' ? env : null;
+  const resolveSafeHome = () => {
+    const hasExplicitEnvHome =
+      envObj !== null && Object.prototype.hasOwnProperty.call(envObj, 'HOME');
+    const candidate = home !== undefined ? home : hasExplicitEnvHome ? envObj.HOME : os.homedir();
+    if (typeof candidate !== 'string') {
+      throw new TypeError('pact-dsh: home must be a string');
+    }
+    if (hasLoneSurrogate(candidate)) {
+      throw new TypeError('pact-dsh: home must not contain lone UTF-16 surrogates');
+    }
+    if (hasUnsafeControlChar(candidate)) {
+      throw new TypeError('pact-dsh: home must not contain control characters');
+    }
+    if (NON_ASCII_SPACE_WS.test(candidate)) {
+      throw new TypeError('pact-dsh: home must not contain non-ASCII-space whitespace');
+    }
+    if (/^ *$/.test(candidate)) {
+      throw new TypeError('pact-dsh: home must not be empty');
+    }
+    if (candidate.startsWith(' ')) {
+      throw new TypeError('pact-dsh: home must not have leading whitespace');
+    }
+    if (!path.isAbsolute(candidate)) {
+      throw new TypeError('pact-dsh: home must be an absolute path');
+    }
+    if (hasParentSegment(candidate)) {
+      throw new TypeError('pact-dsh: home must not contain ".." segments');
+    }
+    return candidate;
+  };
+  const expandTildePath = (value, label) => {
+    if (value === '~') {
+      return resolveSafeHome();
+    }
+    if (value.startsWith('~/') || value.startsWith('~\\')) {
+      const homeText = resolveSafeHome();
+      const tail = value.slice(2).replace(/^[/\\]+/, '');
+      // Match pact_harness.paths._expanded (and POSIX expanduser): strip leading
+      // separators after `~/` so `~//x` stays strictly contained inside home.
+      return tail ? path.join(homeText, tail) : homeText;
+    }
+    if (value.startsWith('~')) {
+      throw new TypeError(
+        `pact-dsh: ${label} does not support ~<user> prefixes (only "~" and "~/..." are expanded fs-only without getpwnam/subprocesses)`,
+      );
+    }
+    return value;
+  };
   if (configStateRoot !== undefined && configStateRoot !== null) {
-    if (typeof configStateRoot !== 'string' || !configStateRoot.trim()) {
+    if (typeof configStateRoot !== 'string') {
       throw new TypeError('pact-dsh: stateRoot must be a non-empty path');
+    }
+    if (hasLoneSurrogate(configStateRoot)) {
+      throw new TypeError('pact-dsh: stateRoot must not contain lone UTF-16 surrogates');
+    }
+    if (hasUnsafeControlChar(configStateRoot)) {
+      throw new TypeError('pact-dsh: stateRoot must not contain control characters');
+    }
+    if (NON_ASCII_SPACE_WS.test(configStateRoot)) {
+      throw new TypeError('pact-dsh: stateRoot must not contain non-ASCII-space whitespace');
+    }
+    if (/^ *$/.test(configStateRoot)) {
+      throw new TypeError('pact-dsh: stateRoot must be a non-empty path');
+    }
+    if (configStateRoot.startsWith(' ')) {
+      throw new TypeError('pact-dsh: stateRoot must not have leading whitespace');
     }
     if (hasParentSegment(configStateRoot)) {
       throw new TypeError('pact-dsh: stateRoot must not contain ".." segments');
     }
-    return configStateRoot;
+    return expandTildePath(configStateRoot, 'stateRoot');
   }
-  const raw = typeof env.PACT_HOME === 'string' ? env.PACT_HOME.trim() : '';
+  const hasOwnPactHome =
+    envObj !== null && Object.prototype.hasOwnProperty.call(envObj, 'PACT_HOME');
+  let rawEnv = '';
+  if (hasOwnPactHome && envObj.PACT_HOME !== undefined) {
+    if (typeof envObj.PACT_HOME !== 'string') {
+      throw new TypeError('pact-dsh: PACT_HOME must be a string');
+    }
+    rawEnv = envObj.PACT_HOME;
+  }
+  if (hasLoneSurrogate(rawEnv)) {
+    throw new TypeError('pact-dsh: PACT_HOME must not contain lone UTF-16 surrogates');
+  }
+  if (hasUnsafeControlChar(rawEnv)) {
+    throw new TypeError('pact-dsh: PACT_HOME must not contain control characters');
+  }
+  if (NON_ASCII_SPACE_WS.test(rawEnv)) {
+    throw new TypeError('pact-dsh: PACT_HOME must not contain non-ASCII-space whitespace');
+  }
+  const raw = /^ *$/.test(rawEnv) ? '' : rawEnv;
+  if (raw.startsWith(' ')) {
+    throw new TypeError('pact-dsh: PACT_HOME must not have leading whitespace');
+  }
   if (hasParentSegment(raw)) {
     throw new TypeError('pact-dsh: PACT_HOME must not contain ".." segments');
   }
-  if (!raw) return path.join(String(home), '.pact');
-  if (raw === '~') return String(home);
-  if (raw.startsWith('~/')) {
-    const remainder = raw.slice(2);
-    // Match pathlib: home / '/x' is '/x' (an absolute tail rebases), while
-    // path.join(home, '/x') would keep the home prefix under Node.
-    return remainder.startsWith('/') ? remainder : path.join(String(home), remainder);
+  if (!raw) {
+    return path.join(resolveSafeHome(), '.pact');
   }
-  return raw;
+  return expandTildePath(raw, 'PACT_HOME');
 }
 
 function readText(file) {
@@ -220,12 +331,27 @@ function stripEscape(text, index) {
   return Math.min(index + 2, text.length);
 }
 
+function isBidiOrZeroWidth(code) {
+  return (
+    code === 0x061c ||
+    code === 0x200b ||
+    code === 0x200e ||
+    code === 0x200f ||
+    (code >= 0x202a && code <= 0x202e) ||
+    code === 0x2060 ||
+    (code >= 0x2066 && code <= 0x2069) ||
+    code === 0xfeff
+  );
+}
+
 /**
  * One sanitized, bounded line of untrusted provider text.
  *
- * Same policy as the doctor's sanitize_directive_text (G-62/G-66): strip ANSI
- * escape sequences and C0/C1 controls, collapse whitespace, then bound. The
- * doctor re-sanitizes at display time; the record must not carry raw escapes.
+ * Same policy as the doctor's sanitize_directive_text (G-62/G-66/R101-SEC-S2):
+ * strip ANSI escape sequences, C0/C1 controls, bidi controls, and zero-width
+ * chars, replace lone UTF-16 surrogates with U+FFFD (preserving valid surrogate
+ * pairs), collapse whitespace, redact credentials, then bound by code point.
+ * The doctor re-sanitizes at display time; the record must not carry raw escapes.
  */
 export function sanitizeMessage(text, bound = MESSAGE_BOUND) {
   if (typeof text !== 'string') return null;
@@ -243,8 +369,15 @@ export function sanitizeMessage(text, bound = MESSAGE_BOUND) {
       index += width;
       continue;
     }
-    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f) || isBidiOrZeroWidth(code)) {
       index += width;
+      continue;
+    }
+    if (code >= 0xd800 && code <= 0xdfff) {
+      // codePointAt() decodes a valid high+low surrogate pair as an astral
+      // scalar (> 0xffff); any 0xd800..0xdfff here is an unpaired lone surrogate.
+      out += '\ufffd';
+      index += 1;
       continue;
     }
     out += String.fromCodePoint(code);

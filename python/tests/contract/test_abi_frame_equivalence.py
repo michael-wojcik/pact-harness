@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from pact_harness import paths
+from pact_harness.adapters.antigravity import AntigravityAdapter
 from pact_harness.adapters.base import AdapterContext
 from pact_harness.adapters.claude_code import ClaudeCodeAdapter
 from pact_harness.adapters.dsh import DshAdapter
@@ -69,6 +70,17 @@ def test_frame_bytes_match_the_dsh_adapter(kind, event) -> None:
     assert spec_frame.data == dsh_frame.data
     assert spec_frame.data[:1] == b"{" and b": " not in spec_frame.data
     decoded = json.loads(spec_frame.data.decode("utf-8"))
+    assert decoded["hook_event_name"]
+    assert all(value is not None for value in decoded.values())
+
+
+@pytest.mark.parametrize("kind,event", NEUTRAL_EVENTS, ids=[kind for kind, _ in NEUTRAL_EVENTS])
+def test_antigravity_frame_bytes_match_the_dsh_adapter(kind, event) -> None:
+    antigravity_frame = AntigravityAdapter().legacy_stdin(event)
+    dsh_frame = DshAdapter().legacy_stdin(event)
+    assert antigravity_frame.data == dsh_frame.data
+    assert antigravity_frame.data[:1] == b"{" and b": " not in antigravity_frame.data
+    decoded = json.loads(antigravity_frame.data.decode("utf-8"))
     assert decoded["hook_event_name"]
     assert all(value is not None for value in decoded.values())
 
@@ -193,11 +205,64 @@ def test_kimi_nonmapping_error_is_omitted_like_dsh(error) -> None:
     assert not ({"error", "is_interrupt"} & set(decoded))
 
 
+@pytest.mark.parametrize(("error", "expected_error", "expected_interrupt"), _KIMI_FAILURE_CASES)
+def test_antigravity_failure_projection_matches_the_dsh_fail_closed_contract(
+    error, expected_error, expected_interrupt
+) -> None:
+    base = dict(NEUTRAL_EVENTS)["tool.fail"]
+    assert base.tool is not None
+    event = replace(base, tool=replace(base.tool, error=error))
+
+    normalized = AntigravityAdapter().normalize(event.to_dict())
+    antigravity_frame = AntigravityAdapter().legacy_stdin(normalized)
+    dsh_frame = DshAdapter().legacy_stdin(event)
+
+    assert antigravity_frame.data == dsh_frame.data
+    decoded = json.loads(antigravity_frame.data.decode("utf-8"))
+    assert decoded["hook_event_name"] == "PostToolUseFailure"
+    if expected_error is None:
+        assert not ({"error", "is_interrupt"} & set(decoded))
+    else:
+        assert decoded["error"] == expected_error
+        assert type(decoded["error"]) is str
+        assert decoded["is_interrupt"] is expected_interrupt
+    # The canonical event retains the original mapping untouched.
+    assert event.tool.error == error
+
+
+@pytest.mark.parametrize(
+    "error",
+    ["command failed", 7, True, ["failed"], {"boom": 1}.keys()],
+    ids=["string", "integer", "boolean", "list", "mapping-view"],
+)
+def test_antigravity_nonmapping_error_is_omitted_like_dsh(error) -> None:
+    base = dict(NEUTRAL_EVENTS)["tool.fail"]
+    assert base.tool is not None
+    event = replace(base, tool=replace(base.tool, error={"message": "placeholder"}))
+    # ToolRef rejects this shape at the contract boundary; bypass validation
+    # only to pin the adapters' defensive projection for a malformed event.
+    object.__setattr__(event.tool, "error", error)
+
+    antigravity_frame = AntigravityAdapter().legacy_stdin(event)
+    dsh_frame = DshAdapter().legacy_stdin(event)
+
+    assert antigravity_frame.data == dsh_frame.data
+    decoded = json.loads(antigravity_frame.data.decode("utf-8"))
+    assert decoded["hook_event_name"] == "PostToolUseFailure"
+    assert not ({"error", "is_interrupt"} & set(decoded))
+
+
 @pytest.mark.parametrize("kind,event", NEUTRAL_EVENTS, ids=[kind for kind, _ in NEUTRAL_EVENTS])
 def test_env_maps_match_for_every_adapter(kind, event, tmp_path: Path) -> None:
     ctx = context(tmp_path)
     expected = expected_env(ctx, event)
-    for adapter in (SpecOnlyAdapter(), DshAdapter(), ClaudeCodeAdapter(), KimiCodeAdapter()):
+    for adapter in (
+        SpecOnlyAdapter(),
+        DshAdapter(),
+        AntigravityAdapter(),
+        ClaudeCodeAdapter(),
+        KimiCodeAdapter(),
+    ):
         produced = adapter.hook_env(event, ctx)
         assert dict(produced.values) == expected
         assert produced.suppressed == ("CLAUDE_ENV_FILE", "CLAUDE_CODE_TASK_LIST_ID")

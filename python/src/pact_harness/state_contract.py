@@ -9,15 +9,21 @@ change reviewed with the table (P3 design section 1, rule b).
 from __future__ import annotations
 
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
 from .paths import (
+    expand_tilde_path_strict,
+    is_symlink_strict,
     is_temp_root,
     resolve_backlog_dir,
     resolve_compat_root,
     resolve_memory_dir,
+    resolve_raw_env_override,
+    resolve_reject_eloop as _resolve_reject_eloop,
+    resolve_safe_home,
 )
 
 CONTRACT_ARTIFACT = "docs/state-contract.md"
@@ -81,7 +87,7 @@ CONTRACT: tuple[ContractRow, ...] = (
         resolved_under="`PACT_HOME/teams/{team}/` (+ `inboxes/<name>.json`)",
         owner=PACT_HOME,
         mechanism="redirect + Claude-shaped roster mirror",
-        evidence="`docs/platforms/dsh.md` roster section; bootstrap-marker regression",
+        evidence="`docs/platforms/dsh.md` roster section; `adapters/antigravity_bridge.py` (`ensure_team`, `record_team_member`); bootstrap-marker regression",
     ),
     ContractRow(
         path="tasks",
@@ -223,6 +229,34 @@ CONTRACT: tuple[ContractRow, ...] = (
         mechanism="`DSH_HOME` env; the profile's adapter link resolves into the checkout (asset link)",
         evidence="`install/dsh.py:123-128,338`",
     ),
+    ContractRow(
+        path="antigravity bridge state",
+        resolved_under="`PACT_HOME/pact-harness/` (`antigravity-activation.json`, `antigravity-pending-<session>.jsonl`, `antigravity-shadow.jsonl`, `antigravity-shadow.jsonl.1`, `antigravity-roles.json`, `ag-<hash>.sock` / `antigravity.sock`, `*.identity.json`, `.antigravity-pending.lock`, `.antigravity-roles.json.lock`, `.antigravity-shadow.jsonl.lock`, `.antigravity-worker.start.lock`, `.legacy-projection.lock`, transient `.*.tmp` / `*.tmp`)",
+        owner=PACT_HOME,
+        mechanism="written by the Antigravity bridge (0600, symlinks refused); pending queue drained atomically on PreInvocation and PostInvocation; warm-worker socket/identity/start-lock and shared legacy-projection lock live here",
+        evidence="`adapters/antigravity_bridge.py`; `mcp/board_legacy.py`; `cli.py` doctor reads `antigravity-activation.json` and worker identity",
+    ),
+    ContractRow(
+        path="Antigravity plugin (host config)",
+        resolved_under="`$ANTIGRAVITY_CONFIG_DIR/plugins/pact` (default `~/.gemini/config/plugins/pact`; workspace `<project>/.agents/plugins/pact`)",
+        owner=HOST,
+        mechanism="`ANTIGRAVITY_CONFIG_DIR` PACT installer destination override (not read natively by `agy`, or `--antigravity-home` / `--scope workspace`); all skills copied as real files (zero external symlinks)",
+        evidence="`install/antigravity.py` (`resolve_antigravity_home`, `resolve_plugin_target`)",
+    ),
+    ContractRow(
+        path="Antigravity PACT board",
+        resolved_under="`PACT_HOME/antigravity/board/projects/<project-hash>/` (`state.json`, `state.lock`, transient `.state.*.tmp`) + `PACT_HOME/antigravity/` (`legacy-project.json`, `legacy.lock`)",
+        owner=PACT_HOME,
+        mechanism="domain-separated SHA-256 of the canonical project dir (`namespace='antigravity'`); strict 0700 dirs, 0600 files, O_NOFOLLOW/O_NONBLOCK, project-scoped flock, shared `.legacy-projection.lock`",
+        evidence="`test_antigravity_board.py` lifecycle, isolation, bridge-adoption, symlink, FIFO, and mode witnesses",
+    ),
+    ContractRow(
+        path="Antigravity canonical HANDOFF journal",
+        resolved_under="`PACT_HOME/antigravity/board/projects/<project-hash>/sessions/<safe-sid>-<12hex-sha256(sid)>/session-journal.jsonl`",
+        owner=PACT_HOME,
+        mechanism="state-lock-serialized canonical JSONL append through dir_fd/O_NOFOLLOW (`namespace='antigravity'`); event_id dedup recovers pending_journal after crashes",
+        evidence="`test_antigravity_board.py` canonical HANDOFF journal and harvest revision witnesses",
+    ),
 )
 
 #: Every VENDOR-HARDCODED row must name the compat class that covers it.
@@ -253,6 +287,7 @@ AUDITOR_ALLOWED_TOP: tuple[str, ...] = (
     "dsh",
     "pact-harness",
     "kimi-code",
+    "antigravity",
 )
 
 #: The home compat classes the auditor allows under claude-compat/home/.claude.
@@ -302,16 +337,22 @@ class Resolved:
 
 def _kind(path: Path) -> tuple[bool, str, str | None]:
     """Classify a path without following the final symlink for the kind."""
-    if path.is_symlink():
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False, "missing", None
+    except (OSError, ValueError):
+        return False, "unreadable", None
+    if stat.S_ISLNK(st.st_mode):
         try:
-            return True, "symlink", str(path.resolve())
-        except OSError:
+            return True, "symlink", str(_resolve_reject_eloop(path))
+        except (OSError, RuntimeError, ValueError):
             return True, "symlink", None
-    if path.is_file():
+    if stat.S_ISREG(st.st_mode):
         return True, "file", None
-    if path.is_dir():
+    if stat.S_ISDIR(st.st_mode):
         return True, "directory", None
-    return False, "missing", None
+    return True, "other", None
 
 
 def resolved_compat_writes(
@@ -328,13 +369,18 @@ def resolved_compat_writes(
     CLAUDE_PROJECT_DIR (or the cwd).
     """
     environ = os.environ if env is None else env
-    resolved_home = Path.home() if home is None else Path(home)
+    resolved_home = resolve_safe_home(env=environ, home=home)
     base = Path.cwd() if cwd is None else Path(cwd)
     project = _project_dir(environ, base, resolved_home)
-    test_memory_text = (environ.get("PACT_TEST_MEMORY_DIR") or "").strip()
+    raw_test_memory = environ.get("PACT_TEST_MEMORY_DIR")
+    test_memory_text = (
+        resolve_raw_env_override(raw_test_memory, "PACT_TEST_MEMORY_DIR")
+        if raw_test_memory is not None
+        else None
+    )
     memory_dir = (
-        _expand(test_memory_text, resolved_home)
-        if test_memory_text
+        expand_tilde_path_strict(test_memory_text, env=environ, home=resolved_home)
+        if test_memory_text is not None
         else resolve_memory_dir(home=resolved_home)
     )
     paths = {
@@ -355,17 +401,21 @@ def resolved_compat_writes(
 
 def _expand(value: str, home: Path) -> Path:
     """Expand ~ against the caller-supplied home, not the process environment."""
-    text = value.strip()
-    if text == "~":
-        return home
-    if text.startswith("~/"):
-        return home / text[2:]
-    return Path(text)
+    return expand_tilde_path_strict(value, home=home)
 
 
 def _project_dir(environ: Mapping[str, str], cwd: Path, home: Path) -> Path:
-    text = (environ.get("CLAUDE_PROJECT_DIR") or "").strip()
-    return _expand(text, home) if text else cwd
+    raw_project = environ.get("CLAUDE_PROJECT_DIR")
+    text = (
+        resolve_raw_env_override(raw_project, "CLAUDE_PROJECT_DIR")
+        if raw_project is not None
+        else None
+    )
+    return (
+        expand_tilde_path_strict(text, env=environ, home=home)
+        if text is not None
+        else cwd
+    )
 
 
 def resolve_row(
@@ -380,15 +430,21 @@ def resolve_row(
 
     Raises KeyError for an unknown row: the parity test resolves every row, so a
     row without a resolver is a contract the code cannot back.
+
+    Note: ``Antigravity plugin (host config)`` resolves the global host plugin
+    directory (``$ANTIGRAVITY_CONFIG_DIR/plugins/pact``); workspace-scoped
+    installs live under ``<project>/.agents/plugins/pact`` via
+    ``resolve_plugin_target(scope="workspace", target=...)``.
     """
     environ = os.environ if env is None else env
-    resolved_home = Path.home() if home is None else Path(home)
+    resolved_home = resolve_safe_home(env=environ, home=home)
     base = Path.cwd() if cwd is None else Path(cwd)
     state = Path(state_root)
-    # C7: one resolver for the HOST row, not a second copy of its rules.
+    # C7: one resolver per HOST row, not a second copy of its rules.
+    from .install.antigravity import PLUGIN_NAME as ANTIGRAVITY_PLUGIN_NAME
+    from .install.antigravity import resolve_antigravity_home
     from .install.dsh import resolve_dsh_home
 
-    dsh_home = resolve_dsh_home(env=environ, home=resolved_home)
     resolvers = {
         "sessions": lambda: (state / "pact-sessions",),
         "journal + session context": lambda: (state / "pact-sessions",),
@@ -418,7 +474,21 @@ def resolve_row(
             state / "kimi-code" / "board" / "projects",
         ),
         "xdg config root": lambda: (state / "config",),
-        "DSH profile (host config)": lambda: (dsh_home / "profiles",),
+        "DSH profile (host config)": lambda: (
+            resolve_dsh_home(env=environ, home=resolved_home) / "profiles",
+        ),
+        "antigravity bridge state": lambda: (state / "pact-harness",),
+        "Antigravity plugin (host config)": lambda: (
+            resolve_antigravity_home(env=environ, home=resolved_home)
+            / "plugins"
+            / ANTIGRAVITY_PLUGIN_NAME,
+        ),
+        "Antigravity PACT board": lambda: (
+            state / "antigravity" / "board" / "projects",
+        ),
+        "Antigravity canonical HANDOFF journal": lambda: (
+            state / "antigravity" / "board" / "projects",
+        ),
     }
     resolver = resolvers.get(row_id)
     if resolver is None:
@@ -450,11 +520,139 @@ def contract_payload(
 def _inside(path: Path, root: Path) -> bool:
     """Whether path resolves at or under root (used by the S2 containment checks)."""
     try:
-        resolved = Path(path).resolve()
-        anchor = Path(root).resolve()
-    except OSError:
+        resolved = _resolve_reject_eloop(Path(path))
+        anchor = _resolve_reject_eloop(Path(root))
+    except (OSError, RuntimeError, ValueError):
         return False
     return resolved == anchor or anchor in resolved.parents
+
+
+def _safe_resolve_str(path: Path) -> str:
+    """Resolve ``path`` for diagnostic formatting without crashing on symlink loops."""
+    try:
+        return str(_resolve_reject_eloop(path))
+    except (OSError, RuntimeError, ValueError):
+        return str(path)
+
+
+def _canonical_memory_problems(state: Path) -> tuple[list[str], bool]:
+    """Run the three HOME-independent canonical-memory checks in a single lstat pass.
+
+    Returns ``(problems, canonical_is_file)`` so :func:`contract_problems` can
+    reuse ``canonical_is_file`` for the four HOME-pinned compat checks without a
+    second ``lstat`` or duplicated inspection logic.
+    """
+    problems: list[str] = []
+    memory_dir = state / "memory"
+    canonical = memory_dir / "memory.db"
+    # S2: a symlinked canonical path puts the store outside PACT_HOME while the
+    # compat link still resolves, so equality alone would stay green.
+    memory_dir_unreadable = False
+    try:
+        memory_dir_is_sym = is_symlink_strict(memory_dir)
+    except (OSError, ValueError) as exc:
+        memory_dir_is_sym = False
+        memory_dir_unreadable = True
+        problems.append(
+            "memory_canonical_unreadable: cannot inspect canonical memory "
+            f"directory ({memory_dir}): {exc}"
+        )
+    if memory_dir_is_sym:
+        problems.append(
+            "memory_canonical_symlinked: the canonical memory directory is a "
+            f"symlink ({memory_dir}); the canonical store must live under PACT_HOME"
+        )
+
+    canonical_is_sym = False
+    canonical_is_file = False
+    if not memory_dir_unreadable:
+        try:
+            canonical_is_sym = is_symlink_strict(canonical)
+        except (OSError, ValueError) as exc:
+            problems.append(
+                "memory_canonical_unreadable: cannot inspect canonical store "
+                f"path ({canonical}): {exc}"
+            )
+        else:
+            if canonical_is_sym:
+                problems.append(
+                    "memory_canonical_symlinked: the canonical store path is a symlink "
+                    f"({canonical}); the canonical store must be a regular file"
+                )
+            else:
+                try:
+                    canonical_st = os.lstat(canonical)
+                except (FileNotFoundError, NotADirectoryError):
+                    canonical_st = None
+                except (OSError, ValueError) as exc:
+                    canonical_st = None
+                    problems.append(
+                        "memory_canonical_unreadable: cannot inspect canonical store "
+                        f"path ({canonical}): {exc}"
+                    )
+                if canonical_st is not None and stat.S_ISREG(canonical_st.st_mode):
+                    canonical_is_file = True
+
+    if canonical_is_file and not canonical_is_sym and not _inside(canonical, state):
+        problems.append(
+            "memory_canonical_outside_pact_home: the canonical store resolves "
+            f"outside PACT_HOME ({_safe_resolve_str(canonical)} is not under {_safe_resolve_str(state)})"
+        )
+    return problems, canonical_is_file
+
+
+def _test_memory_dir_problems(
+    state: Path | None, environ: Mapping[str, str]
+) -> list[str]:
+    """Validate ``PACT_TEST_MEMORY_DIR`` and enforce the D2 temp-root guard."""
+    raw_test_memory = environ.get("PACT_TEST_MEMORY_DIR")
+    test_memory_text = (
+        resolve_raw_env_override(raw_test_memory, "PACT_TEST_MEMORY_DIR")
+        if raw_test_memory is not None
+        else None
+    )
+    if test_memory_text is not None and state is not None and not is_temp_root(state):
+        return [
+            "test_memory_dir_outside_temp_root: PACT_TEST_MEMORY_DIR is a "
+            "test-only override and must be paired with a throwaway PACT_HOME "
+            f"under a temp root (resolved state root: {state})"
+        ]
+    return []
+
+
+def canonical_contract_problems(
+    *,
+    state_root: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Run the four HOME-independent state-contract checks (R115-SEC-L3).
+
+    Never resolves ``HOME``, allowing ``pact doctor`` to fail closed on
+    canonical-store tampering and ``PACT_TEST_MEMORY_DIR`` violations even when
+    ``HOME`` is unset or invalid:
+
+    1. ``memory_canonical_symlinked``: the canonical memory directory or store
+       is a symlink rather than living under PACT_HOME as a regular file.
+    2. ``memory_canonical_outside_pact_home``: the canonical store resolves
+       outside PACT_HOME.
+    3. ``memory_canonical_unreadable``: cannot inspect the canonical memory
+       directory or store (e.g. ``EACCES``/``ELOOP``).
+    4. ``test_memory_dir_outside_temp_root``: ``PACT_TEST_MEMORY_DIR`` is set
+       while the resolved state root is not a temp root (D2 test-only guard).
+
+    Raises ``ValueError`` when ``PACT_TEST_MEMORY_DIR`` is malformed. When
+    ``state_root`` is ``None``, canonical-store checks are skipped cleanly
+    without consulting ``HOME`` while ``PACT_TEST_MEMORY_DIR`` validation still
+    runs.
+    """
+    environ = os.environ if env is None else env
+    state = Path(state_root) if state_root is not None else None
+    problems: list[str] = []
+    if state is not None:
+        canonical_problems, _ = _canonical_memory_problems(state)
+        problems.extend(canonical_problems)
+    problems.extend(_test_memory_dir_problems(state, environ))
+    return problems
 
 
 def contract_problems(
@@ -464,71 +662,95 @@ def contract_problems(
     home: Path | None = None,
     cwd: Path | None = None,
 ) -> list[str]:
-    """The doctor errors the state contract owns (design 1.3 plus S2).
+    """The eight doctor errors the state contract owns (design 1.3 plus S2 / R112-SEC-N3).
 
-    1. A canonical store exists but the pinned path is not a symlink to it: a
-       migration switched the data file without the compat link (or drift).
-    2. The canonical path is a symlink, or resolves outside PACT_HOME, or the
-       pinned compat target resolves outside PACT_HOME (S2: a symlinked
-       PACT_HOME/memory would put the store outside the contract silently).
-    3. PACT_TEST_MEMORY_DIR is set while the resolved state root is not a temp
-       root: the D2 test-only override is being used as a production channel.
+    Shares its four HOME-independent checks (items 2, 3, 4, and 8) with
+    :func:`canonical_contract_problems` and adds the four HOME-pinned compat
+    checks (items 1, 5, 6, and 7):
+
+    1. ``memory_compat_symlink_missing``: a canonical store exists but the pinned
+       path is not a symlink to it (a migration switched the data file without
+       the compat link, or drift).
+    2. ``memory_canonical_symlinked``: the canonical memory directory or store
+       is a symlink rather than living under PACT_HOME as a regular file.
+    3. ``memory_canonical_outside_pact_home``: the canonical store resolves
+       outside PACT_HOME.
+    4. ``memory_canonical_unreadable``: cannot inspect the canonical memory
+       directory or store (e.g. ``EACCES``/``ELOOP``).
+    5. ``memory_compat_target_outside_pact_home``: the pinned compat symlink
+       resolves outside PACT_HOME.
+    6. ``memory_compat_target_missing``: the pinned compat symlink is dangling
+       because the canonical store is gone.
+    7. ``memory_compat_unreadable``: cannot inspect or resolve the pinned compat
+       symlink or its target (e.g. ``EACCES``/``ELOOP``).
+    8. ``test_memory_dir_outside_temp_root``: ``PACT_TEST_MEMORY_DIR`` is set
+       while the resolved state root is not a temp root (D2 test-only guard).
     """
     environ = os.environ if env is None else env
-    resolved_home = Path.home() if home is None else Path(home)
+    resolved_home = resolve_safe_home(env=environ, home=home)
     state = Path(state_root)
-    problems: list[str] = []
-    memory_dir = state / "memory"
-    canonical = memory_dir / "memory.db"
+    canonical = state / "memory" / "memory.db"
     pinned = resolve_memory_dir(home=resolved_home) / "memory.db"
-    # S2: a symlinked canonical path puts the store outside PACT_HOME while the
-    # compat link still resolves, so equality alone would stay green.
-    if memory_dir.is_symlink():
+    problems, canonical_is_file = _canonical_memory_problems(state)
+
+    try:
+        pinned_is_sym = is_symlink_strict(pinned)
+    except (OSError, ValueError) as exc:
         problems.append(
-            "memory_canonical_symlinked: the canonical memory directory is a "
-            f"symlink ({memory_dir}); the canonical store must live under PACT_HOME"
+            "memory_compat_unreadable: cannot inspect pinned compat path "
+            f"({pinned}): {exc}"
         )
-    if canonical.is_symlink():
-        problems.append(
-            "memory_canonical_symlinked: the canonical store path is a symlink "
-            f"({canonical}); the canonical store must be a regular file"
-        )
-    if canonical.is_file() and not canonical.is_symlink() and not _inside(canonical, state):
-        problems.append(
-            "memory_canonical_outside_pact_home: the canonical store resolves "
-            f"outside PACT_HOME ({canonical.resolve()} is not under {state.resolve()})"
-        )
-    if pinned.is_symlink():
-        try:
-            pinned_target = pinned.resolve()
-        except OSError:
-            pinned_target = None
-        if pinned_target is not None and not _inside(pinned_target, state):
-            problems.append(
-                "memory_compat_target_outside_pact_home: the pinned compat symlink "
-                f"resolves outside PACT_HOME ({pinned_target} is not under "
-                f"{state.resolve()})"
-            )
-        elif not pinned.exists():
-            problems.append(
-                "memory_compat_target_missing: the pinned compat symlink is "
-                f"dangling ({pinned} -> {pinned_target}); the canonical store is gone"
-            )
-        elif canonical.is_file() and pinned_target != canonical.resolve():
+    else:
+        if pinned_is_sym:
+            try:
+                pinned_target = _resolve_reject_eloop(pinned)
+            except (OSError, RuntimeError, ValueError) as exc:
+                problems.append(
+                    "memory_compat_unreadable: cannot resolve pinned compat symlink "
+                    f"({pinned}): {exc}"
+                )
+            else:
+                if not _inside(pinned_target, state):
+                    problems.append(
+                        "memory_compat_target_outside_pact_home: the pinned compat symlink "
+                        f"resolves outside PACT_HOME ({pinned_target} is not under "
+                        f"{_safe_resolve_str(state)})"
+                    )
+                else:
+                    pinned_target_exists = False
+                    pinned_target_err: Exception | None = None
+                    try:
+                        os.stat(pinned)
+                        pinned_target_exists = True
+                    except (FileNotFoundError, NotADirectoryError):
+                        pinned_target_exists = False
+                    except (OSError, ValueError) as exc:
+                        pinned_target_err = exc
+                    if pinned_target_err is not None:
+                        problems.append(
+                            "memory_compat_unreadable: cannot inspect pinned compat "
+                            f"target ({pinned} -> {pinned_target}): {pinned_target_err}"
+                        )
+                    elif not pinned_target_exists:
+                        problems.append(
+                            "memory_compat_target_missing: the pinned compat symlink is "
+                            f"dangling ({pinned} -> {pinned_target}); the canonical store is gone"
+                        )
+                    elif canonical_is_file:
+                        try:
+                            resolved_canonical = _resolve_reject_eloop(canonical)
+                        except (OSError, RuntimeError, ValueError):
+                            resolved_canonical = None
+                        if resolved_canonical is None or pinned_target != resolved_canonical:
+                            problems.append(
+                                "memory_compat_symlink_missing: the canonical store exists at "
+                                f"{canonical} but {pinned} does not resolve to it"
+                            )
+        elif canonical_is_file:
             problems.append(
                 "memory_compat_symlink_missing: the canonical store exists at "
-                f"{canonical} but {pinned} does not resolve to it"
+                f"{canonical} but {pinned} is not a symlink to it"
             )
-    elif canonical.is_file():
-        problems.append(
-            "memory_compat_symlink_missing: the canonical store exists at "
-            f"{canonical} but {pinned} is not a symlink to it"
-        )
-    test_memory_text = (environ.get("PACT_TEST_MEMORY_DIR") or "").strip()
-    if test_memory_text and not is_temp_root(state):
-        problems.append(
-            "test_memory_dir_outside_temp_root: PACT_TEST_MEMORY_DIR is a "
-            "test-only override and must be paired with a throwaway PACT_HOME "
-            f"under a temp root (resolved state root: {state})"
-        )
+
+    problems.extend(_test_memory_dir_problems(state, environ))
     return problems

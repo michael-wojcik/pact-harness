@@ -20,6 +20,11 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import PactHarnessError
+from ..paths import resolve_reject_eloop as _resolve_reject_eloop
+from .launch import (
+    MAX_HOOK_TIMEOUT_S,  # noqa: F401  # re-export: SSOT hook timeout cap from runtime.launch
+    validate_hook_timeout,
+)
 from .matchers import MatcherSyntaxError, matcher_matches, parse_matcher
 
 HOOKS_JSON_RELATIVE = Path("hooks/hooks.json")
@@ -104,11 +109,12 @@ def _parse_group(raw_group: Any, index: int) -> HookGroup:
         raw_timeout = raw_command.get("timeout")
         timeout_s: float | None = None
         if raw_timeout is not None:
-            if not isinstance(raw_timeout, (int, float)) or isinstance(raw_timeout, bool):
+            try:
+                timeout_s = validate_hook_timeout(raw_timeout)
+            except ValueError as exc:
                 raise RegistryError(
-                    f"hooks.json: group {index} command {command_index} timeout is not a number"
-                )
-            timeout_s = float(raw_timeout)
+                    f"hooks.json: group {index} command {command_index} timeout: {exc}"
+                ) from exc
         commands.append(
             HookCommand(
                 command=command,
@@ -183,10 +189,14 @@ class HookRegistry:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError as exc:
             raise RegistryError(f"hook registry missing: {path}") from exc
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise RegistryError(f"hook registry unreadable: {path}: {exc}") from exc
         if not isinstance(raw, dict) or not isinstance(raw.get("hooks"), dict):
             raise RegistryError(f"hook registry has no hooks object: {path}")
+        try:
+            resolved_plugin_root = _resolve_reject_eloop(plugin_root)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise RegistryError(f"plugin root cannot be resolved: {plugin_root}: {exc}") from exc
 
         registrations: list[HookRegistration] = []
         for event, raw_groups in raw["hooks"].items():
@@ -213,7 +223,26 @@ class HookRegistry:
                     relative = tail.split('"')[0].strip()
                     if not relative:
                         raise RegistryError(f"hook command names no script: {command.command!r}")
-                    script = (plugin_root / relative).resolve()
+                    if relative.startswith(("/", "\\")):
+                        raise RegistryError(
+                            f"hook command script path must be relative to plugin root: {command.command!r}"
+                        )
+                    if "\x00" in relative:
+                        raise RegistryError(
+                            f"hook command script path contains NUL byte: {command.command!r}"
+                        )
+                    try:
+                        script = _resolve_reject_eloop(plugin_root / relative)
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        raise RegistryError(
+                            f"hook command script path cannot be resolved: {command.command!r}: {exc}"
+                        ) from exc
+                    if script == resolved_plugin_root or not script.is_relative_to(
+                        resolved_plugin_root
+                    ):
+                        raise RegistryError(
+                            f"hook command script path escapes plugin root: {command.command!r}"
+                        )
                     registrations.append(
                         HookRegistration(
                             event=event,

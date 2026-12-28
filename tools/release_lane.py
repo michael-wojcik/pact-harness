@@ -30,6 +30,7 @@ import hashlib
 import http.client
 import inspect
 import io
+import ipaddress
 import json
 import math
 import os
@@ -181,7 +182,7 @@ def read_pyproject_version(path: Path) -> str:
 def read_json_version(path: Path, key: str = "version") -> str:
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise ReleaseError(f"cannot read JSON manifest at {path}: {exc}") from exc
     if not isinstance(data, dict) or key not in data:
         raise ReleaseError(f"{path} has no {key!r} field")
@@ -589,16 +590,20 @@ def _read_json_file(path: str | Path, what: str) -> Any:
         raise ReleaseError(f"cannot read {what} at {path}: {exc}") from exc
     try:
         return json.loads(raw)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise ReleaseError(f"{what} at {path} is not valid JSON: {exc}") from exc
 
 
 def _decode_json(body: bytes, what: str) -> Any:
+    """Decode UTF-8 JSON bytes into Python objects, raising permanent ReleaseError.
+
+    UnicodeDecodeError, JSON ValueError, and deeply nested RecursionError all fail closed.
+    """
     if not isinstance(body, (bytes, bytearray)):
         raise ReleaseError(f"{what} response body is not bytes")
     try:
         return json.loads(bytes(body).decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise ReleaseError(f"{what} is not valid JSON: {exc}") from exc
 
 
@@ -679,6 +684,9 @@ class HttpResponse:
 # allowance and outlive the request deadline.
 _REQUEST_HEADER_NAME_RE = re.compile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
 _RESERVED_REQUEST_HEADERS = frozenset({"host", "connection", "content-length", "transfer-encoding"})
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+MAX_HTTP_RESPONSE_BYTES = 16 * 1024 * 1024
+_MAX_HTTP_CHUNK_TRAILERS = 100
 
 
 def _clock_reading(clock_fn: Callable[[], float]) -> float:
@@ -838,8 +846,30 @@ def _wrap_deadline_tls(sock: Any, host: str, budget: _HttpBudget) -> Any:
         raise
 
 
-def _build_http_request(url: str, headers: Mapping[str, str] | None) -> tuple[str, int, bool, bytes]:
-    """Validate one direct-origin GET request; never trust header line breaks."""
+def _is_loopback_host(host: str) -> bool:
+    """Return True only for loopback hosts (localhost, 127.0.0.1, or canonical ::1)."""
+    normalized = host.strip().lower()
+    if normalized.startswith("[") and normalized.endswith("]"):
+        normalized = normalized[1:-1]
+    if normalized in _LOOPBACK_HOSTS:
+        return True
+    try:
+        address = ipaddress.ip_address(normalized)
+    except ValueError:
+        return False
+    return address == ipaddress.IPv4Address("127.0.0.1") or address == ipaddress.IPv6Address("::1")
+
+
+def _require_secure_auth_transport(scheme: str, host: str) -> None:
+    """Reject sending Authorization credentials over plaintext HTTP to non-loopback hosts."""
+    if scheme != "https" and not _is_loopback_host(host):
+        raise ReleaseError(
+            f"refusing to send Authorization header over plaintext HTTP to non-loopback host {host!r}"
+        )
+
+
+def _parse_http_url(url: str) -> tuple[urlparse.SplitResult, str, str, int | None]:
+    """Validate basic HTTP/HTTPS URL syntax, scheme, host, port, and absence of credentials."""
     if not isinstance(url, str) or not url or any(ord(char) <= 32 or ord(char) >= 127 for char in url):
         raise ReleaseError(f"invalid non-ASCII or control characters in HTTP URL: {url!r}")
     try:
@@ -853,6 +883,18 @@ def _build_http_request(url: str, headers: Mapping[str, str] | None) -> tuple[st
         raise ReleaseError(f"unsupported or invalid HTTP URL: {url!r}")
     if parts.username is not None or parts.password is not None:
         raise ReleaseError("credentials in an HTTP URL are not supported")
+    return parts, scheme, host, port
+
+
+def _validate_auth_url(url: str) -> None:
+    """Validate that a URL receiving Authorization credentials uses HTTPS or loopback HTTP."""
+    _, scheme, host, _ = _parse_http_url(url)
+    _require_secure_auth_transport(scheme, host)
+
+
+def _build_http_request(url: str, headers: Mapping[str, str] | None) -> tuple[str, int, bool, bytes]:
+    """Validate one direct-origin GET request; never trust header line breaks."""
+    parts, scheme, host, port = _parse_http_url(url)
     default_port = 443 if scheme == "https" else 80
     if port is None:
         port = default_port
@@ -892,6 +934,8 @@ def _build_http_request(url: str, headers: Mapping[str, str] | None) -> tuple[st
             if key in _RESERVED_REQUEST_HEADERS:
                 raise ReleaseError(f"caller cannot override HTTP transport header {raw_name!r}")
             merged[key] = (raw_name, raw_value)
+    if "authorization" in merged:
+        _require_secure_auth_transport(scheme, host)
     lines = [f"GET {target} HTTP/1.1", f"Host: {host_for_header}", "Connection: close"]
     lines.extend(f"{name}: {value}" for name, value in merged.values())
     return host, port, scheme == "https", ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1")
@@ -959,6 +1003,10 @@ def _validate_response_framing(response: Any, url: str, status: int) -> int | No
             raise ReleaseError(f"invalid Content-Length header from {url}: {content_lengths!r}") from exc
         if getattr(response, "chunked", None) is not False:
             raise ReleaseError(f"inconsistent Content-Length HTTP framing from {url}")
+        if length > MAX_HTTP_RESPONSE_BYTES:
+            raise ReleaseError(
+                f"HTTP response Content-Length from {url} exceeds the {MAX_HTTP_RESPONSE_BYTES} byte limit"
+            )
         return length
 
     if getattr(response, "chunked", False) is not False:
@@ -971,15 +1019,20 @@ def _read_bounded_body(
     budget: _HttpBudget,
     url: str,
     timeout: float,
+    *,
+    max_bytes: int | None = None,
 ) -> bytes:
-    """Read status-framed body chunks, checking the same deadline around each read."""
+    """Read status-framed body chunks, checking both deadline and byte cap around each read."""
+    limit = MAX_HTTP_RESPONSE_BYTES if max_bytes is None else max_bytes
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
+        raise ReleaseError("HTTP response byte limit must be a non-negative integer")
     fp = getattr(response, "fp", None)
     if fp is None:
         raise ReleaseError(f"HTTP response for {url} has no body stream")
 
-    def read_at_most(limit: int) -> bytes:
+    def read_at_most(read_limit: int) -> bytes:
         budget.remaining("response read")
-        chunk = fp.read1(limit)
+        chunk = fp.read1(read_limit)
         budget.remaining("response read")
         return chunk
 
@@ -996,6 +1049,7 @@ def _read_bounded_body(
                 raise ReleaseError(f"HTTP chunk framing line from {url} is too long")
 
     chunks: list[bytes] = []
+    total_bytes = 0
     if getattr(response, "chunked", False):
         while True:
             line = read_line()
@@ -1004,14 +1058,22 @@ def _read_bounded_body(
                 raise ReleaseError(f"invalid HTTP chunk size from {url}: {size_text!r}")
             size = int(size_text, 16)
             if size == 0:
+                trailer_lines = 0
                 while read_line() not in (b"\r\n", b"\n"):
-                    pass
+                    trailer_lines += 1
+                    if trailer_lines > _MAX_HTTP_CHUNK_TRAILERS:
+                        raise ReleaseError(f"too many HTTP chunk trailers from {url}")
                 break
+            if size > limit - total_bytes:
+                raise ReleaseError(f"HTTP response body from {url} exceeds the {limit} byte limit")
             remaining_in_chunk = size
             while remaining_in_chunk:
                 part = read_at_most(min(65536, remaining_in_chunk))
                 if not part:
                     raise http.client.IncompleteRead(b"".join(chunks), remaining_in_chunk)
+                total_bytes += len(part)
+                if total_bytes > limit:
+                    raise ReleaseError(f"HTTP response body from {url} exceeds the {limit} byte limit")
                 chunks.append(part)
                 remaining_in_chunk -= len(part)
             terminator = b""
@@ -1025,18 +1087,27 @@ def _read_bounded_body(
         return b"".join(chunks)
     length = getattr(response, "length", None)
     if isinstance(length, int) and not isinstance(length, bool):
+        if length > limit:
+            raise ReleaseError(f"HTTP response body from {url} exceeds the {limit} byte limit")
         remaining_in_body = max(0, length)
         while remaining_in_body:
             part = read_at_most(min(65536, remaining_in_body))
             if not part:
                 raise http.client.IncompleteRead(b"".join(chunks), remaining_in_body)
+            total_bytes += len(part)
+            if total_bytes > limit:
+                raise ReleaseError(f"HTTP response body from {url} exceeds the {limit} byte limit")
             chunks.append(part)
             remaining_in_body -= len(part)
         return b"".join(chunks)
     while True:
-        part = read_at_most(65536)
+        budget_left = limit - total_bytes
+        part = read_at_most(min(65536, budget_left + 1))
         if not part:
             return b"".join(chunks)
+        total_bytes += len(part)
+        if total_bytes > limit:
+            raise ReleaseError(f"HTTP response body from {url} exceeds the {limit} byte limit")
         chunks.append(part)
 
 
@@ -1059,13 +1130,23 @@ def http_get(
     timeout instead. A backwards or non-finite monotonic clock never extends
     the budget: high-water observations are retained and non-finite readings
     fail closed. Certificate verification failures are permanent errors, not
-    retryable transport failures. Malformed headers and ambiguous or
-    unsupported response framing are rejected before status classification so
-    the bounded reader always uses a validated framing. Transfer-Encoding on
-    an HTTP 204 response is permanently rejected before any body read. Residual: DNS
-    resolution and an OS call that ignores its socket timeout cannot be
-    preempted by synchronous Python. Connections are direct origin connections
-    (environment HTTP proxy variables are not used).
+    retryable transport failures. Sending an Authorization header over plaintext
+    http:// to a non-loopback host is permanently rejected with ReleaseError
+    (loopback hosts localhost, 127.0.0.1, and ::1 remain allowed for local
+    tests). Malformed headers and ambiguous or unsupported response framing are
+    rejected before status classification so the bounded reader always uses a
+    validated framing. Transfer-Encoding on an HTTP 204 response is permanently
+    rejected before any body read. Response sizes are capped at 16 MiB
+    (16,777,216 bytes, MAX_HTTP_RESPONSE_BYTES): Content-Length values above the
+    cap are rejected permanently with ReleaseError during framing validation
+    (including on non-2xx responses prior to status classification), and 2xx
+    Content-Length, chunked, and close-delimited body reads fail permanently
+    with ReleaseError when the cap or the 100 chunk-trailer limit
+    (_MAX_HTTP_CHUNK_TRAILERS) is exceeded; non-2xx responses with valid framing
+    return an empty body without reading body bytes. Residual: DNS resolution
+    and an OS call that ignores its socket timeout cannot be preempted by
+    synchronous Python. Connections are direct origin connections (environment
+    HTTP proxy variables are not used).
     """
     if (
         not isinstance(timeout, (int, float))
@@ -1101,7 +1182,21 @@ def http_get(
         reader = io.BufferedReader(_DeadlineSocketReader(sock, budget), buffer_size=8192)
         response = http.client.HTTPResponse(_BufferedResponseSocket(reader), method="GET")
         budget.remaining("response status and headers")
-        response.begin()
+        try:
+            response.begin()
+        except http.client.HTTPException as exc:
+            # Patched CPython 3.12 (RFC 9112 §6.3 backport) raises HTTPException
+            # inside response.begin() after status/headers are already populated
+            # whenever duplicate/comma Content-Length tokens differ lexically
+            # (e.g. "5" vs "0005") or genuinely conflict. Defer to our own
+            # fail-closed _validate_response_framing() so leading-zero numeric
+            # equals normalize and true conflicts become permanent ReleaseError.
+            if (
+                "conflicting Content-Length" not in str(exc)
+                or getattr(response, "headers", None) is None
+                or getattr(response, "status", None) is None
+            ):
+                raise
         # Check even for an immediately complete empty/error/redirect response:
         # receipt at or after the deadline is never a final classification.
         budget.remaining("response status and headers")
@@ -1437,7 +1532,7 @@ def pack_npm(
             raise ReleaseError("npm pack failed: " + (detail[-1] if detail else f"exit {proc.returncode}"))
         try:
             data = json.loads(proc.stdout)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise ReleaseError(f"npm pack output is not valid JSON: {exc}") from exc
         if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
             raise ReleaseError("npm pack output must be a one-element JSON array")
@@ -1598,8 +1693,11 @@ def fetch_github_release(
         or any(ord(char) < 0x21 or ord(char) > 0x7E for char in token)
     ):
         raise ReleaseError("GitHub token is missing or malformed")
+    if not isinstance(api_base, str) or not api_base.strip():
+        raise ReleaseError(f"invalid GitHub API base URL: {api_base!r}")
     getter = http_get_fn or http_get
     url = f"{api_base.rstrip('/')}/repos/{repository}/releases/tags/{tag}"
+    _validate_auth_url(url)
     response = getter(
         url,
         {

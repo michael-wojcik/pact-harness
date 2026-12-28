@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .. import CONTRACT_VERSION, __version__
-from ..adapters.registry import get_adapter
+from ..adapters.registry import get_adapter, normalize_adapter_id
+from ..capabilities import Capability
 from ..contract import EventV1
 from ..engine import EngineConfig, config_for, evaluate, registry_for
 from ..paths import find_harness_root, resolve_plugin_root, resolve_state_root
@@ -232,13 +233,36 @@ def _evaluate_event(event: EventV1, options: ToolOptions) -> dict[str, Any]:
     return envelope.to_dict()
 
 
-def _gate_event(arguments: Mapping[str, Any]) -> EventV1:
+_ADVISORY_GATE_BANNER = "Advisory only: this platform does not enforce PACT verdicts."
+_NATIVE_HOOKS_GATE_BANNER = (
+    "Advisory MCP pre-check: native platform hooks enforce active PACT gates on real tool invocations."
+)
+
+
+def _adapter_has_native_hooks(adapter_id: str | None) -> bool:
+    """Return True iff ``adapter_id`` resolves to an adapter with native tool-veto hooks."""
+    if not isinstance(adapter_id, str):
+        return False
+    try:
+        adapter = get_adapter(adapter_id)
+    except (KeyError, NotImplementedError):
+        return False
+    return adapter.capabilities.has(Capability.CONTROL_TOOL_VETO)
+
+
+def _gate_event(
+    arguments: Mapping[str, Any], adapter_id: str | None = None
+) -> EventV1:
     tool = arguments.get("tool")
     if not isinstance(tool, dict) or not isinstance(tool.get("canonical"), str):
         raise ValueError("tool.canonical is required")
     session = arguments.get("session") if isinstance(arguments.get("session"), dict) else {}
     cwd = str(session.get("cwd") or os.getcwd())
     actor = arguments.get("actor") if isinstance(arguments.get("actor"), dict) else {}
+    normalized_adapter = (
+        normalize_adapter_id(adapter_id) if isinstance(adapter_id, str) else ""
+    )
+    event_adapter = normalized_adapter or "mcp"
     seed = json.dumps([tool.get("canonical"), tool.get("input"), cwd], sort_keys=True, default=str)
     return EventV1.from_dict(
         {
@@ -246,7 +270,7 @@ def _gate_event(arguments: Mapping[str, Any]) -> EventV1:
             "id": _event_id(seed),
             "kind": "tool.pre",
             "at": _now(),
-            "adapter": "mcp",
+            "adapter": event_adapter,
             "session": {
                 "id": str(session.get("id") or "mcp-session"),
                 "cwd": cwd,
@@ -364,10 +388,15 @@ def call_tool(name: str, arguments: Mapping[str, Any] | None, options: ToolOptio
             envelope = _evaluate_event(EventV1.from_dict(dict(event)), resolved)
             return _text(json.dumps(envelope, indent=2, sort_keys=True))
         if name == "pact_gate":
-            envelope = _evaluate_event(_gate_event(args), resolved)
+            envelope = _evaluate_event(_gate_event(args, resolved.adapter_id), resolved)
             summary = _verdict(envelope)
+            banner = (
+                _NATIVE_HOOKS_GATE_BANNER
+                if _adapter_has_native_hooks(resolved.adapter_id)
+                else _ADVISORY_GATE_BANNER
+            )
             return _text(
-                f"{summary}\n\nAdvisory only: this platform does not enforce PACT verdicts.\n\n"
+                f"{summary}\n\n{banner}\n\n"
                 + json.dumps(envelope, indent=2, sort_keys=True)
             )
         return _text(f"unknown tool: {name}", is_error=True)

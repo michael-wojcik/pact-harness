@@ -72,15 +72,19 @@ def test_w_prose_1_the_compiled_dsh_playbook_has_no_warnings(playbook) -> None:
 
 def test_w_prose_1_declared_counts_match_an_independent_measurement() -> None:
     bodies = emitted_bodies(plugin_root())
-    for declaration in declarations_for("dsh"):
-        assert measure_prose(bodies, declaration.pattern) == declaration.expected_count, (
-            f"{declaration.pattern} pin drifted; re-declare it with the prose change"
-        )
+    for platform in ("dsh", "antigravity"):
+        decls = declarations_for(platform)
+        assert decls, f"expected prose declarations for {platform}"
+        for declaration in decls:
+            assert measure_prose(bodies, declaration.pattern) == declaration.expected_count, (
+                f"{platform} {declaration.pattern} pin drifted; re-declare it with the prose change"
+            )
 
 
 def test_w_prose_1_every_measured_token_has_a_dsh_declaration() -> None:
-    declared = {declaration.pattern for declaration in declarations_for("dsh")}
-    assert declared == set(PROSE_PATTERNS)
+    for platform in ("dsh", "antigravity"):
+        declared = {declaration.pattern for declaration in declarations_for(platform)}
+        assert declared == set(PROSE_PATTERNS), platform
 
 
 def test_the_pin_covers_personas_not_only_commands() -> None:

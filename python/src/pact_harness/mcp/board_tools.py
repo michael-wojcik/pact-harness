@@ -1,4 +1,16 @@
-"""Strict MCP schemas and dispatch for the executable PACT board."""
+"""Strict MCP schemas and dispatch for the executable PACT board.
+
+Location: python/src/pact_harness/mcp/board_tools.py
+Summary: Validates MCP tool arguments against strict JSON schemas and routes
+         board tool calls into the adapter-scoped Board namespace after
+         normalizing adapter aliases via ``normalize_adapter_id()``
+         (``"antigravity"`` for ``"antigravity"``; ``"kimi-code"`` for
+         ``"kimi-code"``, ``"mcp"`` including its ``"generic"`` alias, or
+         ``None``; raises ``BoardError("invalid_namespace", ...)`` for other
+         adapters).
+Used by: pact_harness.mcp.tools (TOOL_DEFINITIONS, call_tool),
+         pact_harness.mcp.server (board_supported_for_adapter, BOARD_TOOL_NAMES).
+"""
 
 from __future__ import annotations
 
@@ -7,8 +19,10 @@ import math
 from collections.abc import Mapping
 from typing import Any
 
+from ..adapters.registry import normalize_adapter_id
 from ..paths import resolve_state_root
 from .board import Board, BoardError
+from .board_journal import _scrub_json_surrogates
 
 _CONTEXT_PROPERTIES: dict[str, Any] = {
     "project_dir": {"type": "string", "minLength": 1},
@@ -292,7 +306,7 @@ def _validate_json(value: Any, path: str) -> None:
 
 
 def _result(payload: Mapping[str, Any], *, is_error: bool = False) -> dict[str, Any]:
-    structured = dict(payload)
+    structured = _scrub_json_surrogates(dict(payload))
     return {
         "content": [{"type": "text", "text": json.dumps(structured, indent=2, sort_keys=True, allow_nan=False)}],
         "structuredContent": structured,
@@ -304,16 +318,58 @@ def _error(code: str, message: str) -> dict[str, Any]:
     return _result({"error": {"code": code, "message": message}}, is_error=True)
 
 
+def _normalized_adapter_id(options: Any) -> Any:
+    adapter_id = getattr(options, "adapter_id", None)
+    if isinstance(adapter_id, str):
+        return normalize_adapter_id(adapter_id)
+    return adapter_id
+
+
 def _state_root(options: Any) -> Any:
     if options.state_root is not None:
         return options.state_root
-    return resolve_state_root(adapter=options.adapter_id).path
+    return resolve_state_root(adapter=_normalized_adapter_id(options)).path
+
+
+#: Explicit adapter-to-board-namespace table (keyed by canonical adapter ID
+#: after ``normalize_adapter_id()``). Generic MCP callers (``adapter_id`` of
+#: ``"mcp"``, its legacy ``"generic"`` alias, or ``None``) default to
+#: ``"kimi-code"`` for backwards compatibility with existing MCP and Kimi Code
+#: clients.
+_ADAPTER_BOARD_NAMESPACES: Mapping[str | None, str] = {
+    "antigravity": "antigravity",
+    "kimi-code": "kimi-code",
+    "mcp": "kimi-code",
+    None: "kimi-code",
+}
+
+
+def board_supported_for_adapter(adapter_id: str | None) -> bool:
+    """Return True iff ``adapter_id`` resolves to a supported MCP board namespace."""
+    canonical: Any = (
+        normalize_adapter_id(adapter_id) if isinstance(adapter_id, str) else adapter_id
+    )
+    return (canonical is None or isinstance(canonical, str)) and (
+        canonical in _ADAPTER_BOARD_NAMESPACES
+    )
+
+
+def _board_namespace(options: Any) -> str:
+    adapter_id = _normalized_adapter_id(options)
+    if not board_supported_for_adapter(adapter_id):
+        safe_adapter = _scrub_json_surrogates(adapter_id)
+        raise BoardError(
+            "invalid_namespace",
+            f"unsupported adapter for MCP board namespace: {safe_adapter!r}",
+        )
+    return _ADAPTER_BOARD_NAMESPACES[adapter_id]
 
 
 def call_board_tool(name: str, arguments: Mapping[str, Any], options: Any) -> dict[str, Any]:
     try:
+        namespace = _board_namespace(options)
         _validate(arguments, _SCHEMAS[name])
-        board = Board(_state_root(options))
+        board = Board(_state_root(options), namespace=namespace)
         if name == "pact_team_create":
             payload = board.create_team(
                 arguments["project_dir"],

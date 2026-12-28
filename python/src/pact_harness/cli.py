@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -34,33 +36,143 @@ from .capabilities import CapabilitySet, Tier
 from .errors import PactHarnessError, VendorError
 from .journal_lifecycle import scan_journals, session_journals
 from .paths import (
+    StateRoot,
+    expand_tilde_path_strict,  # noqa: F401  # re-export: monkeypatch seam for _validate_explicit_cli_path
     find_harness_root,
     plugin_dir,
     plugin_source,
+    read_dev_link,
     resolve_backlog_dir,
+    resolve_compat_root,
     resolve_kimi_code_home,
     resolve_memory_dir,
     resolve_plugin_root,
     resolve_python,
+    resolve_reject_eloop as _resolve_reject_eloop,
+    resolve_safe_home,
     resolve_state_root,
 )
-from .runtime.decode import sanitize_directive_text
 from .runtime.record_read import RecordReadError, read_regular_file
 from .runtime.registry import HookRegistry, RegistryError
 from .runtime.transport import warm_supported
 from .vendor import inspect_vendor, load_pin
 
-EXIT_OK = 0
-EXIT_PROBLEM = 1
-#: A command-line usage refusal (design §5 names exit 2 for a bad --gate value
-#: and for a profile with no managed block), distinct from a failed check.
-EXIT_USAGE = 2
+from .cli_antigravity import (  # noqa: F401 -- backwards-compatible re-exports
+    EXIT_OK,
+    EXIT_PROBLEM,
+    EXIT_USAGE,
+    _ANTIGRAVITY_ACTIVATION_FIELDS,
+    _ANTIGRAVITY_FLAT_HOOK_EVENTS,
+    _ANTIGRAVITY_GROUPED_HOOK_EVENTS,
+    _ANTIGRAVITY_HOOK_SAFE_PY_FLAGS,
+    _ANTIGRAVITY_HOOK_SHELL_OPS,
+    _ANTIGRAVITY_HOOK_SHIM_FLAGS,
+    _ANTIGRAVITY_MCP_ALLOWED_OPTIONS,
+    _ANTIGRAVITY_MCP_CONFIG_ALLOWED_ENV_KEYS,
+    _ANTIGRAVITY_MCP_PROBE_TIMEOUT_S,
+    _ANTIGRAVITY_MCP_SAFE_ENV_KEYS,
+    _ANTIGRAVITY_OS_ROOT_SYMLINKS,
+    _ANTIGRAVITY_PLUGIN_JSON_MAX_BYTES,
+    _ANTIGRAVITY_REQUIRED_HOOKS,
+    _ANTIGRAVITY_VALID_MODES,
+    _AntigravityPluginPaths,
+    _DIAGNOSTIC_CONTROL_RE,
+    _MAX_ACTIVATION_BYTES,
+    _NormalizedAntigravityInstallArgs,
+    _PATH_ANSI_ESCAPE_RE,
+    _RecordAntigravityHookFlag,
+    _UNSAFE_PATH_CONTROL_RE,
+    _ancestors_root_owned_and_unwritable,
+    _cmd_antigravity_hook,
+    _cmd_install_antigravity,
+    _cmd_uninstall_antigravity,
+    _command_references_hook_shim,
+    _doctor_antigravity_plugin,
+    _doctor_antigravity_plugin_with_paths,
+    _entry_exists_at,
+    _expand_antigravity_tokens,
+    _expand_cli_tilde_path,
+    _explicit_warm_socket_stale_findings,
+    _extract_mcp_arg_option,
+    _forge_display_text,
+    _forge_scrub_surrogates,
+    _format_whitespace_display,
+    _has_dot_segments,
+    _has_only_trusted_mount_symlinks,
+    _has_unsafe_hook_shell_syntax,
+    _has_unsafe_path_controls,
+    _is_antigravity_hook_help_request,
+    _is_plugin_hook_shim_token,
+    _is_trusted_parent_alias,
+    _lstat_non_symlink_dir,
+    _path_is_inside_untrusted,
+    _peek_antigravity_pinned_state_root,
+    _preflight_antigravity_install_args,
+    _preflight_antigravity_venv_state,
+    _probe_antigravity_mcp_server,
+    _read_antigravity_activation,
+    _read_plugin_json_nofollow,
+    _resolve_antigravity_default_socket,
+    _resolve_default_antigravity_plugin_root,
+    _resolve_validated_env_plugin_root,
+    _resolve_validated_state_root,
+    _sanitize_diagnostic_text,
+    _sanitize_path_display,
+    _sanitize_projected_value,
+    _scan_symlinks_at,
+    _trusted_pact_harness_src,
+    _validate_antigravity_cli_path,
+    _validate_antigravity_event_handlers,
+    _validate_antigravity_flat_hook_handler,
+    _validate_antigravity_grouped_hook_entry,
+    _validate_antigravity_mcp_args,
+    _validate_antigravity_mcp_command,
+    _validate_antigravity_mcp_cwd,
+    _validate_antigravity_mcp_env,
+    _validate_antigravity_parity_matrix,
+    _validate_antigravity_scope_args,
+    _validate_cli_state_root_flag,
+    _validate_explicit_cli_path,
+    _validate_hook_shim_command,
+    _validate_pact_home_env,
+    _validate_strict_dir_path,
+    _verify_antigravity_hook_shim_nofollow,
+    _verify_direct_hook_shim_executable_nofollow,
+)
 
 PASSTHROUGH_AGENT = "PACT:pact-orchestrator"
 
 _HARNESS_HELP_FLAGS = frozenset({"-h", "--help", "-V", "--version"})
 
 _SCHEMA_DIR = Path(__file__).resolve().parent / "contract" / "schema"
+
+_UNSET = object()
+_PATHS_RESOLVE_PLUGIN_ROOT = resolve_plugin_root
+
+
+def _safe_print(line: str, *, file: Any = None) -> None:
+    """Print ``line`` without crashing on strict-ASCII streams (R104-COD-N2)."""
+    try:
+        if file is None:
+            print(line)
+        else:
+            print(line, file=file)
+    except UnicodeEncodeError:
+        stream = sys.stdout if file is None else file
+        encoding = getattr(stream, "encoding", None) or "ascii"
+        try:
+            safe_line = line.encode(encoding, errors="replace").decode(encoding, errors="replace")
+        except LookupError:
+            safe_line = line.encode("ascii", errors="replace").decode("ascii")
+        if file is None:
+            print(safe_line)
+        else:
+            print(safe_line, file=file)
+
+
+def _has_lone_surrogate(value: str) -> bool:
+    """Return True when ``value`` contains a lone UTF-16 surrogate (U+D800..U+DFFF)."""
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in value)
 
 
 def capabilities_for(adapter: str) -> CapabilitySet:
@@ -90,7 +202,7 @@ def _launch_claude(
     """Exec the same command upstream's launcher runs, preserving usage."""
     executable = which("claude")
     if not executable:
-        print(
+        _safe_print(
             "pact: no subcommand given and no claude executable on PATH.\n"
             "Run pact --help for the harness commands.",
             file=sys.stderr,
@@ -105,7 +217,7 @@ def _emit(payload: Mapping[str, Any], *, as_json: bool, text: str) -> None:
     if as_json:
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
-        print(text)
+        _safe_print(text)
 
 
 def _cmd_version(args: argparse.Namespace) -> int:
@@ -116,7 +228,7 @@ def _cmd_version(args: argparse.Namespace) -> int:
             pin = load_pin(root)
             pin_text = f"v{pin.pact_version} ({pin.commit[:12]})"
         except VendorError as exc:
-            pin_text = f"unknown ({exc})"
+            pin_text = f"unknown ({_sanitize_diagnostic_text(str(exc), bound=240)})"
     payload = {
         "harness": __version__,
         "contract": CONTRACT_VERSION,
@@ -142,25 +254,48 @@ def _cmd_paths(args: argparse.Namespace) -> int:
     # Normalise before the state-root lookup and before printing: a legacy alias
     # must report the same shipped id that doctor and capabilities report.
     adapter = normalize_adapter_id(args.adapter or detect_adapter())
-    state = resolve_state_root(adapter=adapter)
-    root = find_harness_root()
-    plugin = resolve_plugin_root(harness_root=root)
-    cwd = Path.cwd()
+    try:
+        root = find_harness_root()
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(
+            f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+            file=sys.stderr,
+        )
+        return EXIT_PROBLEM
+    plugin, plugin_rc = _resolve_cli_plugin_root(
+        None, allow_missing=True, harness_root=root
+    )
+    if plugin_rc is not None:
+        return plugin_rc
+    try:
+        state = resolve_state_root(adapter=adapter)
+        source = plugin_source()
+        memory_dir = resolve_memory_dir()
+        backlog_dir = resolve_backlog_dir()
+        resolved_home = resolve_safe_home()
+        cwd = Path.cwd()
+        contract = contract_payload(
+            state_root=state.path, env=os.environ, home=resolved_home, cwd=cwd
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(
+            f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+            file=sys.stderr,
+        )
+        return EXIT_PROBLEM
     payload = {
         "adapter": adapter,
         "harness_root": str(root) if root else None,
         "plugin_root": str(plugin) if plugin else None,
-        "plugin_source": plugin_source(),
+        "plugin_source": source,
         "state_root": str(state.path),
         "state_root_source": state.source,
-        "memory_dir": str(resolve_memory_dir()),
-        "backlog_dir": str(resolve_backlog_dir()),
+        "memory_dir": str(memory_dir),
+        "backlog_dir": str(backlog_dir),
         "project_dir": str(cwd),
     }
     # P3 (G-11): the same state-contract payload the doctor reports.
-    payload.update(
-        contract_payload(state_root=state.path, env=os.environ, home=Path.home(), cwd=cwd)
-    )
+    payload.update(contract)
     compat_lines = "".join(
         f"  {class_id:13}: {entry['path']} ({entry['kind']})"
         + (f" -> {entry['target']}" if entry.get("target") else "")
@@ -224,21 +359,28 @@ def _schema_problems() -> list[str]:
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            problems.append(f"contract schema missing: {path}")
+            problems.append(
+                f"contract schema missing: {_sanitize_path_display(str(path), bound=512)}"
+            )
             continue
-        except (OSError, json.JSONDecodeError) as exc:
-            problems.append(f"contract schema unreadable: {path}: {exc}")
+        except (OSError, ValueError, RecursionError) as exc:
+            problems.append(
+                f"contract schema unreadable: {_sanitize_path_display(str(path), bound=512)}: "
+                f"{_sanitize_diagnostic_text(str(exc), bound=240)}"
+            )
             continue
         if raw.get("$id") != schema_id:
             problems.append(
-                f"contract schema {name} has $id {raw.get('$id')!r}, expected {schema_id!r}"
+                f"contract schema {name} has $id {_forge_display_text(repr(raw.get('$id')), bound=120)}, "
+                f"expected {schema_id!r}"
             )
     return problems
 
 
-def _agent_memory_root() -> Path:
+def _agent_memory_root(*, home: Path | None = None) -> Path:
     """The agent-memory root declared as P3 compat #4 (no contract amendment)."""
-    return Path.home() / ".claude" / "agent-memory"
+    resolved_home = home if home is not None else resolve_safe_home()
+    return resolved_home / ".claude" / "agent-memory"
 
 
 def _agent_memory_counts(root: Path) -> dict[str, Any]:
@@ -334,7 +476,7 @@ def _read_wake_ledger_file(path: Path, now: datetime, team: str) -> dict[str, An
                     continue
                 try:
                     record = json.loads(text)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     continue
                 if not isinstance(record, dict):
                     continue
@@ -468,20 +610,26 @@ def _task_mirror_report(state_root: Path) -> dict[str, Any]:
     teams: list[dict[str, str]] = []
 
     def classify(target: Path, label: str) -> str:
+        target_display = _sanitize_path_display(str(target), bound=512)
         try:
             # is_symlink() is the lstat-based check; it is False for an absent
             # path, so a dangling or planted link is still classified as a link.
             if target.is_symlink():
-                errors.append(f"task mirror {label} is a symlink, not a directory: {target}")
+                errors.append(
+                    f"task mirror {label} is a symlink, not a directory: {target_display}"
+                )
                 return "symlink"
             if not target.exists():
                 return "absent"
             if not target.is_dir():
-                errors.append(f"task mirror {label} is not a directory: {target}")
+                errors.append(f"task mirror {label} is not a directory: {target_display}")
                 return "not-a-directory"
             return "directory"
         except OSError as exc:
-            errors.append(f"task mirror {label} is not inspectable: {target}: {exc}")
+            errors.append(
+                f"task mirror {label} is not inspectable: {target_display}: "
+                f"{_sanitize_diagnostic_text(str(exc), bound=240)}"
+            )
             return "error"
 
     root_state = classify(tasks, "root")
@@ -489,11 +637,20 @@ def _task_mirror_report(state_root: Path) -> dict[str, Any]:
         try:
             children = sorted(tasks.iterdir())
         except OSError as exc:
-            errors.append(f"task mirror root is not readable: {tasks}: {exc}")
+            errors.append(
+                f"task mirror root is not readable: {_sanitize_path_display(str(tasks), bound=512)}: "
+                f"{_sanitize_diagnostic_text(str(exc), bound=240)}"
+            )
             children = []
         for child in children:
-            teams.append({"name": child.name, "state": classify(child, "team " + child.name)})
-    return {"path": str(tasks), "root": root_state, "teams": teams, "errors": errors}
+            safe_name = _sanitize_diagnostic_text(child.name, bound=240)
+            teams.append({"name": safe_name, "state": classify(child, "team " + safe_name)})
+    return {
+        "path": _sanitize_path_display(str(tasks), bound=512),
+        "root": root_state,
+        "teams": teams,
+        "errors": errors,
+    }
 
 
 def _lifecycle_report() -> dict[str, str]:
@@ -522,10 +679,10 @@ def _journal_report(state_root: Path) -> dict[str, object]:
         # A wholesale scan failure is a REPORTED condition, never a silent zero:
         # the summary entry and the strict flag both key on scanned=False, and the
         # bounded, single-line error text is carried so the failure is diagnosable.
-        detail = " ".join(str(exc).split())[:240]
-        error = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+        detail = _sanitize_diagnostic_text(str(exc), bound=240)
+        error = f"{type(exc).__name__}: {detail}" if detail.strip() else type(exc).__name__
         return {
-            "root": str(root),
+            "root": _sanitize_path_display(str(root), bound=512),
             "journals": 0,
             "anchored": 0,
             "unanchored": [],
@@ -547,7 +704,7 @@ def _journal_report(state_root: Path) -> dict[str, object]:
         ]
         findings_total += len(items)
     return {
-        "root": str(root),
+        "root": _sanitize_path_display(str(root), bound=512),
         "journals": scan.journals,
         "anchored": scan.anchored,
         "unanchored": list(scan.unanchored),
@@ -665,10 +822,12 @@ _GITHUB_REACHABILITY_ARGS = (
 def _github_probe_text(raw: str) -> str:
     """One clean bounded line: this text becomes a doctor warning, not a transcript.
 
-    Reuses the G-66 strip-then-bound primitive so a misbehaving gh cannot inject
-    terminal control sequences, and collapses newlines so the row stays one line.
+    Routes through ``_forge_display_text`` so lone surrogates, terminal control
+    sequences, weak bidi (U+061C/U+200E/U+200F), and zero-width characters
+    (U+200B/U+2060/U+FEFF) are stripped before bounding, and collapses newlines
+    so the row stays one line (R101-SEC-S3).
     """
-    return " ".join(sanitize_directive_text(raw, bound=240).split())
+    return _forge_display_text(raw, bound=240)
 
 
 def _github_probe(
@@ -764,25 +923,29 @@ def _github_readiness(
     with a GitHub auth phrase or a GitHub URL in the same message.
     """
     command = (gh_command or "").strip() or "gh"
+    safe_command = _sanitize_path_display(command, bound=512)
     resolved = shutil.which(command)
     if resolved is None:
         return {
             "state": "unavailable",
-            "command": command,
-            "reason": f"gh is not installed ({command!r} is not an executable on PATH)",
+            "command": safe_command,
+            "reason": (
+                "gh is not installed "
+                f"({_format_whitespace_display(command, bound=240)} is not an executable on PATH)"
+            ),
         }
 
     code, text, timed_out = _github_probe(resolved, ("auth", "status"), timeout_seconds)
     if timed_out:
         return {
             "state": "unreachable",
-            "command": command,
+            "command": safe_command,
             "reason": f"gh auth status timed out after {timeout_seconds:g}s",
         }
     if code is None:
         return {
             "state": "unavailable",
-            "command": command,
+            "command": safe_command,
             "reason": f"gh could not be executed: {text or 'no output'}",
         }
     if code != 0:
@@ -791,7 +954,7 @@ def _github_readiness(
         if verdict == "reachable":
             return {
                 "state": "unauthenticated",
-                "command": command,
+                "command": safe_command,
                 "reason": (
                     f"gh is not authenticated: {auth_text}; "
                     f"GitHub is reachable ({reach})"
@@ -800,7 +963,7 @@ def _github_readiness(
         if verdict == "unreachable":
             return {
                 "state": "unreachable",
-                "command": command,
+                "command": safe_command,
                 "reason": (
                     "gh auth failed and GitHub could not be reached: "
                     f"{reach}; auth output: {auth_text}"
@@ -809,7 +972,7 @@ def _github_readiness(
         if verdict == "unavailable":
             return {
                 "state": "unavailable",
-                "command": command,
+                "command": safe_command,
                 "reason": (
                     f"gh could not be executed for the reachability probe: {reach}; "
                     f"auth output: {auth_text}"
@@ -818,7 +981,7 @@ def _github_readiness(
         if verdict == "no-credentials":
             return {
                 "state": "unauthenticated",
-                "command": command,
+                "command": safe_command,
                 "reason": (
                     f"gh has no credentials: {auth_text}; "
                     "reachability was not tested"
@@ -826,7 +989,7 @@ def _github_readiness(
             }
         return {
             "state": "unreachable",
-            "command": command,
+            "command": safe_command,
             "reason": (
                 "gh auth failed and reachability is ambiguous: "
                 f"{reach}; treated as unreachable"
@@ -837,18 +1000,18 @@ def _github_readiness(
     if verdict == "unavailable":
         return {
             "state": "unavailable",
-            "command": command,
+            "command": safe_command,
             "reason": f"gh could not be executed for the readiness probe: {reach}",
         }
     if verdict != "reachable":
         return {
             "state": "unreachable",
-            "command": command,
+            "command": safe_command,
             "reason": f"gh api failed after a successful auth check: {reach}",
         }
     return {
         "state": "ready",
-        "command": command,
+        "command": safe_command,
         "reason": f"gh is authenticated and GitHub answered (rate limit {reach or 'ok'})",
     }
 
@@ -888,32 +1051,6 @@ FORGE_RECORD_MAX_BYTES = 64 * 1024
 FORGE_FUTURE_SKEW_SECONDS = 300
 #: The only record markers this doctor accepts.
 FORGE_RECORD_MARKERS = ("forge-readiness", 1, "dsh-bridge")
-
-
-def _forge_scrub_surrogates(text: str) -> str:
-    """Replace lone surrogates so a print can never raise UnicodeEncodeError."""
-    return "".join(
-        "\ufffd" if 0xD800 <= ord(char) <= 0xDFFF else char for char in text
-    )
-
-
-def _forge_display_text(raw: object, *, bound: int = 240) -> str:
-    """One sanitized, bounded display line of unparseable record text."""
-    if not isinstance(raw, str):
-        return ""
-    cleaned = sanitize_directive_text(raw, bound=bound)
-    # A JSON payload can carry a lone surrogate (U+D800..U+DFFF); stripping
-    # controls does not remove it, and printing it raises. Replace, never crash.
-    cleaned = _forge_scrub_surrogates(cleaned)
-    collapsed = " ".join(cleaned.split())
-    # The bound is the TOTAL: sanitize_directive_text may add a marker line,
-    # which must not push the display field past its nominal bound.
-    if len(collapsed) <= bound:
-        return collapsed
-    suffix = " [truncated]"
-    if bound <= len(suffix):
-        return collapsed[:bound]
-    return collapsed[: bound - len(suffix)] + suffix
 
 
 def _forge_clean_repository(raw: object) -> dict[str, str] | None:
@@ -1270,16 +1407,22 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     root = find_harness_root()
     pin_payload: dict[str, Any] | None = None
     vendor_payload: dict[str, Any] | None = None
-    plugin = resolve_plugin_root(harness_root=root)
+    plugin, plugin_env_err, _plugin_env_invalid = _resolve_validated_env_plugin_root(
+        harness_root=root
+    )
+    if plugin_env_err is not None:
+        errors.append(plugin_env_err)
     from .dev import git_dirty
 
-    source = plugin_source()
-    plugin_dirty = git_dirty(plugin) if plugin is not None else None
-    if source == "dev-link":
-        notes.append("plugin root is a development link; remove it with: pact dev unlink")
-    if plugin_dirty:
-        warnings.append("the tree in use has uncommitted changes (development link or PACT_PLUGIN_ROOT)")
-    registry_payload: dict[str, Any] | None = None
+    try:
+        source = plugin_source()
+    except (OSError, RuntimeError, ValueError):
+        raw_env_pr = os.environ.get("PACT_PLUGIN_ROOT") or ""
+        source = (
+            "env"
+            if raw_env_pr.strip() or any(ch != " " and ch.isspace() for ch in raw_env_pr)
+            else "vendored"
+        )
     if root is None:
         errors.append("harness root not found (no harness/pact-pin.json above this package)")
     else:
@@ -1288,33 +1431,33 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             pin_payload = pin.to_dict()
             vendor = inspect_vendor(root, pin)
             vendor_payload = vendor.to_dict()
+            if isinstance(vendor_payload.get("path"), str):
+                vendor_payload["path"] = _sanitize_path_display(
+                    vendor_payload["path"], bound=512
+                )
+            raw_vendor_problems = vendor_payload.get("problems")
+            if isinstance(raw_vendor_problems, (list, tuple)):
+                vendor_payload["problems"] = [
+                    _sanitize_diagnostic_text(str(problem), bound=512)
+                    for problem in raw_vendor_problems
+                ]
             if not vendor.exists:
-                errors.append(f"vendored PACT tree missing: {vendor.path}")
+                errors.append(
+                    f"vendored PACT tree missing: {_sanitize_path_display(str(vendor.path), bound=512)}"
+                )
             for problem in vendor.problems:
-                if "uncommitted changes" in problem:
-                    warnings.append(problem)
+                safe_problem = _sanitize_diagnostic_text(str(problem), bound=512)
+                if "uncommitted changes" in safe_problem:
+                    warnings.append(safe_problem)
                 else:
-                    errors.append(problem)
+                    errors.append(safe_problem)
         except VendorError as exc:
-            errors.append(str(exc))
-
-    if plugin is None:
-        errors.append("plugin root unresolved: no PACT_PLUGIN_ROOT and no vendored tree")
-    else:
-        try:
-            registry = HookRegistry.from_plugin_root(plugin)
-            registry_payload = {
-                "registrations": len(registry),
-                "events": len(registry.events),
-                "modules": len(registry.modules()),
-            }
-        except RegistryError as exc:
-            errors.append(str(exc))
+            errors.append(_sanitize_diagnostic_text(str(exc), bound=512))
 
     python = resolve_python()
     if python.runtime is None:
         considered = ", ".join(
-            f"{source}={result}" for source, _, result in python.considered
+            f"{py_source}={result}" for py_source, _, result in python.considered
         )
         errors.append(f"no Python >= 3.12 found (considered: {considered or 'none'})")
     elif not python.runtime.certified:
@@ -1322,19 +1465,165 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             f"Python {python.runtime.version_text} is above the certified 3.12; upstream CI does not cover it"
         )
 
-    state = resolve_state_root(adapter=adapter)
+    raw_cli_state_root = getattr(args, "state_root", None)
+    invalid_state_root_source = "--state-root"
+    cli_state_root, invalid_state_root_err, invalid_state_root_display = (
+        _validate_cli_state_root_flag(raw_cli_state_root)
+    )
+
+    effective_state: StateRoot | None = None
+    if invalid_state_root_err is None:
+        if cli_state_root is not None:
+            effective_state = StateRoot(path=cli_state_root, source="--state-root")
+        elif adapter == "antigravity":
+            pinned_state_root = _peek_antigravity_pinned_state_root(env=os.environ)
+            if pinned_state_root is not None:
+                effective_state = StateRoot(
+                    path=pinned_state_root, source="pact-config.json"
+                )
+            else:
+                resolved_sr, sr_err, sr_display, sr_source = _resolve_validated_state_root(
+                    adapter
+                )
+                if sr_err is not None or resolved_sr is None:
+                    invalid_state_root_display = sr_display
+                    invalid_state_root_source = sr_source
+                    invalid_state_root_err = (
+                        f"invalid_state_root: {sr_err or 'cannot resolve state root'}"
+                    )
+                else:
+                    effective_state = resolved_sr
+        else:
+            try:
+                effective_state = resolve_state_root(adapter=adapter)
+            except (OSError, RuntimeError, ValueError) as exc:
+                invalid_state_root_display = ""
+                invalid_state_root_source = "default"
+                invalid_state_root_err = (
+                    f"invalid_state_root: cannot resolve state root: {_sanitize_diagnostic_text(str(exc))}"
+                )
+
+    if invalid_state_root_err is not None or effective_state is None:
+        early_errors = [*errors, invalid_state_root_err or "invalid_state_root: unavailable"]
+        if args.json:
+            early_payload: dict[str, Any] = {
+                "harness": __version__,
+                "contract": CONTRACT_VERSION,
+                "adapter": adapter,
+                "adapter_implemented": implemented,
+                "available_adapters": list(available_adapters()),
+                "tier": tier.value,
+                "state_root": {
+                    "path": _sanitize_path_display(invalid_state_root_display, bound=512),
+                    "source": invalid_state_root_source,
+                },
+                "errors": early_errors,
+                "warnings": warnings,
+                "notes": notes,
+            }
+            if adapter == "antigravity":
+                early_payload["antigravity_plugin"] = None
+            print(json.dumps(early_payload, indent=2, sort_keys=True))
+        else:
+            _safe_print(f"pact: {early_errors[-1]}", file=sys.stderr)
+        return EXIT_PROBLEM
+
+    effective_state_root = effective_state.path
     kimi_code_payload: dict[str, Any] | None = None
     if adapter == "kimi-code":
         from .install.kimi_code import doctor_kimi_code
 
-        kimi_code_payload = doctor_kimi_code(
-            kimi_home=resolve_kimi_code_home(),
-            state_root=state.path,
+        try:
+            resolved_kimi_home = resolve_kimi_code_home()
+        except (OSError, RuntimeError, ValueError) as exc:
+            errors.append(
+                f"invalid_kimi_code_home: {_sanitize_diagnostic_text(str(exc), bound=240)}"
+            )
+        else:
+            kimi_code_payload = doctor_kimi_code(
+                kimi_home=resolved_kimi_home,
+                state_root=effective_state_root,
+                env=os.environ,
+            )
+            errors.extend(kimi_code_payload["errors"])
+            warnings.extend(kimi_code_payload["warnings"])
+            notes.extend(kimi_code_payload["notes"])
+
+    # R5-S3: resolve Antigravity plugin config (stateRoot, pluginRoot, warmSocket)
+    # BEFORE HookRegistry, modules, applicability, event_coverage, and matrix_registry
+    # so pact-config.json pluginRoot is honored uniformly with zero split-tree drift.
+    antigravity_plugin_payload: dict[str, Any] | None = None
+    effective_plugin_root = plugin
+    configured_warm_socket: Path | None = None
+    if adapter == "antigravity":
+        antigravity_plugin_payload, ag_paths = _doctor_antigravity_plugin_with_paths(
+            effective_state_root,
             env=os.environ,
+            explicit_state_root=cli_state_root is not None,
         )
-        errors.extend(kimi_code_payload["errors"])
-        warnings.extend(kimi_code_payload["warnings"])
-        notes.extend(kimi_code_payload["notes"])
+        if (
+            cli_state_root is None
+            and ag_paths.config_state_root is not None
+            and ag_paths.effective_state_root == ag_paths.config_state_root
+        ):
+            effective_state = StateRoot(
+                path=ag_paths.effective_state_root, source="pact-config.json"
+            )
+        elif ag_paths.effective_state_root != effective_state.path:
+            effective_state = StateRoot(
+                path=ag_paths.effective_state_root, source=effective_state.source
+            )
+        effective_state_root = effective_state.path
+        if (
+            ag_paths.config_plugin_root is not None
+            and (ag_paths.config_plugin_root / "hooks" / "hooks.json").is_file()
+        ):
+            effective_plugin_root = ag_paths.config_plugin_root
+            try:
+                changed_plugin = (
+                    plugin is None or effective_plugin_root.resolve() != plugin.resolve()
+                )
+            except (OSError, RuntimeError, ValueError):
+                changed_plugin = plugin is None or effective_plugin_root != plugin
+            if changed_plugin:
+                source = "pact-config.json"
+        if ag_paths.config_warm_socket is not None:
+            configured_warm_socket = ag_paths.config_warm_socket
+            antigravity_plugin_payload["warm_socket"] = _sanitize_path_display(
+                str(configured_warm_socket), bound=512
+            )
+        else:
+            antigravity_plugin_payload["warm_socket"] = _sanitize_path_display(
+                str(
+                    _resolve_antigravity_default_socket(
+                        effective_state_root, effective_plugin_root
+                    )
+                ),
+                bound=512,
+            )
+        errors.extend(antigravity_plugin_payload["errors"])
+        warnings.extend(antigravity_plugin_payload["warnings"])
+        notes.extend(antigravity_plugin_payload["notes"])
+
+    plugin_dirty = git_dirty(effective_plugin_root) if effective_plugin_root is not None else None
+    if source == "dev-link":
+        notes.append("plugin root is a development link; remove it with: pact dev unlink")
+    if plugin_dirty:
+        warnings.append("the tree in use has uncommitted changes (development link or PACT_PLUGIN_ROOT)")
+    registry: HookRegistry | None = None
+    registry_payload: dict[str, Any] | None = None
+    if effective_plugin_root is None:
+        errors.append("plugin root unresolved: no PACT_PLUGIN_ROOT and no vendored tree")
+    else:
+        try:
+            registry = HookRegistry.from_plugin_root(effective_plugin_root)
+            registry_payload = {
+                "registrations": len(registry),
+                "events": len(registry.events),
+                "modules": len(registry.modules()),
+            }
+        except RegistryError as exc:
+            errors.append(_sanitize_diagnostic_text(str(exc), bound=512))
 
     # ALERT fix: a warm worker that outlived its plugin tree still caches the
     # old imports and registry, so report live workers whose identity differs
@@ -1342,7 +1631,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     # root only, and the digest covers hooks/** only; both limits are stated in
     # the payload so a reader is not misled by the check's coverage.
     worker_identity_payload: dict[str, Any] | None = None
-    if adapter == "dsh" and plugin is not None:
+    if adapter in {"dsh", "antigravity"} and effective_plugin_root is not None:
         from .runtime.worker_identity import (
             TreeUnstableError,
             stale_worker_findings,
@@ -1355,12 +1644,27 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             "limit": worker_identity_limit(),
         }
         try:
-            worker_findings = stale_worker_findings(state.path, plugin)
-        except (OSError, TreeUnstableError) as exc:
+            worker_findings = [
+                _sanitize_diagnostic_text(item, bound=512)
+                for item in stale_worker_findings(
+                    effective_state_root, effective_plugin_root
+                )
+            ]
+            if configured_warm_socket is not None:
+                extra_findings = _explicit_warm_socket_stale_findings(
+                    configured_warm_socket,
+                    effective_plugin_root,
+                    effective_state_root,
+                )
+                for item in extra_findings:
+                    if item not in worker_findings:
+                        worker_findings.append(item)
+        except (OSError, RuntimeError, ValueError, TreeUnstableError) as exc:
             # An unreadable tree is a finding, never a crash: the identity is
             # exactly what cannot be trusted, and the doctor must say so.
-            worker_identity_payload["unreadable"] = str(exc)
-            warnings.append(f"worker_identity_unreadable: {exc}")
+            safe_exc = _sanitize_diagnostic_text(str(exc), bound=240)
+            worker_identity_payload["unreadable"] = safe_exc
+            warnings.append(f"worker_identity_unreadable: {safe_exc}")
         else:
             worker_identity_payload["findings"] = worker_findings
             warnings.extend(worker_findings)
@@ -1368,7 +1672,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     # G-61: the journal lifecycle block is PACT-generic state (every adapter).
     # Findings aggregate into exactly ONE warning entry by default; the strict
     # flag promotes findings and unreadable journals to errors (exit 1).
-    journal_payload = _journal_report(state.path)
+    journal_payload = _journal_report(effective_state_root)
     journal_entry = _journal_summary_entry(journal_payload)
     if journal_entry is not None:
         journal_findings = (
@@ -1386,14 +1690,14 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     # bridge will refuse every read and write through it.
     mirror_payload: dict[str, Any] | None = None
     if adapter == "dsh":
-        mirror_payload = _task_mirror_report(state.path)
+        mirror_payload = _task_mirror_report(effective_state.path)
         errors.extend(mirror_payload["errors"])
 
     modules_payload: list[dict[str, object]] | None = None
-    if plugin is not None:
+    if effective_plugin_root is not None:
         try:
             modules: dict[str, dict[str, object]] = {}
-            for registration in HookRegistry.from_plugin_root(plugin).registrations:
+            for registration in HookRegistry.from_plugin_root(effective_plugin_root).registrations:
                 entry = modules.setdefault(
                     registration.hook,
                     {"hook": registration.hook, "registrations": 0, "events": [], "async": False},
@@ -1408,12 +1712,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             modules_payload = None
 
     applicability_payload: list[dict[str, object]] | None = None
-    if plugin is not None and implemented:
+    if effective_plugin_root is not None and implemented:
         try:
             from .capabilities import applicability_for
 
             applicability_payload = [
-                row.to_dict() for row in applicability_for(plugin, declared)
+                row.to_dict() for row in applicability_for(effective_plugin_root, declared)
             ]
         except PactHarnessError:
             applicability_payload = None
@@ -1421,36 +1725,61 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     adapter_definition = get_adapter(adapter) if implemented else None
     tool_catalog_declaration = getattr(adapter_definition, "tool_catalog", None)
     claim_declaration = getattr(adapter_definition, "claim_matrix", None)
-    conformance_enabled = implemented and adapter in {"dsh", "kimi-code"}
+    conformance_enabled = implemented and adapter in {"dsh", "kimi-code", "antigravity"}
 
     event_coverage_payload: dict[str, object] | None = None
-    if adapter in {"dsh", "kimi-code"} and root is not None and plugin is not None:
+    if adapter in {"dsh", "kimi-code", "antigravity"} and effective_plugin_root is not None:
         from .conformance.coverage import (
             CoverageError,
             bridge_inventory_paths,
             evaluate_coverage,
+            read_antigravity_inventory,
             read_bridge_inventory,
             read_kimi_bridge_inventory,
             summarize,
         )
 
-        try:
-            if adapter == "dsh":
-                events_js, tools_js = bridge_inventory_paths(root)
-                inventory = read_bridge_inventory(events_js, tools_js)
-            else:
-                inventory = read_kimi_bridge_inventory(root)
-            report = evaluate_coverage(plugin, adapter, inventory)
-        except (CoverageError, PactHarnessError) as exc:
-            if adapter == "dsh":
-                warnings.append(f"event coverage unavailable: {exc}")
-            else:
-                errors.append(f"event_coverage_load_failed: {exc}")
+        if adapter in {"dsh", "kimi-code"}:
+            if root is not None:
+                try:
+                    if adapter == "dsh":
+                        events_js, tools_js = bridge_inventory_paths(root)
+                        inventory = read_bridge_inventory(events_js, tools_js)
+                    else:
+                        inventory = read_kimi_bridge_inventory(root)
+                    report = evaluate_coverage(effective_plugin_root, adapter, inventory)
+                except (CoverageError, PactHarnessError) as exc:
+                    safe_exc = _sanitize_diagnostic_text(str(exc), bound=512)
+                    if adapter == "dsh":
+                        # An installed wheel need not ship adapters/dsh, and node may be
+                        # absent: the evidence is unreadable, not the platform broken. One
+                        # warning keeps the doctor usable while saying the check did not run.
+                        warnings.append(f"event coverage unavailable: {safe_exc}")
+                    else:
+                        errors.append(f"event_coverage_load_failed: {safe_exc}")
+                else:
+                    event_coverage_payload = summarize(report)
+                    for declaration in report.unsupported:
+                        warnings.append(declaration.warning)
+                    for tool_declaration in report.unsupported_tools:
+                        warnings.append(tool_declaration.warning)
+                    errors.extend(report.failures)
         else:
-            event_coverage_payload = summarize(report)
-            for declaration in report.unsupported:
-                warnings.append(declaration.warning)
-            errors.extend(report.failures)
+            try:
+                report = evaluate_coverage(
+                    effective_plugin_root, adapter, read_antigravity_inventory()
+                )
+            except (CoverageError, PactHarnessError) as exc:
+                errors.append(
+                    f"event_coverage_load_failed: {_sanitize_diagnostic_text(str(exc), bound=512)}"
+                )
+            else:
+                event_coverage_payload = summarize(report)
+                for declaration in report.unsupported:
+                    warnings.append(declaration.warning)
+                for tool_declaration in report.unsupported_tools:
+                    warnings.append(tool_declaration.warning)
+                errors.extend(report.failures)
 
     matrix_obj: Any = None
     matrix_error: str | None = None
@@ -1469,18 +1798,27 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 )
                 matrix_obj = load_matrix(matrix_path)
             except GateMatrixError as exc:
-                matrix_error = str(exc)
-                errors.append(f"gate_matrix_load_failed: {exc}")
+                matrix_error = _sanitize_diagnostic_text(str(exc), bound=512)
+                errors.append(f"gate_matrix_load_failed: {matrix_error}")
 
     activation_payload: dict[str, object] | None = None
     activation_error: str | None = None
-    activation_path = state.path / "pact-harness" / "dsh-activation.json"
-    if adapter == "dsh" and activation_path.is_file():
-        try:
-            loaded = json.loads(activation_path.read_text(encoding="utf-8"))
-            activation_payload = loaded if isinstance(loaded, dict) else {"unreadable": True}
-        except (OSError, ValueError) as exc:
-            activation_error = f"cannot read {activation_path}: {exc}"
+    if adapter == "antigravity":
+        activation_payload, activation_error, activation_errors = _read_antigravity_activation(
+            effective_state_root
+        )
+        errors.extend(activation_errors)
+    elif adapter == "dsh":
+        activation_path = effective_state.path / "pact-harness" / "dsh-activation.json"
+        if activation_path.is_file():
+            try:
+                loaded = json.loads(activation_path.read_text(encoding="utf-8"))
+                activation_payload = loaded if isinstance(loaded, dict) else {"unreadable": True}
+            except (OSError, ValueError) as exc:
+                activation_error = (
+                    f"cannot read {_sanitize_path_display(str(activation_path), bound=512)}: "
+                    f"{_sanitize_diagnostic_text(str(exc), bound=240)}"
+                )
     elif adapter == "kimi-code" and isinstance(kimi_code_payload, dict):
         managed_gates = kimi_code_payload.get("gates")
         if isinstance(managed_gates, dict) and managed_gates.get("mode") in {"shadow", "enforce"}:
@@ -1490,7 +1828,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             }
 
     profile_settings: Mapping[str, Any] | None = None
-    if matrix_obj is not None:
+    if matrix_obj is not None and adapter == "dsh":
         from .install.dsh import resolve_dsh_home
         from .install.modes import find_profile_targets, read_profile_table
 
@@ -1515,6 +1853,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             )
     if adapter == "kimi-code" and isinstance(activation_payload, dict):
         profile_settings = {"mode": activation_payload.get("mode")}
+    elif (
+        adapter == "antigravity"
+        and isinstance(antigravity_plugin_payload, dict)
+        and isinstance(antigravity_plugin_payload.get("profile_settings"), Mapping)
+    ):
+        profile_settings = antigravity_plugin_payload["profile_settings"]
 
     gates_payload: dict[str, object] | None = None
     if matrix_obj is not None:
@@ -1523,6 +1867,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
         emitted_kinds: list[str] | None = None
         emitted_hooks: dict[str, str] | None = None
+        unsupported_manifest_events: list[str] | None = None
+        unsupported_tool_names: list[str] | None = None
         if event_coverage_payload:
             emitted_value = event_coverage_payload.get("emitted")
             if isinstance(emitted_value, list):
@@ -1532,14 +1878,28 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     if isinstance(item, dict)
                 ]
                 emitted_hooks = {
-                    str(item.get("kind")): str(item.get("dsh_hook"))
+                    str(item.get("kind")): str(item.get("dsh_hook") or item.get("host_hook") or "")
                     for item in emitted_value
                     if isinstance(item, dict) and item.get("kind")
                 }
+            unsupported_value = event_coverage_payload.get("unsupported")
+            if isinstance(unsupported_value, list):
+                unsupported_manifest_events = [
+                    str(item.get("manifest"))
+                    for item in unsupported_value
+                    if isinstance(item, dict) and isinstance(item.get("manifest"), str)
+                ]
+            unsupported_tools_value = event_coverage_payload.get("unsupported_tools")
+            if isinstance(unsupported_tools_value, list):
+                unsupported_tool_names = [
+                    str(item.get("tool"))
+                    for item in unsupported_tools_value
+                    if isinstance(item, dict) and isinstance(item.get("tool"), str)
+                ]
         matrix_registry: HookRegistry | None = None
-        if plugin is not None:
+        if effective_plugin_root is not None:
             try:
-                matrix_registry = HookRegistry.from_plugin_root(plugin)
+                matrix_registry = HookRegistry.from_plugin_root(effective_plugin_root)
             except RegistryError:
                 matrix_registry = None
         gate_env = dict(os.environ)
@@ -1562,6 +1922,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             activation=activation_payload,
             env=gate_env,
             adapter_id=adapter,
+            unsupported_events=unsupported_manifest_events,
+            unsupported_tools=unsupported_tool_names,
         )
         gates_payload = summarize_gates(gates_report)
         errors.extend(gates_report.failures)
@@ -1580,12 +1942,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 catalog_file = root / catalog_file
             live_tools: list[str] | None = None
             live_scope: str | None = None
+            live_channel: str | None = None
+            live_drift_is_error = False
             if adapter == "dsh" and isinstance(activation_payload, dict):
                 capture_names, scope_value = _dsh_tool_capture(activation_payload)
                 if isinstance(capture_names, list):
                     live_tools = [str(name) for name in capture_names]
                     live_scope = scope_value if isinstance(scope_value, str) else None
-            elif isinstance(kimi_code_payload, dict):
+            elif adapter == "kimi-code" and isinstance(kimi_code_payload, dict):
+                live_channel = "bridge"
+                live_drift_is_error = True
                 tools_record = kimi_code_payload.get("tool_claims")
                 if isinstance(tools_record, dict) and isinstance(tools_record.get("tools"), list):
                     live_tools = [
@@ -1593,6 +1959,19 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                         for name in tools_record["tools"]
                         if isinstance(name, str)
                     ]
+            elif (
+                adapter == "antigravity"
+                and isinstance(antigravity_plugin_payload, dict)
+                and antigravity_plugin_payload.get("mcp_enabled") is True
+                and isinstance(antigravity_plugin_payload.get("live_mcp_tools"), list)
+            ):
+                live_channel = "bridge"
+                live_drift_is_error = True
+                live_tools = [
+                    str(name)
+                    for name in antigravity_plugin_payload["live_mcp_tools"]
+                    if isinstance(name, str)
+                ]
             observed_tools = (
                 event_coverage_payload.get("native_tools")
                 if isinstance(event_coverage_payload, dict)
@@ -1611,14 +1990,15 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     live_scope=live_scope,
                     adapter_id=adapter,
                     observed_tools=observed_names,
-                    live_channel="bridge" if adapter == "kimi-code" else None,
-                    live_drift_is_error=adapter == "kimi-code",
+                    live_channel=live_channel,
+                    live_drift_is_error=live_drift_is_error,
                 )
             except ToolCatalogError as exc:
+                safe_exc = _sanitize_diagnostic_text(str(exc), bound=512)
                 if adapter == "dsh":
-                    warnings.append(f"tool catalog unavailable: {exc}")
+                    warnings.append(f"tool catalog unavailable: {safe_exc}")
                 else:
-                    errors.append(f"tool_catalog_load_failed: {exc}")
+                    errors.append(f"tool_catalog_load_failed: {safe_exc}")
             else:
                 tool_catalog_payload = summarize_catalog(catalog_report)
                 errors.extend(catalog_report.failures)
@@ -1653,7 +2033,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 except (OSError, UnicodeDecodeError):
                     unsupported_doc = ""
                     warnings.append(
-                        f"claim matrix unsupported declaration unavailable: {unsupported_file}"
+                        "claim matrix unsupported declaration unavailable: "
+                        f"{_sanitize_path_display(str(unsupported_file), bound=512)}"
                     )
                 claim_report = evaluate_claim_matrix(
                     claim_payload,
@@ -1666,14 +2047,25 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     ).relative_to(root),
                 )
             except ClaimMatrixError as exc:
+                safe_exc = _sanitize_diagnostic_text(str(exc), bound=512)
                 if adapter == "dsh":
-                    warnings.append(f"claim matrix unavailable: {exc}")
+                    warnings.append(f"claim matrix unavailable: {safe_exc}")
                 else:
-                    errors.append(f"claim_matrix_load_failed: {exc}")
+                    errors.append(f"claim_matrix_load_failed: {safe_exc}")
             else:
                 claim_matrix_payload = summarize_claims(claim_report)
                 errors.extend(claim_report.failures)
                 warnings.extend(claim_report.warnings)
+
+    parity_matrix_payload: dict[str, object] | None = None
+    if adapter == "antigravity" and conformance_enabled and root is not None:
+        parity_matrix_payload, parity_errors = _validate_antigravity_parity_matrix(
+            root,
+            registry=registry,
+            plugin_root=effective_plugin_root,
+            allow_resolve_plugin_root=False,
+        )
+        errors.extend(parity_errors)
 
     bundles_payload: dict[str, object] | None = None
     if adapter == "dsh":
@@ -1708,30 +2100,128 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             _dsh_task_tool_readiness_errors(adapter_definition, activation_payload)
         )
 
-    memory = resolve_memory_dir()
-    if not memory.is_dir():
+    doctor_home: Path | None
+    doctor_home_err: str | None = None
+    try:
+        doctor_home = resolve_safe_home()
+    except (OSError, RuntimeError, ValueError) as exc:
+        doctor_home = None
+        doctor_home_err = _sanitize_diagnostic_text(str(exc))
+
+    if doctor_home is None:
+        memory_display: str | None = None
         notes.append(
-            f"memory directory not created yet: {memory} (upstream creates it on first memory use)"
+            "memory directory unavailable: cannot resolve home directory: "
+            f"{doctor_home_err or 'invalid HOME'}"
         )
+    else:
+        try:
+            memory = resolve_memory_dir(home=doctor_home)
+        except (OSError, RuntimeError, ValueError) as exc:
+            memory_display = None
+            notes.append(
+                "memory directory unavailable: cannot resolve home directory: "
+                f"{_sanitize_diagnostic_text(str(exc))}"
+            )
+        else:
+            memory_display = _sanitize_path_display(str(memory), bound=512)
+            try:
+                memory_exists = memory.is_dir()
+            except (OSError, ValueError):
+                memory_exists = False
+            if not memory_exists:
+                notes.append(
+                    f"memory directory not created yet: {memory_display} "
+                    "(upstream creates it on first memory use)"
+                )
 
-    from .state_contract import contract_payload, contract_problems
-
-    contract = contract_payload(
-        state_root=state.path, env=os.environ, home=Path.home(), cwd=Path.cwd()
+    from .state_contract import (
+        CONTRACT,
+        CONTRACT_ARTIFACT,
+        canonical_contract_problems,
+        contract_payload,
+        contract_problems,
     )
-    errors.extend(
-        contract_problems(
-            state_root=state.path, env=os.environ, home=Path.home(), cwd=Path.cwd()
+
+    def _fallback_contract() -> dict[str, Any]:
+        return {
+            "compat_root": str(resolve_compat_root(effective_state.path)),
+            "compat_writes": {},
+            "state_contract": [row.to_dict() for row in CONTRACT],
+            "contract_artifact": CONTRACT_ARTIFACT,
+        }
+
+    if doctor_home is None:
+        notes.append(
+            "state contract home-pinned checks skipped: cannot resolve home directory: "
+            f"{doctor_home_err or 'invalid HOME'}"
         )
-    )
+        contract = _fallback_contract()
+        # R115-SEC-L3: HOME-independent checks (canonical memory store integrity and
+        # PACT_TEST_MEMORY_DIR guard) must still run and fail closed even when HOME is invalid.
+        try:
+            contract_issues = canonical_contract_problems(
+                state_root=effective_state.path,
+                env=os.environ,
+            )
+        except (PactHarnessError, OSError, RuntimeError, ValueError) as exc:
+            contract_issues = []
+            errors.append(
+                f"state_contract_error: {_sanitize_diagnostic_text(str(exc), bound=240)}"
+            )
+    else:
+        doctor_cwd: Path | None = None
+        try:
+            doctor_cwd = Path.cwd()
+            contract = contract_payload(
+                state_root=effective_state.path,
+                env=os.environ,
+                home=doctor_home,
+                cwd=doctor_cwd,
+            )
+        except PactHarnessError as exc:
+            contract = _fallback_contract()
+            errors.append(
+                f"state_contract_error: {_sanitize_diagnostic_text(str(exc), bound=240)}"
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            contract = _fallback_contract()
+            notes.append(
+                "state contract checks skipped: compat_writes unavailable: "
+                f"{_sanitize_diagnostic_text(str(exc), bound=240)}"
+            )
+
+        # COLD-R114-S1: contract_problems() is independent of cwd / CLAUDE_PROJECT_DIR;
+        # always run it and fail closed into errors rather than downgrading to a note.
+        try:
+            contract_issues = contract_problems(
+                state_root=effective_state.path,
+                env=os.environ,
+                home=doctor_home,
+                cwd=doctor_cwd,
+            )
+        except (PactHarnessError, OSError, RuntimeError, ValueError) as exc:
+            contract_issues = []
+            errors.append(
+                f"state_contract_error: {_sanitize_diagnostic_text(str(exc), bound=240)}"
+            )
+    errors.extend(_sanitize_path_display(item, bound=512) for item in contract_issues)
 
     # The lifecycle/wake-ledger/agent-memory block is DSH-specific (its strings
     # describe DSH's platform reality); other adapters report null there.
     if adapter == "dsh":
         lifecycle = _lifecycle_report()
-        agent_memory_root = _agent_memory_root()
-        agent_memory = _agent_memory_counts(agent_memory_root)
-        wake_ledger = _wake_ledger_report(state.path)
+        if doctor_home is not None:
+            agent_memory_root = _agent_memory_root(home=doctor_home)
+            agent_memory = _agent_memory_counts(agent_memory_root)
+        else:
+            agent_memory_root = None
+            agent_memory = None
+            notes.append(
+                "agent memory unavailable: cannot resolve home directory: "
+                f"{doctor_home_err or 'invalid HOME'}"
+            )
+        wake_ledger = _wake_ledger_report(effective_state.path)
     else:
         lifecycle = None
         agent_memory_root = None
@@ -1745,10 +2235,24 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     # no bridge decision may consult it, and the adapter still never calls
     # forge). A non-ready state adds exactly one warning; ready leaves the
     # doctor green. PACT_GH overrides the command path for the tests' fake gh.
-    github = _github_readiness(
-        (os.environ.get("PACT_GH") or "").strip() or "gh",
-        timeout_seconds=GITHUB_READINESS_TIMEOUT_SECONDS,
-    )
+    # Under an invalid HOME without an explicit PACT_GH stub, skip spawning
+    # system `gh` so Go's os.UserHomeDir() never creates relative `.local/state/gh`
+    # files inside CWD (R53-A-S1).
+    gh_override = (os.environ.get("PACT_GH") or "").strip()
+    if doctor_home is None and not gh_override:
+        github = {
+            "state": "unavailable",
+            "command": "gh",
+            "reason": (
+                "cannot resolve home directory: "
+                f"{_sanitize_diagnostic_text(doctor_home_err or 'invalid HOME', bound=240)}"
+            ),
+        }
+    else:
+        github = _github_readiness(
+            gh_override or "gh",
+            timeout_seconds=GITHUB_READINESS_TIMEOUT_SECONDS,
+        )
     if github["state"] != "ready":
         warnings.append(f"github readiness: {github['state']} -- {github['reason']}")
 
@@ -1759,7 +2263,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     # decision consults it; this row is the whole consumer.
     forge: dict[str, Any] | None = None
     if adapter == "dsh":
-        forge = _forge_readiness(state.path / "pact-harness" / "forge-readiness.json")
+        forge = _forge_readiness(effective_state.path / "pact-harness" / "forge-readiness.json")
         if forge["status"] in ("unauthenticated", "unavailable", "unknown", "stale"):
             warnings.append(f"forge readiness: {forge['status']} -- {forge['reason']}")
 
@@ -1775,6 +2279,57 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     f"adapter {adapter!r} is {tier.value}, below the required {required.value}"
                 )
 
+    state_root_payload = effective_state.to_dict()
+    if isinstance(state_root_payload.get("path"), str):
+        state_root_payload["path"] = _sanitize_path_display(
+            state_root_payload["path"], bound=512
+        )
+    compat_root_display = _sanitize_path_display(
+        str(contract["compat_root"]), bound=512
+    )
+    compat_writes_display: dict[str, dict[str, Any]] = {}
+    for class_id, entry in contract["compat_writes"].items():
+        if isinstance(entry, dict):
+            clean_entry = dict(entry)
+            if isinstance(clean_entry.get("path"), str):
+                clean_entry["path"] = _sanitize_path_display(
+                    clean_entry["path"], bound=512
+                )
+            if isinstance(clean_entry.get("target"), str):
+                clean_entry["target"] = _sanitize_path_display(
+                    clean_entry["target"], bound=512
+                )
+            compat_writes_display[class_id] = clean_entry
+        else:
+            compat_writes_display[class_id] = entry
+    if doctor_home is None:
+        backlog_display: str | None = None
+    else:
+        try:
+            backlog_display = _sanitize_path_display(
+                str(resolve_backlog_dir(home=doctor_home)), bound=512
+            )
+        except (OSError, RuntimeError, ValueError):
+            backlog_display = None
+    plugin_root_display = (
+        _sanitize_path_display(str(effective_plugin_root), bound=512)
+        if effective_plugin_root is not None
+        else None
+    )
+    agent_memory_root_display = (
+        _sanitize_path_display(str(agent_memory_root), bound=512)
+        if agent_memory_root is not None
+        else None
+    )
+
+    python_payload: dict[str, Any] | None = None
+    if python.runtime is not None:
+        python_payload = dict(python.runtime.to_dict())
+        if isinstance(python_payload.get("executable"), str):
+            python_payload["executable"] = _sanitize_path_display(
+                python_payload["executable"], bound=512
+            )
+
     payload = {
         "harness": __version__,
         "contract": CONTRACT_VERSION,
@@ -1783,12 +2338,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "available_adapters": list(available_adapters()),
         "tier": tier.value,
         "capabilities": list(declared.sorted_names()),
-        "python": python.runtime.to_dict() if python.runtime else None,
-        "state_root": state.to_dict(),
-        "memory_dir": str(memory),
-        "backlog_dir": str(resolve_backlog_dir()),
-        "compat_root": contract["compat_root"],
-        "compat_writes": contract["compat_writes"],
+        "python": python_payload,
+        "state_root": state_root_payload,
+        "memory_dir": memory_display,
+        "backlog_dir": backlog_display,
+        "compat_root": compat_root_display,
+        "compat_writes": compat_writes_display,
         "state_contract": contract["state_contract"],
         "contract_artifact": contract["contract_artifact"],
         "lifecycle": lifecycle,
@@ -1797,9 +2352,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "github_readiness": github,
         "task_mirror": mirror_payload,
         "worker_identity": worker_identity_payload,
-        "agent_memory_root": str(agent_memory_root) if agent_memory_root is not None else None,
+        "agent_memory_root": agent_memory_root_display,
         "agent_memory": agent_memory,
-        "plugin_root": str(plugin) if plugin else None,
+        "plugin_root": plugin_root_display,
         "plugin_source": source,
         "plugin_dirty": plugin_dirty,
         "pin": pin_payload,
@@ -1810,6 +2365,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "event_coverage": event_coverage_payload,
         "tool_catalog": tool_catalog_payload,
         "claim_matrix": claim_matrix_payload,
+        "parity_matrix": parity_matrix_payload,
         "bundles": bundles_payload,
         "gates": gates_payload,
         "gate_matrix_error": matrix_error,
@@ -1825,43 +2381,49 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "warnings": warnings,
         "notes": notes,
     }
+    if adapter == "antigravity":
+        payload["antigravity_plugin"] = antigravity_plugin_payload
     if forge is not None:
         payload["forge_readiness"] = forge
 
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
-        print(f"pact-harness doctor  {__version__} (contract v{CONTRACT_VERSION})")
+        _safe_print(f"pact-harness doctor  {__version__} (contract v{CONTRACT_VERSION})")
         label = adapter if implemented else f"{adapter} (not implemented in this build)"
-        print(f"adapter      : {label}")
-        print(f"tier         : {tier.value}")
+        _safe_print(f"adapter      : {label}")
+        _safe_print(f"tier         : {tier.value}")
         runtime = python.runtime
         if runtime:
             note = "" if runtime.certified else " (uncertified; upstream certifies 3.12)"
-            print(f"python       : {runtime.version_text} at {runtime.executable} via {runtime.source}{note}")
+            _safe_print(
+                f"python       : {runtime.version_text} at "
+                f"{_sanitize_path_display(str(runtime.executable), bound=512)} "
+                f"via {runtime.source}{note}"
+            )
         else:
-            print("python       : none resolved")
-        print(f"state root   : {state.path} ({state.source})")
-        print(f"memory       : {memory} (upstream-pinned)")
-        print(f"compat root  : {contract['compat_root']}")
-        print(
+            _safe_print("python       : none resolved")
+        _safe_print(f"state root   : {state_root_payload['path']} ({effective_state.source})")
+        _safe_print(f"memory       : {memory_display or 'unavailable'} (upstream-pinned)")
+        _safe_print(f"compat root  : {compat_root_display}")
+        _safe_print(
             f"state contract: {contract['contract_artifact']} "
             f"({len(contract['state_contract'])} rows, "
-            f"{len(contract['compat_writes'])} compat writes)"
+            f"{len(compat_writes_display)} compat writes)"
         )
         owners: dict[str, int] = {}
         for row in contract["state_contract"]:
             owner_name = str(row["owner"])
             owners[owner_name] = owners.get(owner_name, 0) + 1
-        print("  owners       : " + ", ".join(f"{name} {count}" for name, count in sorted(owners.items())))
-        for class_id, entry in contract["compat_writes"].items():
+        _safe_print("  owners       : " + ", ".join(f"{name} {count}" for name, count in sorted(owners.items())))
+        for class_id, entry in compat_writes_display.items():
             target = f" -> {entry['target']}" if entry.get("target") else ""
-            print(f"  compat {class_id:13}: {entry['path']} ({entry['kind']}){target}")
+            _safe_print(f"  compat {class_id:13}: {entry['path']} ({entry['kind']}){target}")
         source_suffix = "" if source == "vendored" else f" ({source})"
         dirty_suffix = ", dirty" if plugin_dirty else ""
-        print(f"plugin root  : {plugin}{source_suffix}{dirty_suffix}")
+        _safe_print(f"plugin root  : {plugin_root_display}{source_suffix}{dirty_suffix}")
         if registry_payload:
-            print(
+            _safe_print(
                 "hook registry: "
                 f"{registry_payload['registrations']} registrations, "
                 f"{registry_payload['events']} events, "
@@ -1873,20 +2435,40 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 action = str(row.get("applies"))
                 counts[action] = counts.get(action, 0) + 1
             summary = ", ".join(f"{value} {name}" for name, value in sorted(counts.items()))
-            print(f"applicability: {summary}")
+            _safe_print(f"applicability: {summary}")
         if event_coverage_payload:
             reachable = event_coverage_payload["reachable"]
             registrations = event_coverage_payload["registrations"]
-            unsupported = len(event_coverage_payload["unsupported"])
-            print(
+            declared_unsupported = event_coverage_payload.get("declared_unsupported")
+            if not isinstance(declared_unsupported, int):
+                coverage_rows = event_coverage_payload.get("rows")
+                if isinstance(coverage_rows, list):
+                    declared_unsupported = sum(
+                        1
+                        for row in coverage_rows
+                        if isinstance(row, dict)
+                        and row.get("verdict") == "DECLARE-UNSUPPORTED"
+                    )
+                else:
+                    declared_unsupported = 0
+            unsupported_events = event_coverage_payload.get("unsupported", [])
+            unsupported_tools = event_coverage_payload.get("unsupported_tools", [])
+            event_count = len(unsupported_events) if isinstance(unsupported_events, list) else 0
+            tool_count = len(unsupported_tools) if isinstance(unsupported_tools, list) else 0
+            breakdown = (
+                f" ({event_count} events, {tool_count} tools)"
+                if tool_count
+                else ""
+            )
+            _safe_print(
                 "event coverage: "
                 f"{reachable}/{registrations} registrations reachable, "
-                f"{unsupported} declared unsupported"
+                f"{declared_unsupported} declared unsupported{breakdown}"
             )
         if adapter == "dsh" and lifecycle is not None:
-            print(f"lifecycle    : {lifecycle['stop']}")
-            print(f"               {lifecycle['wake']}")
-            print(f"               {lifecycle['precompact']}; {lifecycle['compact']}")
+            _safe_print(f"lifecycle    : {lifecycle['stop']}")
+            _safe_print(f"               {lifecycle['wake']}")
+            _safe_print(f"               {lifecycle['precompact']}; {lifecycle['compact']}")
             ledger = payload["wake_ledger"]
             teams_text = ", ".join(
                 f"{entry['team'] or 'legacy'}={entry['unconfirmed_count']}"
@@ -1898,53 +2480,62 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 age = latest.get("age_seconds")
                 age_text = f"{age}s" if isinstance(age, int) else "unknown age"
                 per_team = f"; teams: {teams_text}" if teams_text else ""
-                print(
+                _safe_print(
                     f"wake ledger  : {ledger['path']} "
                     f"({len(ledger['ledgers'])} ledger(s), "
                     f"{ledger['unconfirmed_count']} unconfirmed, latest to={latest['to']} "
                     f"age={age_text}{per_team})"
                 )
             else:
-                print(
+                _safe_print(
                     f"wake ledger  : {ledger['path']} "
                     f"({len(ledger['ledgers'])} ledger(s), 0 unconfirmed)"
                 )
             stale = ledger["stale_unconfirmed"]
             if stale:
                 oldest = max(stale, key=lambda row: row.get("age_seconds") or 0)
-                print(
+                _safe_print(
                     f"wake stale   : {len(stale)} unconfirmed wake(s) older than "
                     f"{_WAKE_STALE_SECONDS}s — oldest to={oldest['to']} "
                     f"team={oldest.get('team') or 'legacy'} "
                     f"age={oldest.get('age_seconds')}s (warning, not an error)"
                 )
             memory_counts = payload["agent_memory"]
-            print(
-                f"agent memory : {payload['agent_memory_root']} "
-                f"({memory_counts['agents']} agent(s), {memory_counts['with_memory_index']} with MEMORY.md)"
-            )
+            if isinstance(memory_counts, dict):
+                _safe_print(
+                    f"agent memory : {payload['agent_memory_root']} "
+                    f"({memory_counts['agents']} agent(s), {memory_counts['with_memory_index']} with MEMORY.md)"
+                )
+            else:
+                _safe_print("agent memory : unavailable (cannot resolve home directory)")
             if mirror_payload is not None:
-                print(
-                    f"task mirror  : {mirror_payload['path']} "
+                _safe_print(
+                    f"task mirror  : {_sanitize_path_display(str(mirror_payload['path']), bound=512)} "
                     f"(root {mirror_payload['root']}, {len(mirror_payload['teams'])} team dir(s))"
                 )
                 for team in mirror_payload["teams"]:
                     if team["state"] != "directory":
-                        print(f"  team {team['name']}: {team['state']}")
+                        _safe_print(
+                            f"  team {_sanitize_diagnostic_text(str(team['name']), bound=240)}: "
+                            f"{team['state']}"
+                        )
         journal_text = payload["journal"]
         if isinstance(journal_text, dict):
             unreadable_rows = journal_text["unreadable"]
             unreadable_count = len(unreadable_rows) if isinstance(unreadable_rows, list) else 0
-            scan_error = str(journal_text.get("scan_error") or "").strip()
+            scan_error = _sanitize_diagnostic_text(
+                str(journal_text.get("scan_error") or "").strip(), bound=240
+            )
             if journal_text["scanned"]:
                 scan_suffix = ""
             elif scan_error:
                 scan_suffix = f"; scan failed: {scan_error}"
             else:
                 scan_suffix = "; scan failed"
-            print(
+            _safe_print(
                 "journal      : "
-                f"{journal_text['root']} ({journal_text['journals']} journal(s), "
+                f"{_sanitize_path_display(str(journal_text['root']), bound=512)} "
+                f"({journal_text['journals']} journal(s), "
                 f"{journal_text['anchored']} anchored, "
                 f"{journal_text['findings_total']} finding(s), "
                 f"{journal_text['malformed_lines']} malformed line(s), "
@@ -1953,7 +2544,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         if tool_catalog_payload:
             catalog_summary = tool_catalog_payload["summary"]
             if isinstance(catalog_summary, dict):
-                print(
+                _safe_print(
                     "tool catalog : "
                     f"{catalog_summary['declared']} declared "
                     f"({catalog_summary['observed']} observed), "
@@ -1963,28 +2554,35 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 )
                 alias_payload = tool_catalog_payload.get("aliases")
                 alias_rows = alias_payload if isinstance(alias_payload, list) else []
-                alias_names = ", ".join(
-                    f"{row.get('native')} -> {row.get('canonical')}"
-                    for row in alias_rows
-                    if isinstance(row, dict)
-                )
-                print(
-                    "tool aliases : "
-                    f"{len(alias_rows)} declared ({alias_names or 'none'}); "
-                    "static export agreement only, live validation unavailable"
-                )
+                if adapter == "dsh" or alias_rows:
+                    alias_names = ", ".join(
+                        f"{row.get('native')} -> {row.get('canonical')}"
+                        for row in alias_rows
+                        if isinstance(row, dict)
+                    )
+                    _safe_print(
+                        "tool aliases : "
+                        f"{len(alias_rows)} declared ({alias_names or 'none'}); "
+                        "static export agreement only, live validation unavailable"
+                    )
         if gates_payload:
             gate_rows = gates_payload["rows"]
             enforced_rows = gates_payload["enforced"]
             gate_count = len(matrix_obj.gates()) if matrix_obj is not None else 0
             policy_count = len(matrix_obj.policies()) if matrix_obj is not None else 0
-            print(
+            raw_source = gates_payload.get("source")
+            display_source = (
+                "pact-config.json"
+                if adapter == "antigravity" and raw_source == "profile"
+                else raw_source
+            )
+            _safe_print(
                 "gate matrix : "
                 f"{len(gate_rows) if isinstance(gate_rows, list) else 0} controls "
                 f"({gate_count} gates + {policy_count} policies), "
                 f"{len(enforced_rows) if isinstance(enforced_rows, list) else 0} enforced, "
                 f"{gates_payload['ineligible']} ineligible "
-                f"(global mode source: {gates_payload.get('source')})"
+                f"(global mode source: {display_source})"
             )
             if isinstance(gate_rows, list):
                 for row in gate_rows:
@@ -1996,7 +2594,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                         if isinstance(evidence, list)
                         else ""
                     )
-                    print(
+                    _safe_print(
                         f"  {str(row.get('gate', '')):28} {str(row.get('mode', '')):7} "
                         f"parity {str(row.get('parity', '')):8} {evidence_text}"
                     )
@@ -2018,7 +2616,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                         f"{profile.get('profile')} @ {profile.get('dshVersion')}, "
                         f"{profile.get('captureScope')} capture"
                     )
-                print(
+                _safe_print(
                     "claim matrix : "
                     f"{claim_summary['rows']} rows "
                     f"({claim_summary['claimed']} claimed, "
@@ -2031,43 +2629,88 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 for row in claim_rows:
                     if not isinstance(row, dict):
                         continue
-                    print(
+                    _safe_print(
                         f"  {str(row.get('capability', '')):28} "
                         f"{str(row.get('rung', ''))} "
                         f"{str(row.get('evidenceClass', ''))} "
                         f"{str(row.get('status', ''))}"
                     )
         if modules_payload:
-            print(f"hook modules : {len(modules_payload)}")
-            if activation_payload:
-                print(
-                    "activation   : "
-                    f"mode {activation_payload.get('mode')} at {activation_payload.get('activatedAt')}"
+            _safe_print(f"hook modules : {len(modules_payload)}")
+            if activation_payload is not None:
+                if activation_payload:
+                    mode_text = _forge_display_text(
+                        str(activation_payload.get("mode")), bound=64
+                    )
+                    at_text = _forge_display_text(
+                        str(activation_payload.get("activatedAt")), bound=80
+                    )
+                    _safe_print(f"activation   : mode {mode_text} at {at_text}")
+                else:
+                    _safe_print("activation   : recorded (no allowlisted fields)")
+            elif activation_error:
+                _safe_print(
+                    f"activation   : error ({_sanitize_diagnostic_text(activation_error, bound=240)})"
                 )
             else:
-                print("activation   : none recorded for this adapter")
+                _safe_print("activation   : none recorded for this adapter")
+        if antigravity_plugin_payload is not None:
+            plugin_dir_text = _sanitize_path_display(
+                str(antigravity_plugin_payload.get("plugin_dir", "")), bound=240
+            )
+            if antigravity_plugin_payload.get("installed"):
+                hooks_count = len(antigravity_plugin_payload.get("hooks_events", []))
+                mcp_state = (
+                    "enabled" if antigravity_plugin_payload.get("mcp_enabled") else "disabled"
+                )
+                link_count = len(antigravity_plugin_payload.get("skill_symlinks", []))
+                other_link_count = sum(
+                    len(antigravity_plugin_payload.get(k, []))
+                    for k in (
+                        "hook_symlinks",
+                        "protocol_symlinks",
+                        "reference_symlinks",
+                        "agent_symlinks",
+                        "rule_symlinks",
+                        "script_symlinks",
+                        "asset_symlinks",
+                    )
+                )
+                extra_links_text = (
+                    f", {other_link_count} bundled symlink(s)"
+                    if other_link_count > 0
+                    else ""
+                )
+                _safe_print(
+                    "antigravity  : "
+                    f"{plugin_dir_text} "
+                    f"(installed, {hooks_count} hooks, mcp {mcp_state}, "
+                    f"{link_count} skill symlink(s){extra_links_text})"
+                )
+            else:
+                _safe_print(f"antigravity  : {plugin_dir_text} (not installed)")
         if kimi_code_payload is not None:
             activation = kimi_code_payload.get("activation", {})
             coverage = kimi_code_payload.get("coverage", {})
             tools = kimi_code_payload.get("tool_claims", {})
-            print(
+            _safe_print(
                 "kimi install : "
                 f"{kimi_code_payload.get('plugin_root')} "
                 f"(mode {kimi_code_payload.get('mode', 'unknown')}, "
                 f"active {activation.get('enabled', False) if isinstance(activation, dict) else False})"
             )
             if isinstance(coverage, dict):
-                print(
+                _safe_print(
                     "kimi hooks   : "
                     f"{coverage.get('registrations', 0)} registrations on "
                     f"{len(coverage.get('events', []))} events"
                 )
             if isinstance(tools, dict) and tools:
-                print(f"kimi MCP     : {len(tools.get('tools', []))} tools, healthy {tools.get('ok', False)}")
+                _safe_print(f"kimi MCP     : {len(tools.get('tools', []))} tools, healthy {tools.get('ok', False)}")
             for limitation in kimi_code_payload.get("host_limitations", []):
-                print(f"host limit   : {limitation}")
+                _safe_print(f"host limit   : {limitation}")
         if bundles_payload is not None:
-            print(
+            _safe_print(
                 "bundles      : "
                 f"plugin market {_bundle_state(bundles_payload.get('plugin_market'))}; "
                 f"plugin manager {_bundle_state(bundles_payload.get('plugin_manager'))} "
@@ -2076,27 +2719,27 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         if vendor_payload:
             describe = vendor_payload.get("describe") or "no exact tag"
             suffix = "" if vendor_payload.get("at_pin") else ", not at pin"
-            print(
+            _safe_print(
                 "vendor       : "
                 f"{(vendor_payload.get('commit') or 'unknown')[:12]} ({describe}){suffix}"
             )
-        print(
+        _safe_print(
             "contract     : "
             + ("event.v1 + directive.v1 OK" if not schema_problems else "schema problems (see errors)")
         )
-        print(
+        _safe_print(
             "transport    : cold"
             + ("; warm available" if warm_supported() else "; warm unavailable on this platform")
         )
-        print(f"github       : {github['state']} ({github['reason']})")
+        _safe_print(f"github       : {github['state']} ({github['reason']})")
         if forge is not None:
-            print(f"forge        : {forge['display']}")
-        print(
+            _safe_print(f"forge        : {forge['display']}")
+        _safe_print(
             f"checks       : {len(errors)} error(s), {len(warnings)} warning(s), {len(notes)} note(s)"
         )
         for label_kind, items in (("error", errors), ("warning", warnings), ("note", notes)):
             for item in items:
-                print(f"  {label_kind}: {item}")
+                _safe_print(f"  {label_kind}: {_sanitize_path_display(str(item), bound=2048)}")
 
     return EXIT_PROBLEM if errors else EXIT_OK
 
@@ -2109,11 +2752,10 @@ def _cmd_install_generic(args: argparse.Namespace, *, uninstall: bool = False) -
         uninstall_generic,
     )
 
-    plugin_root = _plugin_root_from(getattr(args, "plugin_root", None))
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
-    target = Path(args.target).expanduser()
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(getattr(args, "plugin_root", None))
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
+    target = Path(args.target or ".").expanduser()
     skills_root = Path(args.skills_root).expanduser() if getattr(args, "skills_root", None) else None
     try:
         if uninstall:
@@ -2126,23 +2768,23 @@ def _cmd_install_generic(args: argparse.Namespace, *, uninstall: bool = False) -
                 link_skills=not getattr(args, "no_skills", False),
             )
     except (GenericInstallError, PactHarnessError) as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if getattr(args, "json", False):
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
         return EXIT_OK
     verb = "uninstalled" if uninstall else "installed"
-    print(f"{verb} generic advisory surface")
-    print(f"target      : {result.target}")
-    print(f"agents.md   : {result.agents_md}")
-    print(f"skills root : {result.skills_root}")
-    print(f"skills      : {len(result.linked)} linked")
+    _safe_print(f"{verb} generic advisory surface")
+    _safe_print(f"target      : {result.target}")
+    _safe_print(f"agents.md   : {result.agents_md}")
+    _safe_print(f"skills root : {result.skills_root}")
+    _safe_print(f"skills      : {len(result.linked)} linked")
     for name in result.skipped:
-        print(f"skipped     : {name}")
+        _safe_print(f"skipped     : {name}")
     for note in result.notes:
-        print(f"note        : {note}")
+        _safe_print(f"note        : {note}")
     if not uninstall:
-        print("next        : start the server with: pact mcp serve")
+        _safe_print("next        : start the server with: pact mcp serve")
     return EXIT_OK
 
 
@@ -2155,19 +2797,54 @@ def _cmd_install(args: argparse.Namespace) -> int:
     """Install the bridge into a host platform."""
     from .install.dsh import InstallError, install_dsh, is_gui_profile
 
+    normalized_ag_args: _NormalizedAntigravityInstallArgs | None = None
+    ag_venv_state_root: Path | None = None
+    if args.platform == "antigravity":
+        scope_error = _validate_antigravity_scope_args(args, verb="install")
+        if scope_error is not None:
+            return scope_error
+        normalized_ag_args, preflight_err = _preflight_antigravity_install_args(args)
+        if preflight_err is not None or normalized_ag_args is None:
+            _safe_print(f"pact: {preflight_err or 'invalid install arguments'}", file=sys.stderr)
+            return EXIT_PROBLEM
+        if getattr(args, "venv", False):
+            ag_venv_state_root, venv_preflight_err = _preflight_antigravity_venv_state(
+                args, normalized=normalized_ag_args
+            )
+            if venv_preflight_err is not None:
+                _safe_print(f"pact: {venv_preflight_err}", file=sys.stderr)
+                return EXIT_PROBLEM
+
     if getattr(args, "venv", False):
         from .install.venv import VenvError, ensure_venv, venv_root
 
-        state = resolve_state_root(adapter=args.platform)
+        if args.platform == "antigravity" and ag_venv_state_root is not None:
+            venv_state = ag_venv_state_root
+        elif getattr(args, "state_root", None) is not None:
+            venv_state_resolved, state_err = _resolve_cli_state_root(args.state_root)
+            if state_err is not None or venv_state_resolved is None:
+                return state_err if state_err is not None else EXIT_USAGE
+            venv_state = venv_state_resolved
+        else:
+            try:
+                venv_state = resolve_state_root(adapter=args.platform).path
+            except (OSError, RuntimeError, ValueError) as exc:
+                _safe_print(
+                    f"pact: cannot resolve state root: {_sanitize_diagnostic_text(str(exc))}",
+                    file=sys.stderr,
+                )
+                return EXIT_PROBLEM
         try:
-            venv = ensure_venv(venv_root(state_root=state.path))
-        except VenvError as exc:
-            print(f"pact: {exc}", file=sys.stderr)
+            venv = ensure_venv(venv_root(state_root=venv_state))
+        except (VenvError, OSError, RuntimeError, ValueError) as exc:
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc))}", file=sys.stderr)
             return EXIT_PROBLEM
         state_word = "created" if venv.created else "reused"
         line = f"venv {state_word}: {venv.path} ({venv.python_version or 'unknown'})"
-        print(line, file=sys.stderr if args.json else sys.stdout)
+        _safe_print(line, file=sys.stderr if args.json else sys.stdout)
 
+    if args.platform == "antigravity":
+        return _cmd_install_antigravity(args, normalized=normalized_ag_args)
     if args.platform == "generic":
         return _cmd_install_generic(args)
     if args.platform == "claude-code":
@@ -2175,7 +2852,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
     if args.platform == "kimi-code":
         return _cmd_install_kimi_code(args)
     if args.platform != "dsh":
-        print(f"pact: install for {args.platform!r} is not implemented yet", file=sys.stderr)
+        _safe_print(f"pact: install for {args.platform!r} is not implemented yet", file=sys.stderr)
         return EXIT_PROBLEM
     from .install.modes import ModeTableError
 
@@ -2192,27 +2869,27 @@ def _cmd_install(args: argparse.Namespace) -> int:
         )
     except ModeTableError as exc:
         # A refused profile/id argument is a usage error, not a failed install.
-        print(f"pact: {exc}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_USAGE
     except (InstallError, PactHarnessError) as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if args.json:
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
-        print(f"installed {args.platform} into profile {result.profile!r}")
-        print(f"profile dir : {result.profile_dir}")
-        print(f"patch       : {result.patch_path}")
-        print(f"mode        : {result.mode}")
-        print(f"enforcing   : {', '.join(result.enforce_gates) or 'nothing'}")
+        _safe_print(f"installed {args.platform} into profile {result.profile!r}")
+        _safe_print(f"profile dir : {result.profile_dir}")
+        _safe_print(f"patch       : {result.patch_path}")
+        _safe_print(f"mode        : {result.mode}")
+        _safe_print(f"enforcing   : {', '.join(result.enforce_gates) or 'nothing'}")
         for note in result.notes:
-            print(f"note        : {note}")
+            _safe_print(f"note        : {note}")
         if is_gui_profile(result.profile):
             # G-19: the desktop profile is app-managed; telling the user to dump
             # it from the CLI is exactly the boot the design forbids.
-            print("next        : restart DeepSeek Harness to pick up the profile patch")
+            _safe_print("next        : restart DeepSeek Harness to pick up the profile patch")
         else:
-            print("next        : dsh --profile " + result.profile + " --dump-config | grep pact-dsh")
+            _safe_print("next        : dsh --profile " + result.profile + " --dump-config | grep pact-dsh")
     return EXIT_OK
 
 
@@ -2220,6 +2897,8 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
     """Remove the bridge from a host platform."""
     from .install.dsh import InstallError, uninstall_dsh
 
+    if args.platform == "antigravity":
+        return _cmd_uninstall_antigravity(args)
     if args.platform == "generic":
         return _cmd_uninstall_generic(args)
     if args.platform == "claude-code":
@@ -2227,7 +2906,7 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
     if args.platform == "kimi-code":
         return _cmd_uninstall_kimi_code(args)
     if args.platform != "dsh":
-        print(f"pact: uninstall for {args.platform!r} is not implemented yet", file=sys.stderr)
+        _safe_print(f"pact: uninstall for {args.platform!r} is not implemented yet", file=sys.stderr)
         return EXIT_PROBLEM
     try:
         result = uninstall_dsh(
@@ -2237,16 +2916,16 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
             unregister=not args.no_unregister,
         )
     except (InstallError, PactHarnessError) as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if args.json:
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
-        print(f"uninstalled {args.platform} from profile {result.profile!r}")
-        print(f"patch       : {result.patch_path}")
-        print(f"block       : {'removed' if result.block_removed else 'not present'}")
+        _safe_print(f"uninstalled {args.platform} from profile {result.profile!r}")
+        _safe_print(f"patch       : {result.patch_path}")
+        _safe_print(f"block       : {'removed' if result.block_removed else 'not present'}")
         for note in result.notes:
-            print(f"note        : {note}")
+            _safe_print(f"note        : {note}")
     return EXIT_OK
 
 
@@ -2270,26 +2949,26 @@ def _cmd_mode(args: argparse.Namespace) -> int:
 
     adapter = args.adapter or "dsh"
     if adapter != "dsh":
-        print(f"pact: pact mode supports only the dsh adapter, not {adapter!r}", file=sys.stderr)
+        _safe_print(f"pact: pact mode supports only the dsh adapter, not {adapter!r}", file=sys.stderr)
         return EXIT_USAGE
 
     changes: dict[str, str] = {}
     if args.gate and args.all is not None:
-        print("pact: --all cannot be combined with --gate", file=sys.stderr)
+        _safe_print("pact: --all cannot be combined with --gate", file=sys.stderr)
         return EXIT_USAGE
     for spec in args.gate or []:
         gate, separator, value = spec.partition("=")
         if not separator or not gate.strip() or not value.strip():
-            print(f"pact: expected --gate ID=MODE, got {spec!r}", file=sys.stderr)
+            _safe_print(f"pact: expected --gate ID=MODE, got {spec!r}", file=sys.stderr)
             return EXIT_USAGE
         value = value.strip()
         if value not in MODES:
-            print(f"pact: mode must be one of {', '.join(sorted(MODES))}, got {value!r}", file=sys.stderr)
+            _safe_print(f"pact: mode must be one of {', '.join(sorted(MODES))}, got {value!r}", file=sys.stderr)
             return EXIT_USAGE
         changes[gate.strip()] = value
     all_mode = args.all
     if all_mode is not None and all_mode not in MODES:
-        print(f"pact: mode must be one of {', '.join(sorted(MODES))}, got {all_mode!r}", file=sys.stderr)
+        _safe_print(f"pact: mode must be one of {', '.join(sorted(MODES))}, got {all_mode!r}", file=sys.stderr)
         return EXIT_USAGE
 
     matrix = None
@@ -2299,7 +2978,7 @@ def _cmd_mode(args: argparse.Namespace) -> int:
         try:
             matrix = load_matrix(harness_matrix_path(root))
         except GateMatrixError as exc:
-            matrix_error = str(exc)
+            matrix_error = _sanitize_diagnostic_text(str(exc), bound=1024)
     else:
         matrix_error = "harness root not found; enter a harness checkout to validate gate ids"
     # Format/reserved-key validation comes first (even without a matrix): a
@@ -2308,26 +2987,30 @@ def _cmd_mode(args: argparse.Namespace) -> int:
         try:
             validate_gate_id(gate)
         except ModeTableError as exc:
-            print(f"pact: {exc}", file=sys.stderr)
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_USAGE
     if matrix is not None:
         known = matrix.gate_ids()
         for gate in changes:
             if gate not in known:
-                print(f'pact: unknown gate "{gate}"; known: {", ".join(known)}', file=sys.stderr)
+                _safe_print(f'pact: unknown gate "{gate}"; known: {", ".join(known)}', file=sys.stderr)
                 return EXIT_USAGE
 
-    home = Path(args.dsh_home) if args.dsh_home else resolve_dsh_home()
+    try:
+        home = Path(args.dsh_home) if args.dsh_home else resolve_dsh_home()
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        return EXIT_PROBLEM
     try:
         target = resolve_target(home, args.profile)
     except ModeTableError as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_USAGE
 
     editing = bool(changes) or all_mode is not None
     if editing:
         if matrix is None:
-            print(
+            _safe_print(
                 f"pact: note: gate matrix unavailable ({matrix_error}); "
                 "gate ids are not validated against the matrix",
                 file=sys.stderr,
@@ -2348,16 +3031,16 @@ def _cmd_mode(args: argparse.Namespace) -> int:
                 protected_gates=protected_gates,
             )
         except ModeTableError as exc:
-            print(f"pact: {exc}", file=sys.stderr)
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_USAGE
         if args.json:
             print(json.dumps(outcome.to_dict(), indent=2, sort_keys=True))
         else:
-            print(f"profile     : {outcome.profile}")
-            print(f"patch       : {outcome.patch_path}")
+            _safe_print(f"profile     : {outcome.profile}")
+            _safe_print(f"patch       : {outcome.patch_path}")
             for line in outcome.diff or ("(no change)",):
-                print(line)
-            print(
+                _safe_print(line)
+            _safe_print(
                 "dry run     : nothing written"
                 if outcome.dry_run
                 else "written     : gates table updated"
@@ -2366,7 +3049,7 @@ def _cmd_mode(args: argparse.Namespace) -> int:
 
     table = read_profile_table(target)
     if table is None:
-        print(
+        _safe_print(
             f"pact: no pact-harness block in {target.patch_path}; "
             f"run pact install dsh --profile {target.profile}",
             file=sys.stderr,
@@ -2374,7 +3057,11 @@ def _cmd_mode(args: argparse.Namespace) -> int:
         return EXIT_USAGE
 
     activation: dict[str, Any] | None = None
-    state = resolve_state_root(adapter=adapter)
+    try:
+        state = resolve_state_root(adapter=adapter)
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        return EXIT_PROBLEM
     activation_path = state.path / "pact-harness" / "dsh-activation.json"
     if activation_path.is_file():
         try:
@@ -2441,29 +3128,29 @@ def _cmd_mode(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2, sort_keys=True))
         return EXIT_PROBLEM if failures else EXIT_OK
 
-    print(f"profile    : {table.profile} ({table.patch_path})")
+    _safe_print(f"profile    : {table.profile} ({table.patch_path})")
     enforce_text = ", ".join(table.enforce_gates) if table.enforce_gates else "(none)"
-    print(f"global     : mode {table.mode}, enforceGates: {enforce_text}")
+    _safe_print(f"global     : mode {table.mode}, enforceGates: {enforce_text}")
     if matrix is None:
-        print(f"matrix     : unavailable ({matrix_error})")
-        print(f"{'gate':28} mode      source")
+        _safe_print(f"matrix     : unavailable ({matrix_error})")
+        _safe_print(f"{'gate':28} mode      source")
         for gate, mode in sorted(table.gates.items()):
-            print(f"  {gate:26} {mode:8} profile")
+            _safe_print(f"  {gate:26} {mode:8} profile")
         return EXIT_OK
-    print(
+    _safe_print(
         f"{'gate':28} {'event':22} {'control':7} {'mode':8} {'source':12} "
         f"{'parity':8} eligible"
     )
     for row in rows:
         events = " / ".join(row.events)
-        print(
+        _safe_print(
             f"  {row.gate:26} {events:22} {row.control:7} {row.mode:8} "
             f"{row.source:12} {row.parity:8} {'yes' if row.eligible else 'no'}"
         )
     for failure in failures:
-        print(f"problem: {failure}", file=sys.stderr)
+        _safe_print(f"problem: {failure}", file=sys.stderr)
     for warning in warnings:
-        print(f"warning: {warning}", file=sys.stderr)
+        _safe_print(f"warning: {warning}", file=sys.stderr)
     return EXIT_PROBLEM if failures else EXIT_OK
 
 
@@ -2476,20 +3163,58 @@ def _cmd_event(args: argparse.Namespace) -> int:
     raw = sys.stdin.read()
     try:
         payload = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        print(f"pact: event stdin is not JSON: {exc}", file=sys.stderr)
+    except (ValueError, RecursionError) as exc:
+        _safe_print(
+            f"pact: event stdin is not JSON: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+            file=sys.stderr,
+        )
         return EXIT_PROBLEM
     event = EventV1.from_dict(payload)
     adapter = get_adapter(args.adapter)
-    config = config_for(
-        adapter_id=args.adapter,
-        plugin_root=Path(args.plugin_root) if args.plugin_root else None,
-        state_root=Path(args.state_root) if args.state_root else None,
-        python=args.python,
-        base_env=dict(os.environ),
-    )
+    event_plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or event_plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
+    event_state_root, state_rc = _resolve_cli_state_root(args.state_root)
+    if state_rc is not None:
+        return state_rc
+    try:
+        config = config_for(
+            adapter_id=args.adapter,
+            plugin_root=event_plugin_root,
+            state_root=event_state_root,
+            python=args.python,
+            base_env=dict(os.environ),
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(
+            f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+            file=sys.stderr,
+        )
+        return EXIT_PROBLEM
     envelope = evaluate(event, config, adapter=adapter)
-    print(json.dumps(envelope.to_dict(), ensure_ascii=False, separators=(",", ":")))
+
+    def _scrub_json_surrogates(value: Any) -> Any:
+        if isinstance(value, str):
+            return _forge_scrub_surrogates(value)
+        if isinstance(value, dict):
+            return {
+                (
+                    _forge_scrub_surrogates(key) if isinstance(key, str) else key
+                ): _scrub_json_surrogates(item)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [_scrub_json_surrogates(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(_scrub_json_surrogates(item) for item in value)
+        return value
+
+    safe_envelope = _scrub_json_surrogates(envelope.to_dict())
+    encoded = json.dumps(safe_envelope, ensure_ascii=False, separators=(",", ":"))
+    try:
+        print(encoded)
+    except UnicodeEncodeError:
+        print(json.dumps(safe_envelope, ensure_ascii=True, separators=(",", ":")))
     return EXIT_OK
 
 
@@ -2497,10 +3222,12 @@ def _cmd_conformance(args: argparse.Namespace) -> int:
     """Run every registration against the corpus and report."""
     from .conformance.suite import run_conformance
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
+    state_root, state_rc = _resolve_cli_state_root(args.state_root)
+    if state_rc is not None:
+        return state_rc
     extra_frames = ()
     recorded = getattr(args, "upstream_corpus", None)
     if recorded:
@@ -2509,18 +3236,18 @@ def _cmd_conformance(args: argparse.Namespace) -> int:
         try:
             extra_frames = load_recorded_frames(Path(recorded))
         except UpstreamCorpusError as exc:
-            print(f"pact: {exc}", file=sys.stderr)
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_PROBLEM
     try:
         report = run_conformance(
             plugin_root,
             adapter_id=args.adapter,
             python=args.python,
-            state_root=Path(args.state_root) if args.state_root else None,
+            state_root=state_root,
             extra_frames=extra_frames,
         )
     except PactHarnessError as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     parity = None
     if getattr(args, "parity", False):
@@ -2534,7 +3261,7 @@ def _cmd_conformance(args: argparse.Namespace) -> int:
                 extra_frames=extra_frames,
             )
         except PactHarnessError as exc:
-            print(f"pact: {exc}", file=sys.stderr)
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_PROBLEM
     if args.json:
         payload = report.to_dict()
@@ -2542,23 +3269,23 @@ def _cmd_conformance(args: argparse.Namespace) -> int:
             payload["parity"] = parity.to_dict()
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
-        print(f"conformance  : {len(report.checks)} checks across {len(report.frames)} frames")
-        print(
+        _safe_print(f"conformance  : {len(report.checks)} checks across {len(report.frames)} frames")
+        _safe_print(
             "registrations: "
             f"{report.exercised}/{report.total_registrations} exercised"
         )
-        print(f"failures     : {len(report.failures)}")
+        _safe_print(f"failures     : {len(report.failures)}")
         for failure in report.failures:
-            print(f"  failed: {failure}")
+            _safe_print(f"  failed: {failure}")
         for key in report.uncovered:
-            print(f"  uncovered: {key}")
+            _safe_print(f"  uncovered: {key}")
         if parity is not None:
-            print(
+            _safe_print(
                 f"byte parity  : {len(parity.cells)} cells across {parity.frames} frames, "
                 f"{parity.mismatched} mismatch(es)"
             )
             for failure in parity.failures:
-                print(f"  diverged: {failure}")
+                _safe_print(f"  diverged: {failure}")
     if not report.ok:
         return EXIT_PROBLEM
     if parity is not None and not parity.ok:
@@ -2571,10 +3298,9 @@ def _cmd_playbook_build(args: argparse.Namespace) -> int:
     from .playbook.compile import PlaybookError, compile_playbook
     from .vendor import VendorError, load_pin
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     pact_version = ""
     commit = ""
     harness = find_harness_root()
@@ -2593,7 +3319,7 @@ def _cmd_playbook_build(args: argparse.Namespace) -> int:
             commit=commit,
         )
     except PlaybookError as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
 
     destination = Path(args.out)
@@ -2621,9 +3347,9 @@ def _cmd_playbook_build(args: argparse.Namespace) -> int:
         )
     else:
         counts = playbook.to_dict()["counts"]
-        print(f"playbook     : {destination}")
-        print(f"platform     : {playbook.platform}")
-        print(
+        _safe_print(f"playbook     : {destination}")
+        _safe_print(f"platform     : {playbook.platform}")
+        _safe_print(
             "contents     : "
             f"{counts['personas']} personas, {counts['commands']} commands, "
             f"{counts['skills']} skills, {counts['protocols']} protocols"
@@ -2631,22 +3357,173 @@ def _cmd_playbook_build(args: argparse.Namespace) -> int:
         # G-15 follow-up: informational exclusions live on the notes channel, so
         # the build output must surface them instead of silently dropping them.
         for note in playbook.notes:
-            print(f"note         : {note}")
+            _safe_print(f"note         : {note}")
         for warning in playbook.warnings:
-            print(f"warning      : {warning}")
+            _safe_print(f"warning      : {warning}")
     return EXIT_OK
 
 
-def _plugin_root_from(value: str | None) -> Path | None:
+def _plugin_root_from(
+    value: str | None, *, harness_root: Any = _UNSET
+) -> Path | None:
     """Resolve an explicit --plugin-root, accepting a repository or a plugin dir.
 
     A caller who clones upstream points at the repository, whose plugin lives in
     a directory of the same name. Accepting both means the flag matches what the
-    caller sees in their editor.
+    caller sees in their editor. Explicit values validate controls/whitespace
+    and expand tilde prefixes strictly via ``expand_tilde_path_strict()``
+    (matching ``_resolve_cli_state_root()`` and ``resolve_plugin_root()``).
     """
-    if value:
-        return plugin_dir(Path(value))
-    return resolve_plugin_root()
+    if value is not None:
+        expanded, err = _validate_explicit_cli_path(value)
+        if err is not None or expanded is None:
+            raise ValueError(err or "invalid --plugin-root")
+        return plugin_dir(expanded)
+    if harness_root is _UNSET:
+        return resolve_plugin_root()
+    if harness_root is not None:
+        return resolve_plugin_root(harness_root=harness_root)
+    # Explicit harness_root=None (R109-COD-S1): caller already ran find_harness_root()
+    # and received None. Preserve any monkeypatched cli.resolve_plugin_root seam or
+    # non-ASCII-space-only PACT_PLUGIN_ROOT override, and otherwise check read_dev_link()
+    # directly so paths.resolve_plugin_root() does not perform a redundant second walk.
+    if resolve_plugin_root is not _PATHS_RESOLVE_PLUGIN_ROOT:
+        return resolve_plugin_root(harness_root=None)
+    if (os.environ.get("PACT_PLUGIN_ROOT") or "").strip(" "):
+        return resolve_plugin_root(harness_root=None)
+    return read_dev_link(env=os.environ)
+
+
+def _resolve_cli_plugin_root(
+    value: str | None,
+    *,
+    missing_message: str = (
+        "pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT"
+    ),
+    allow_missing: bool = False,
+    harness_root: Any = _UNSET,
+) -> tuple[Path | None, int | None]:
+    """Resolve a CLI plugin root, mapping explicit flag errors to EXIT_USAGE and env errors to EXIT_PROBLEM."""
+    env_label = "plugin root"
+    if value is None:
+        raw_env = os.environ.get("PACT_PLUGIN_ROOT") or ""
+        if _has_unsafe_path_controls(raw_env):
+            _safe_print(
+                "pact: invalid PACT_PLUGIN_ROOT: must not contain NUL or control/bidi characters: "
+                f"{_sanitize_diagnostic_text(raw_env, bound=240)}",
+                file=sys.stderr,
+            )
+            return None, EXIT_PROBLEM
+        if _has_lone_surrogate(raw_env):
+            _safe_print(
+                "pact: invalid PACT_PLUGIN_ROOT: must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_diagnostic_text(raw_env, bound=240)}",
+                file=sys.stderr,
+            )
+            return None, EXIT_PROBLEM
+        if any(ch != " " and ch.isspace() for ch in raw_env):
+            _safe_print(
+                "pact: invalid PACT_PLUGIN_ROOT: must not contain non-ASCII-space whitespace: "
+                f"{_format_whitespace_display(raw_env, bound=240)}",
+                file=sys.stderr,
+            )
+            return None, EXIT_PROBLEM
+        if raw_env.strip():
+            env_label = "PACT_PLUGIN_ROOT"
+    try:
+        plugin_root = (
+            _plugin_root_from(value)
+            if harness_root is _UNSET
+            else _plugin_root_from(value, harness_root=harness_root)
+        )
+    except (ValueError, RuntimeError, OSError) as exc:
+        if value is not None:
+            _safe_print(
+                f"pact: invalid --plugin-root: {_sanitize_diagnostic_text(str(exc), bound=320)}",
+                file=sys.stderr,
+            )
+            return None, EXIT_USAGE
+        _safe_print(
+            f"pact: invalid {env_label}: {_sanitize_diagnostic_text(str(exc), bound=240)}",
+            file=sys.stderr,
+        )
+        return None, EXIT_PROBLEM
+    if plugin_root is None:
+        if allow_missing:
+            return None, None
+        _safe_print(missing_message, file=sys.stderr)
+        return None, EXIT_PROBLEM
+
+    def _reject_invalid_path_text(path_text: str, *, resolved: bool) -> int | None:
+        source_prefix = (
+            f"pact: invalid --plugin-root: {'resolved' if resolved else 'expanded'} path"
+            if value is not None
+            else (
+                f"pact: invalid {env_label}: resolved path"
+                if resolved
+                else f"pact: invalid {env_label}:"
+            )
+        )
+        rc = EXIT_USAGE if value is not None else EXIT_PROBLEM
+        if _has_unsafe_path_controls(path_text):
+            _safe_print(
+                f"{source_prefix} must not contain NUL or control/bidi characters: "
+                f"{_sanitize_diagnostic_text(path_text, bound=240)}",
+                file=sys.stderr,
+            )
+            return rc
+        if _has_lone_surrogate(path_text):
+            _safe_print(
+                f"{source_prefix} must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_diagnostic_text(path_text, bound=240)}",
+                file=sys.stderr,
+            )
+            return rc
+        if any(ch != " " and ch.isspace() for ch in path_text):
+            _safe_print(
+                f"{source_prefix} must not contain non-ASCII-space whitespace: "
+                f"{_format_whitespace_display(path_text, bound=240)}",
+                file=sys.stderr,
+            )
+            return rc
+        return None
+
+    bad_rc = _reject_invalid_path_text(str(plugin_root), resolved=False)
+    if bad_rc is not None:
+        return None, bad_rc
+    try:
+        canonical = _resolve_reject_eloop(plugin_root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        if value is not None:
+            _safe_print(
+                "pact: invalid --plugin-root: cannot resolve path: "
+                f"{_sanitize_diagnostic_text(str(exc), bound=320)}",
+                file=sys.stderr,
+            )
+            return None, EXIT_USAGE
+        _safe_print(
+            f"pact: invalid {env_label}: cannot resolve path: "
+            f"{_sanitize_diagnostic_text(str(exc), bound=240)}",
+            file=sys.stderr,
+        )
+        return None, EXIT_PROBLEM
+    canonical_rc = _reject_invalid_path_text(str(canonical), resolved=True)
+    if canonical_rc is not None:
+        return None, canonical_rc
+    return plugin_root, None
+
+
+def _resolve_cli_state_root(
+    value: str | None, *, flag: str = "--state-root"
+) -> tuple[Path | None, int | None]:
+    """Expand an explicit CLI state-root flag strictly via ``expand_tilde_path_strict()`` (COLD-R93-N1/R94-WARM-S4/COLD-R94-N1/R95-COD-N1)."""
+    if value is None:
+        return None, None
+    expanded, err = _validate_explicit_cli_path(value)
+    if err is not None or expanded is None:
+        _safe_print(f"pact: invalid {flag}: {err}", file=sys.stderr)
+        return None, EXIT_USAGE
+    return expanded, None
 
 
 def _load_surface_document(reference: str) -> dict[str, Any]:
@@ -2679,24 +3556,27 @@ def _cmd_upstream_check(args: argparse.Namespace) -> int:
 
     harness = find_harness_root()
     if harness is None:
-        print("pact: harness root not found", file=sys.stderr)
+        _safe_print("pact: harness root not found", file=sys.stderr)
         return EXIT_PROBLEM
     try:
         pin = load_pin(harness)
     except VendorError as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     report = check_release(pin, repository=args.repository)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     elif not report.checked:
-        print(f"upstream check failed: {report.error}", file=sys.stderr)
+        _safe_print(
+            f"upstream check failed: {_sanitize_diagnostic_text(str(report.error), bound=1024)}",
+            file=sys.stderr,
+        )
     else:
-        print(f"pinned       : {report.pinned_version} ({report.pinned_commit[:12]})")
-        print(f"latest       : {report.latest_version} ({report.latest_tag})")
-        print(f"behind       : {report.behind}")
+        _safe_print(f"pinned       : {report.pinned_version} ({report.pinned_commit[:12]})")
+        _safe_print(f"latest       : {report.latest_version} ({report.latest_tag})")
+        _safe_print(f"behind       : {report.behind}")
         for tag in report.newer_tags[:10]:
-            print(f"  newer: {tag}")
+            _safe_print(f"  newer: {tag}")
     return EXIT_OK if report.checked or args.json else EXIT_PROBLEM
 
 
@@ -2708,19 +3588,19 @@ def _cmd_upstream_diff(args: argparse.Namespace) -> int:
         old = _load_surface_document(args.old)
         new = _load_surface_document(args.new)
     except (OSError, ValueError, PactHarnessError) as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     report = diff_surfaces(old, new)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     else:
-        print(f"level        : {report.level.value} ({'automatic' if report.automatic else 'needs work'})")
-        print(f"differences  : {len(report.differences)}")
+        _safe_print(f"level        : {report.level.value} ({'automatic' if report.automatic else 'needs work'})")
+        _safe_print(f"differences  : {len(report.differences)}")
         for difference in report.differences:
             detail = f" — {difference.detail}" if difference.detail else ""
-            print(f"  {difference.level.value} {difference.kind}: {difference.identity}{detail}")
+            _safe_print(f"  {difference.level.value} {difference.kind}: {difference.identity}{detail}")
         facts = report.facts
-        print(
+        _safe_print(
             "registrations: "
             f"{facts['registrations']['old']} -> {facts['registrations']['new']}"
         )
@@ -2733,10 +3613,9 @@ def _cmd_upstream(args: argparse.Namespace) -> int:
     from .upstream.verify import verify_surface
     from .vendor import VendorError, load_pin
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     pact_version = ""
     commit = ""
     tag = ""
@@ -2752,7 +3631,7 @@ def _cmd_upstream(args: argparse.Namespace) -> int:
             plugin_root, pact_version=pact_version, commit=commit, tag=tag
         )
     except InspectError as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
 
     if args.action == "inspect":
@@ -2766,9 +3645,9 @@ def _cmd_upstream(args: argparse.Namespace) -> int:
             destination.write_text(
                 json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8"
             )
-            print(f"surface      : {destination}")
+            _safe_print(f"surface      : {destination}")
             registry = document["registry"]
-            print(
+            _safe_print(
                 "contents     : "
                 f"{registry['registrations']} registrations, {registry['events']} events, "
                 f"{registry['modules']} modules, {len(document['env_reads'])} env reads, "
@@ -2783,14 +3662,14 @@ def _cmd_upstream(args: argparse.Namespace) -> int:
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     else:
         facts = report.facts
-        print(f"registrations: {facts.get('registrations')}")
-        print(f"env reads    : {facts.get('env_reads')}")
-        print(f"artifacts    : {facts.get('artifacts')}")
-        print(f"errors       : {len(report.errors)}")
+        _safe_print(f"registrations: {facts.get('registrations')}")
+        _safe_print(f"env reads    : {facts.get('env_reads')}")
+        _safe_print(f"artifacts    : {facts.get('artifacts')}")
+        _safe_print(f"errors       : {len(report.errors)}")
         for item in report.errors:
-            print(f"  error: {item}")
+            _safe_print(f"  error: {item}")
         for item in report.warnings:
-            print(f"  warning: {item}")
+            _safe_print(f"  warning: {item}")
     return EXIT_OK if report.ok else EXIT_PROBLEM
 
 
@@ -2806,30 +3685,39 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     raw = sys.stdin.read()
     try:
         frame = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        print(f"pact: stdin is not JSON: {exc}", file=sys.stderr)
+    except (ValueError, RecursionError) as exc:
+        _safe_print(
+            f"pact: stdin is not JSON: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+            file=sys.stderr,
+        )
         return EXIT_PROBLEM
     if not isinstance(frame, dict):
-        print("pact: stdin must be a JSON object", file=sys.stderr)
+        _safe_print("pact: stdin must be a JSON object", file=sys.stderr)
         return EXIT_PROBLEM
     adapter = get_adapter(args.adapter)
     if "kind" in frame and "adapter" in frame:
         try:
             event = EventV1.from_dict(frame)
         except PactHarnessError as exc:
-            print(f"pact: not a pact.event.v1 document: {exc}", file=sys.stderr)
+            _safe_print(
+                f"pact: not a pact.event.v1 document: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+                file=sys.stderr,
+            )
             return EXIT_PROBLEM
     else:
         try:
             event = adapter.normalize(frame)
         except Exception as exc:  # noqa: BLE001 -- a bad frame is a usage error
-            print(f"pact: frame is neither pact.event.v1 nor a native event: {exc}", file=sys.stderr)
+            _safe_print(
+                "pact: frame is neither pact.event.v1 nor a native event: "
+                f"{_sanitize_diagnostic_text(str(exc), bound=1024)}",
+                file=sys.stderr,
+            )
             return EXIT_PROBLEM
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     from .engine import manifest_event_for, tool_name_for
 
     manifest_event = manifest_event_for(event.kind)
@@ -2854,17 +3742,26 @@ def _cmd_hook(args: argparse.Namespace) -> int:
         ]
     if not candidates:
         modules = ", ".join(registry.modules())
-        print(
+        _safe_print(
             f"pact: no registration named {args.hook_id!r} on {manifest_event}; modules: {modules}",
             file=sys.stderr,
         )
         return EXIT_PROBLEM
     registration = candidates[0]
-    state_root = (
-        Path(args.state_root)
-        if args.state_root
-        else resolve_state_root(adapter=args.adapter).path
-    )
+    explicit_state_root, state_rc = _resolve_cli_state_root(args.state_root)
+    if state_rc is not None:
+        return state_rc
+    if explicit_state_root is not None:
+        state_root = explicit_state_root
+    else:
+        try:
+            state_root = resolve_state_root(adapter=args.adapter).path
+        except (OSError, RuntimeError, ValueError) as exc:
+            _safe_print(
+                f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+                file=sys.stderr,
+            )
+            return EXIT_PROBLEM
     # The shim must be transparent: a directive tells Claude Code to run
     # "python3 <script>", and the shim was started by that python3, so its child
     # runs on the same interpreter. Resolving independently could pick another
@@ -2911,49 +3808,75 @@ def _cmd_hook(args: argparse.Namespace) -> int:
 
 def _cmd_migrate_state(args: argparse.Namespace) -> int:
     """Move one state root to another, refusing partial moves."""
-    import shutil
-
     adapter = args.adapter or detect_adapter()
-    source = (
-        Path(args.from_dir).expanduser()
-        if args.from_dir
-        else resolve_state_root(adapter=adapter).path
-    )
-    target = Path(args.to).expanduser()
+    try:
+        source = (
+            expand_tilde_path_strict(args.from_dir)
+            if args.from_dir
+            else resolve_state_root(adapter=adapter).path
+        )
+        target = expand_tilde_path_strict(args.to)
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(
+            f"pact: cannot resolve migrate-state path: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+            file=sys.stderr,
+        )
+        return EXIT_PROBLEM
     if not source.is_dir():
-        print(f"pact: nothing to migrate: {source} does not exist")
+        _safe_print(f"pact: nothing to migrate: {source} does not exist")
         return EXIT_OK
-    source_resolved = source.resolve()
-    target_resolved = target.resolve()
+    try:
+        source_resolved = _resolve_reject_eloop(source)
+        target_resolved = _resolve_reject_eloop(target)
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(
+            f"pact: cannot resolve migrate-state path: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+            file=sys.stderr,
+        )
+        return EXIT_PROBLEM
     # A-B2: if the pinned memory path is a compat symlink into this state root,
     # the move would leave it dangling. Record where it points (relative) and
     # re-point it atomically after the move.
-    pinned = resolve_memory_dir() / "memory.db"
+    try:
+        pinned = resolve_memory_dir() / "memory.db"
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(
+            f"pact: cannot resolve memory directory: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+            file=sys.stderr,
+        )
+        return EXIT_PROBLEM
     link_relative: Path | None = None
     if pinned.is_symlink():
         try:
-            link_relative = pinned.resolve().relative_to(source_resolved)
-        except (OSError, ValueError):
+            link_relative = _resolve_reject_eloop(pinned).relative_to(source_resolved)
+        except (OSError, RuntimeError, ValueError):
             link_relative = None
     if (
         target_resolved == source_resolved
         or source_resolved in target_resolved.parents
         or target_resolved in source_resolved.parents
     ):
-        print("pact: source and target must not contain one another", file=sys.stderr)
+        _safe_print("pact: source and target must not contain one another", file=sys.stderr)
         return EXIT_PROBLEM
     entries = sorted(source.iterdir())
     conflicts = [entry.name for entry in entries if (target / entry.name).exists()]
     if conflicts:
-        print(
+        _safe_print(
             "pact: refusing a partial move; target already has: " + ", ".join(conflicts),
             file=sys.stderr,
         )
         return EXIT_PROBLEM
+    verified_plugin_root: Path | None = None
+    if link_relative is not None:
+        verified_plugin_root, plugin_rc = _resolve_cli_plugin_root(
+            getattr(args, "plugin_root", None), allow_missing=True
+        )
+        if plugin_rc is not None:
+            return plugin_rc
     if args.dry_run:
-        print(f"would move {len(entries)} entries: {source} -> {target}")
+        _safe_print(f"would move {len(entries)} entries: {source} -> {target}")
         for entry in entries:
-            print(f"  {entry.name}")
+            _safe_print(f"  {entry.name}")
         return EXIT_OK
     target.mkdir(parents=True, exist_ok=True)
     for entry in entries:
@@ -2963,49 +3886,84 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
     if link_relative is not None:
         moved_store = target_resolved / link_relative
         if not moved_store.is_file():
-            print(
+            _safe_print(
                 f"pact: MIGRATE_STATE_LINK_FAILED: the moved memory store is missing at {moved_store}",
                 file=sys.stderr,
             )
             return EXIT_PROBLEM
-        old_link = str(pinned.resolve())
         try:
-            temporary = pinned.with_name(pinned.name + ".tmp")
+            old_link = str(_resolve_reject_eloop(pinned))
+        except (OSError, RuntimeError, ValueError) as exc:
+            fallback_link: str | None = None
+            if pinned.is_symlink():
+                try:
+                    fallback_link = os.readlink(pinned)
+                except OSError:
+                    fallback_link = None
+            if not fallback_link:
+                _safe_print(
+                    "pact: MIGRATE_STATE_LINK_FAILED: cannot resolve existing compat link: "
+                    f"{_sanitize_diagnostic_text(str(exc), bound=1024)}",
+                    file=sys.stderr,
+                )
+                return EXIT_PROBLEM
+            old_link = fallback_link
+
+        def _atomic_replace_symlink(target_str: str, *, kind: str = "") -> None:
+            tag = f".{kind}" if kind else ""
+            temp_path: Path | None = None
+            for _ in range(16):
+                candidate = pinned.with_name(
+                    f"{pinned.name}{tag}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+                )
+                try:
+                    os.symlink(target_str, candidate)
+                except FileExistsError:
+                    continue
+                temp_path = candidate
+                break
+            if temp_path is None:
+                raise OSError(
+                    f"unable to allocate unique temporary symlink next to {pinned}"
+                )
             try:
-                temporary.unlink()
-            except FileNotFoundError:
-                pass
-            os.symlink(str(moved_store), temporary)
-            os.replace(temporary, pinned)
+                os.replace(temp_path, pinned)
+            except BaseException:
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
+                raise
+
+        try:
+            _atomic_replace_symlink(str(moved_store))
             if os.stat(pinned).st_ino != os.stat(moved_store).st_ino:
                 raise OSError("the re-pointed compat link does not resolve to the moved store")
-            plugin_root = _plugin_root_from(getattr(args, "plugin_root", None))
-            if plugin_root is not None:
+            if verified_plugin_root is not None:
                 from .memory import CliMemoryBackend
 
                 status = CliMemoryBackend(
-                    plugin_root=plugin_root, state_root=target_resolved
+                    plugin_root=verified_plugin_root, state_root=target_resolved
                 ).status()
-                if not status.exists or Path(status.location).resolve() != pinned.parent.resolve():
+                if not status.exists or _resolve_reject_eloop(
+                    Path(status.location)
+                ) != _resolve_reject_eloop(pinned.parent):
                     raise OSError(
                         "memory status does not resolve the moved store "
                         f"(location={status.location}, exists={status.exists})"
                     )
-        except (OSError, PactHarnessError) as exc:
+        except (OSError, RuntimeError, ValueError, PactHarnessError) as exc:
             try:
-                restore = pinned.with_name(pinned.name + ".restore.tmp")
-                try:
-                    restore.unlink()
-                except FileNotFoundError:
-                    pass
-                os.symlink(old_link, restore)
-                os.replace(restore, pinned)
+                _atomic_replace_symlink(old_link, kind="restore")
             except OSError:
                 pass
-            print(f"pact: MIGRATE_STATE_LINK_FAILED: {exc}", file=sys.stderr)
+            _safe_print(
+                f"pact: MIGRATE_STATE_LINK_FAILED: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+                file=sys.stderr,
+            )
             return EXIT_PROBLEM
-        print(f"compat link re-pointed: {pinned} -> {moved_store}")
-    print(f"moved {len(entries)} entries: {source} -> {target}")
+        _safe_print(f"compat link re-pointed: {pinned} -> {moved_store}")
+    _safe_print(f"moved {len(entries)} entries: {source} -> {target}")
     return EXIT_OK
 
 
@@ -3020,28 +3978,29 @@ def _cmd_migrate_memory(args: argparse.Namespace) -> int:
     )
 
     if args.apply and args.dry_run:
-        print("pact: --apply and --dry-run are mutually exclusive", file=sys.stderr)
+        _safe_print("pact: --apply and --dry-run are mutually exclusive", file=sys.stderr)
         return EXIT_USAGE
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print(
-            "pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT",
-            file=sys.stderr,
-        )
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     adapter = args.adapter or detect_adapter()
-    state = resolve_state_root(adapter=adapter)
+    try:
+        state = resolve_state_root(adapter=adapter)
+        target = expand_tilde_path_strict(args.to) if args.to else None
+        source_file = expand_tilde_path_strict(args.from_file) if args.from_file else None
+        rollback_dir = expand_tilde_path_strict(args.rollback) if args.rollback else None
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        return EXIT_PROBLEM
     backend = CliMemoryBackend(
         plugin_root=plugin_root,
         python=args.python or "",
         state_root=state.path,
     )
-    target = Path(args.to).expanduser() if args.to else None
-    source_file = Path(args.from_file).expanduser() if args.from_file else None
     try:
-        if args.rollback:
+        if rollback_dir is not None:
             report = rollback_migration(
-                backup_dir=Path(args.rollback).expanduser(),
+                backup_dir=rollback_dir,
                 backend=backend,
                 apply=args.apply,
             )
@@ -3059,16 +4018,19 @@ def _cmd_migrate_memory(args: argparse.Namespace) -> int:
                 backend=backend,
                 state_root=state.path,
             )
-    except (MemoryMigrationError, MemoryBackendError) as exc:
+    except (MemoryMigrationError, MemoryBackendError, OSError, RuntimeError, ValueError) as exc:
         code = getattr(exc, "code", "")
         prefix = f"{code}: " if code else ""
-        print(f"pact: {prefix}{exc}", file=sys.stderr)
+        _safe_print(
+            f"pact: {prefix}{_sanitize_diagnostic_text(str(exc), bound=1024)}",
+            file=sys.stderr,
+        )
         return EXIT_PROBLEM
     if args.json:
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
         return EXIT_OK
     label = "dry run (nothing written)" if not report.applied else "applied"
-    print(f"migrate-memory: {report.mode} {label}")
+    _safe_print(f"migrate-memory: {report.mode} {label}")
     rows = (
         ("source", report.source),
         ("pinned", report.pinned),
@@ -3082,11 +4044,11 @@ def _cmd_migrate_memory(args: argparse.Namespace) -> int:
     )
     for key, value in rows:
         if value is not None:
-            print(f"  {key:9}: {value}")
+            _safe_print(f"  {key:9}: {value}")
     if report.rollback_command:
-        print(f"  rollback : {report.rollback_command}")
+        _safe_print(f"  rollback : {report.rollback_command}")
     for note in report.notes:
-        print(f"  note     : {note}")
+        _safe_print(f"  note     : {note}")
     return EXIT_OK
 
 
@@ -3095,7 +4057,7 @@ def _cmd_install_kimi_code(args: argparse.Namespace) -> int:
 
     mode = args.mode
     if mode is not None and mode not in {"shadow", "enforce"}:
-        print("pact: kimi-code mode must be shadow or enforce", file=sys.stderr)
+        _safe_print("pact: kimi-code mode must be shadow or enforce", file=sys.stderr)
         return EXIT_USAGE
     try:
         result = install_kimi_code(
@@ -3109,24 +4071,24 @@ def _cmd_install_kimi_code(args: argparse.Namespace) -> int:
                 else getattr(args, "main_agent", None)
             ),
         )
-    except (KimiCodeInstallError, PactHarnessError) as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+    except (KimiCodeInstallError, PactHarnessError, OSError, RuntimeError, ValueError) as exc:
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if args.json:
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
-        print(f"installed kimi-code in {result.mode} mode")
-        print(f"Kimi home   : {result.kimi_home}")
-        print(f"state root  : {result.state_root}")
-        print(f"plugin root : {result.plugin_root}")
-        print(f"MCP config  : {result.mcp_config}")
-        print(f"Python      : {result.python}")
-        print(f"main agent  : {result.main_agent or 'host default'}")
-        print(f"assets      : {result.installed} tracked")
+        _safe_print(f"installed kimi-code in {result.mode} mode")
+        _safe_print(f"Kimi home   : {result.kimi_home}")
+        _safe_print(f"state root  : {result.state_root}")
+        _safe_print(f"plugin root : {result.plugin_root}")
+        _safe_print(f"MCP config  : {result.mcp_config}")
+        _safe_print(f"Python      : {result.python}")
+        _safe_print(f"main agent  : {result.main_agent or 'host default'}")
+        _safe_print(f"assets      : {result.installed} tracked")
         for path in result.preserved:
-            print(f"preserved   : {path}")
+            _safe_print(f"preserved   : {path}")
         for note in result.notes:
-            print(f"note        : {note}")
+            _safe_print(f"note        : {note}")
     return EXIT_OK
 
 
@@ -3138,18 +4100,18 @@ def _cmd_uninstall_kimi_code(args: argparse.Namespace) -> int:
             kimi_home=Path(args.kimi_home) if getattr(args, "kimi_home", None) else None,
             state_root=Path(args.state_root) if getattr(args, "state_root", None) else None,
         )
-    except (KimiCodeInstallError, PactHarnessError) as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+    except (KimiCodeInstallError, PactHarnessError, OSError, RuntimeError, ValueError) as exc:
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if args.json:
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
-        print(f"uninstalled kimi-code ({result.removed} owned assets removed)")
-        print(f"plugin root : {result.plugin_root}")
+        _safe_print(f"uninstalled kimi-code ({result.removed} owned assets removed)")
+        _safe_print(f"plugin root : {result.plugin_root}")
         for path in result.preserved:
-            print(f"preserved   : {path}")
+            _safe_print(f"preserved   : {path}")
         for note in result.notes:
-            print(f"note        : {note}")
+            _safe_print(f"note        : {note}")
     return EXIT_OK
 
 
@@ -3158,15 +4120,14 @@ def _cmd_install_claude_code(args: argparse.Namespace) -> int:
     from .runtime.registry import HookRegistry
 
     mode = args.mode if args.mode in ("native", "bridged") else "native"
-    plugin_root = _plugin_root_from(getattr(args, "plugin_root", None))
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(getattr(args, "plugin_root", None))
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     if mode == "bridged":
         from .install.claude_code import ClaudeCodeInstallError, install_bridged
 
         if not getattr(args, "target", None) or args.target == ".":
-            print(
+            _safe_print(
                 "pact: bridged mode owns a directory; pass --target DIR",
                 file=sys.stderr,
             )
@@ -3174,22 +4135,22 @@ def _cmd_install_claude_code(args: argparse.Namespace) -> int:
         try:
             result = install_bridged(Path(args.target), plugin_root)
         except ClaudeCodeInstallError as exc:
-            print(f"pact: {exc}", file=sys.stderr)
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_PROBLEM
         if args.json:
             print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
         else:
-            print(f"bridged      : {result.target}")
-            print(f"commands     : {result.commands} rewritten to call the shim")
-            print(f"parity       : {result.parity_cells} cells byte-identical")
+            _safe_print(f"bridged      : {result.target}")
+            _safe_print(f"commands     : {result.commands} rewritten to call the shim")
+            _safe_print(f"parity       : {result.parity_cells} cells byte-identical")
             for note in result.notes:
-                print(f"note         : {note}")
+                _safe_print(f"note         : {note}")
         return EXIT_OK
     registry = HookRegistry.from_plugin_root(plugin_root)
-    print("claude-code native: nothing to install")
-    print(f"plugin root  : {plugin_root}")
-    print(f"hook registry: {len(registry)} registrations on {len(registry.events)} events")
-    print("note         : Claude Code keeps its own hooks; the harness reads the same tree")
+    _safe_print("claude-code native: nothing to install")
+    _safe_print(f"plugin root  : {plugin_root}")
+    _safe_print(f"hook registry: {len(registry)} registrations on {len(registry.events)} events")
+    _safe_print("note         : Claude Code keeps its own hooks; the harness reads the same tree")
     return EXIT_OK
 
 
@@ -3202,15 +4163,15 @@ def _cmd_uninstall_claude_code(args: argparse.Namespace) -> int:
         try:
             manifest = uninstall_bridged(Path(target))
         except ClaudeCodeInstallError as exc:
-            print(f"pact: {exc}", file=sys.stderr)
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_PROBLEM
         if getattr(args, "json", False):
             print(json.dumps({"removed": manifest}, indent=2, sort_keys=True))
         else:
-            print(f"removed      : {target}")
-            print(f"had commands : {manifest.get('commands')}")
+            _safe_print(f"removed      : {target}")
+            _safe_print(f"had commands : {manifest.get('commands')}")
         return EXIT_OK
-    print("claude-code native: nothing was installed, so there is nothing to remove")
+    _safe_print("claude-code native: nothing was installed, so there is nothing to remove")
     return EXIT_OK
 
 
@@ -3242,11 +4203,11 @@ def _cmd_corpus(args: argparse.Namespace) -> int:
                 destination = Path(args.out)
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
-                print(f"corpus       : {destination}")
-                print(f"frames       : {len(frames)}")
+                _safe_print(f"corpus       : {destination}")
+                _safe_print(f"frames       : {len(frames)}")
                 return EXIT_OK
             if not args.repo:
-                print("pact: harvest-upstream needs --repo or --from-recorded", file=sys.stderr)
+                _safe_print("pact: harvest-upstream needs --repo or --from-recorded", file=sys.stderr)
                 return EXIT_PROBLEM
             harness = find_harness_root()
             recorder = (
@@ -3261,18 +4222,17 @@ def _cmd_corpus(args: argparse.Namespace) -> int:
                 select=args.select,
                 limit=args.limit,
             )
-            print(f"corpus       : {args.out}")
-            print(f"frames       : {count}")
-            print(f"pytest exit  : {code}")
+            _safe_print(f"corpus       : {args.out}")
+            _safe_print(f"frames       : {count}")
+            _safe_print(f"pytest exit  : {code}")
             return EXIT_OK if code == 0 else EXIT_PROBLEM
         except UpstreamCorpusError as exc:
-            print(f"pact: {exc}", file=sys.stderr)
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_PROBLEM
 
-    plugin_root = _plugin_root_from(getattr(args, "plugin_root", None))
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(getattr(args, "plugin_root", None))
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     version = commit = ""
     harness = find_harness_root()
     if harness is not None:
@@ -3290,29 +4250,29 @@ def _cmd_corpus(args: argparse.Namespace) -> int:
             if args.json:
                 print(json.dumps(record.to_dict(), indent=2, sort_keys=True))
             else:
-                print(f"baseline     : {destination}")
-                print(f"pact         : {version or 'unknown'}")
-                print(f"cells        : {len(record.cells)}")
-                print(f"hooks        : {len({cell.hook for cell in record.cells})}")
-                print(f"frames       : {len({cell.frame for cell in record.cells})}")
+                _safe_print(f"baseline     : {destination}")
+                _safe_print(f"pact         : {version or 'unknown'}")
+                _safe_print(f"cells        : {len(record.cells)}")
+                _safe_print(f"hooks        : {len({cell.hook for cell in record.cells})}")
+                _safe_print(f"frames       : {len({cell.frame for cell in record.cells})}")
             return EXIT_OK
         recorded = load_harvest(Path(args.file))
         report = replay_harvest(plugin_root, recorded, current_version=version)
     except HarvestError as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if args.json:
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     else:
-        print(f"recorded     : {report.recorded_version or 'unknown'} ({report.cells} cells)")
-        print(f"current      : {report.current_version or 'unknown'}")
-        print(f"changes      : {len(report.changes)}")
+        _safe_print(f"recorded     : {report.recorded_version or 'unknown'} ({report.cells} cells)")
+        _safe_print(f"current      : {report.current_version or 'unknown'}")
+        _safe_print(f"changes      : {len(report.changes)}")
         for change in report.changes[:20]:
-            print(f"  changed: {change.key} {change.field}: {change.before!r} -> {change.after!r}")
+            _safe_print(f"  changed: {change.key} {change.field}: {change.before!r} -> {change.after!r}")
         for key in report.added:
-            print(f"  added  : {key}")
+            _safe_print(f"  added  : {key}")
         for key in report.removed:
-            print(f"  removed: {key}")
+            _safe_print(f"  removed: {key}")
     return EXIT_OK if report.ok else EXIT_PROBLEM
 
 
@@ -3323,46 +4283,51 @@ def _cmd_dev(args: argparse.Namespace) -> int:
 
     if args.action == "link":
         if not args.plugin:
-            print("pact: dev link needs --plugin DIR", file=sys.stderr)
+            _safe_print("pact: dev link needs --plugin DIR", file=sys.stderr)
             return EXIT_PROBLEM
         try:
-            result = link(Path(args.plugin).expanduser())
-        except DevLinkError as exc:
-            print(f"pact: {exc}", file=sys.stderr)
+            result = link(expand_tilde_path_strict(args.plugin))
+            link_path = dev_link_file()
+        except (DevLinkError, OSError, RuntimeError, ValueError) as exc:
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_PROBLEM
         payload = result.to_dict()
-        payload["link_file"] = str(dev_link_file())
+        payload["link_file"] = str(link_path)
         if args.json:
             print(json.dumps(payload, indent=2, sort_keys=True))
         else:
-            print(f"linked       : {result.plugin_root}")
-            print(f"version      : {result.version or 'unknown'}")
-            print(f"dirty        : {'yes' if result.dirty else 'no' if result.dirty is False else 'not a git checkout'}")
-            print("note         : PACT_PLUGIN_ROOT still wins for a single command")
+            _safe_print(f"linked       : {result.plugin_root}")
+            _safe_print(f"version      : {result.version or 'unknown'}")
+            _safe_print(f"dirty        : {'yes' if result.dirty else 'no' if result.dirty is False else 'not a git checkout'}")
+            _safe_print("note         : PACT_PLUGIN_ROOT still wins for a single command")
         return EXIT_OK
     if args.action == "unlink":
         try:
             removed = unlink()
-        except DevLinkError as exc:
-            print(f"pact: {exc}", file=sys.stderr)
+        except (DevLinkError, OSError, RuntimeError, ValueError) as exc:
+            _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_PROBLEM
         if args.json:
             print(json.dumps({"removed": removed.to_dict() if removed else None}, indent=2, sort_keys=True))
         else:
-            print(f"unlinked     : {removed.plugin_root}" if removed else "nothing was linked")
+            _safe_print(f"unlinked     : {removed.plugin_root}" if removed else "nothing was linked")
         return EXIT_OK
-    payload = status()
+    try:
+        payload = status()
+    except (DevLinkError, OSError, RuntimeError, ValueError) as exc:
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
+        return EXIT_PROBLEM
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
         return EXIT_OK
-    print(f"link file    : {payload['link_file']}")
-    print(f"recorded     : {'yes' if payload['recorded'] else 'no'}")
-    print(f"plugin root  : {payload['plugin_root'] or 'none'}")
-    print(f"present      : {'yes' if payload['present'] else 'no'}")
+    _safe_print(f"link file    : {payload['link_file']}")
+    _safe_print(f"recorded     : {'yes' if payload['recorded'] else 'no'}")
+    _safe_print(f"plugin root  : {payload['plugin_root'] or 'none'}")
+    _safe_print(f"present      : {'yes' if payload['present'] else 'no'}")
     if payload["present"]:
-        print(f"version      : {payload['version'] or 'unknown'}")
+        _safe_print(f"version      : {payload['version'] or 'unknown'}")
         dirty = payload["dirty"]
-        print(f"dirty        : {'yes' if dirty else 'no' if dirty is False else 'unknown'}")
+        _safe_print(f"dirty        : {'yes' if dirty else 'no' if dirty is False else 'unknown'}")
     return EXIT_OK
 
 
@@ -3370,29 +4335,33 @@ def _cmd_memory_status(args: argparse.Namespace) -> int:
     """Report the memory backend's location and presence."""
     from .memory import CliMemoryBackend, MemoryBackendError
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
+    try:
+        state_root = resolve_state_root(adapter=detect_adapter()).path
+    except (OSError, RuntimeError, ValueError) as exc:
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     backend = CliMemoryBackend(
         plugin_root=plugin_root,
         python=args.python or "",
-        state_root=resolve_state_root(adapter=detect_adapter()).path,
+        state_root=state_root,
     )
     try:
         status = backend.status()
     except MemoryBackendError as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if args.json:
         print(json.dumps(status.to_dict(), indent=2, sort_keys=True))
     else:
-        print(f"backend      : {status.backend}")
-        print(f"location     : {status.location}")
-        print(f"present      : {'yes' if status.exists else 'no'}")
+        _safe_print(f"backend      : {status.backend}")
+        _safe_print(f"location     : {status.location}")
+        _safe_print(f"present      : {'yes' if status.exists else 'no'}")
         if status.size_bytes is not None:
-            print(f"size         : {status.size_bytes} bytes")
-        print(f"detail       : {status.detail}")
+            _safe_print(f"size         : {status.size_bytes} bytes")
+        _safe_print(f"detail       : {status.detail}")
     return EXIT_OK
 
 
@@ -3401,14 +4370,21 @@ def _cmd_mcp_serve(args: argparse.Namespace) -> int:
     from .mcp.server import McpServer
     from .mcp.tools import ToolOptions
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
+    state_root, state_rc = _resolve_cli_state_root(args.state_root)
+    if state_rc is not None:
+        return state_rc
+    adapter_id = (
+        normalize_adapter_id(args.adapter)
+        if isinstance(args.adapter, str)
+        else args.adapter
+    )
     options = ToolOptions(
-        adapter_id=args.adapter,
+        adapter_id=adapter_id,
         plugin_root=plugin_root,
-        state_root=Path(args.state_root) if args.state_root else None,
+        state_root=state_root,
         python=args.python,
     )
     return McpServer(options=options).serve()
@@ -3416,24 +4392,57 @@ def _cmd_mcp_serve(args: argparse.Namespace) -> int:
 
 def _cmd_serve(args: argparse.Namespace) -> int:
     """Run the warm hook worker until the process is terminated."""
-    from .runtime.warm import WarmTransportError, serve
+    from .runtime.warm import MAX_IDLE_TIMEOUT_S, WarmTransportError, serve
     from .runtime.worker_identity import PrivateDirError
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print(
+    idle_timeout = getattr(args, "idle_timeout", None)
+    if idle_timeout is not None and (
+        not math.isfinite(idle_timeout)
+        or idle_timeout <= 0
+        or idle_timeout > MAX_IDLE_TIMEOUT_S
+    ):
+        _safe_print(
+            f"pact: --idle-timeout must be a finite number > 0 and <= {MAX_IDLE_TIMEOUT_S:g}, "
+            f"got {idle_timeout!r}",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(
+        args.plugin_root,
+        missing_message=(
             "pact: no plugin root: pass --plugin-root, set PACT_PLUGIN_ROOT, "
-            "or run from a checkout with the vendored tree",
+            "or run from a checkout with the vendored tree"
+        ),
+    )
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
+    if _has_lone_surrogate(str(args.socket)):
+        _safe_print(
+            "pact: invalid --socket: must not contain lone UTF-16 surrogate characters: "
+            f"{_sanitize_diagnostic_text(str(args.socket), bound=240)}",
             file=sys.stderr,
         )
         return EXIT_PROBLEM
+    adapter_state_root = getattr(args, "adapter_state_root", None)
+    resolved_adapter_sr: Path | None = None
+    if adapter_state_root is not None:
+        resolved_adapter_sr, adapter_sr_rc = _resolve_cli_state_root(
+            adapter_state_root, flag="--adapter-state-root"
+        )
+        if adapter_sr_rc is not None:
+            return adapter_sr_rc
     try:
-        if args.adapter_state_root is not None:
-            serve(Path(args.socket), plugin_root, adapter_state_root=Path(args.adapter_state_root))
+        if resolved_adapter_sr is not None:
+            serve(
+                args.socket,
+                plugin_root,
+                idle_timeout_s=idle_timeout,
+                adapter_state_root=resolved_adapter_sr,
+            )
         else:
-            serve(Path(args.socket), plugin_root)
-    except (WarmTransportError, PrivateDirError) as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+            serve(args.socket, plugin_root, idle_timeout_s=idle_timeout)
+    except (WarmTransportError, PrivateDirError, PermissionError, OSError, ValueError) as exc:
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     return EXIT_OK
 
@@ -3470,6 +4479,11 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--json", action="store_true", help="print JSON")
     doctor.add_argument("--adapter", metavar="ID", help="report this adapter")
     doctor.add_argument(
+        "--state-root",
+        metavar="DIR",
+        help="explicit PACT state root override (takes precedence over pact-config.json stateRoot)",
+    )
+    doctor.add_argument(
         "--require-tier",
         metavar="TIER",
         help="fail unless the adapter reaches this tier (T0, T1, T2, T3)",
@@ -3482,8 +4496,45 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.set_defaults(func=_cmd_doctor)
 
     install = subparsers.add_parser("install", help="install the bridge into a host platform")
-    install.add_argument("platform", choices=["dsh", "generic", "claude-code", "kimi-code"], help="platform to install into")
-    install.add_argument("--target", default=".", help="project directory for generic installs")
+    install.add_argument(
+        "platform",
+        choices=["antigravity", "claude-code", "dsh", "generic", "kimi-code"],
+        help="platform to install into",
+    )
+    install.add_argument(
+        "--scope",
+        choices=["global", "workspace"],
+        default="global",
+        help="Antigravity install scope: global (~/.gemini/config/plugins/pact) or workspace (.agents/plugins/pact)",
+    )
+    install.add_argument(
+        "--antigravity-home",
+        metavar="DIR",
+        help=(
+            "PACT installer destination root for Antigravity "
+            "(overrides ANTIGRAVITY_CONFIG_DIR; agy loads ~/.gemini/config/plugins/ "
+            "unless registered in plugins.json)"
+        ),
+    )
+    install.add_argument(
+        "--role",
+        choices=["lead", "unknown"],
+        default=None,
+        help=(
+            "Antigravity default actor role when hook stdin omits agent identity "
+            "(default: unknown, preserved on reinstall)"
+        ),
+    )
+    install.add_argument(
+        "--no-mcp",
+        action="store_true",
+        help="omit mcp_config.json (antigravity)",
+    )
+    install.add_argument(
+        "--target",
+        default=None,
+        help="project directory for workspace or generic installs",
+    )
     install.add_argument("--kimi-home", metavar="DIR", help="Kimi data root (default: KIMI_CODE_HOME)")
     install.add_argument("--state-root", metavar="DIR", help="PACT state root (default: PACT_HOME)")
     install.add_argument("--adapter-root", metavar="DIR", help="Kimi host plugin source tree")
@@ -3497,9 +4548,9 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument(
         "--no-skills",
         action="store_true",
-        help="write the section without linking skills (generic)",
+        help="skip linking/installing skills (antigravity, generic)",
     )
-    install.add_argument("--plugin-root", metavar="DIR", help="upstream tree to link (generic)")
+    install.add_argument("--plugin-root", metavar="DIR", help="upstream tree to link or install from")
     install.add_argument("--profile", default="pact", help="DSH profile to create or update")
     install.add_argument("--dsh-home", metavar="DIR", help="DSH configuration root")
     install.add_argument("--dsh-cli", metavar="PATH", help="dsh executable to use")
@@ -3507,8 +4558,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--mode",
         default=None,
         help=(
-            "dsh: off, shadow or enforce (default: shadow for a new profile, preserved on "
-            "reinstall); claude-code: native (default) or bridged; "
+            "antigravity/dsh: off, shadow or enforce (default: shadow for a new install, "
+            "preserved on reinstall); claude-code: native (default) or bridged; "
             "kimi-code: shadow for a new install, preserved on reinstall, or enforce"
         ),
     )
@@ -3516,14 +4567,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--enforce-gate",
         action="append",
         metavar="GATE",
-        help="gate to enforce in shadow mode (repeatable; defaults to the two command gates)",
+        help=(
+            "gate to enforce in shadow mode, or opt in an auto-shadowed gate "
+            "under --mode enforce (repeatable)"
+        ),
     )
     install.add_argument(
         "--reset",
         action="store_true",
         help=(
-            "dsh reinstall: reset mode/enforceGates to the flags/defaults instead of "
-            "preserving the block's current values"
+            "reinstall: reset mode/enforceGates/gates/role to the flags/defaults instead of "
+            "preserving existing values"
         ),
     )
     install.add_argument(
@@ -3551,8 +4605,31 @@ def build_parser() -> argparse.ArgumentParser:
     install.set_defaults(func=_cmd_install)
 
     uninstall = subparsers.add_parser("uninstall", help="remove the bridge from a host platform")
-    uninstall.add_argument("platform", choices=["dsh", "generic", "claude-code", "kimi-code"], help="platform to uninstall from")
-    uninstall.add_argument("--target", default=".", help="project directory for generic uninstalls")
+    uninstall.add_argument(
+        "platform",
+        choices=["antigravity", "claude-code", "dsh", "generic", "kimi-code"],
+        help="platform to uninstall from",
+    )
+    uninstall.add_argument(
+        "--scope",
+        choices=["global", "workspace"],
+        default="global",
+        help="Antigravity uninstall scope: global or workspace",
+    )
+    uninstall.add_argument(
+        "--antigravity-home",
+        metavar="DIR",
+        help=(
+            "PACT installer destination root for Antigravity "
+            "(overrides ANTIGRAVITY_CONFIG_DIR; agy loads ~/.gemini/config/plugins/ "
+            "unless registered in plugins.json)"
+        ),
+    )
+    uninstall.add_argument(
+        "--target",
+        default=None,
+        help="project directory for workspace or generic uninstalls",
+    )
     uninstall.add_argument("--kimi-home", metavar="DIR", help="Kimi data root (default: KIMI_CODE_HOME)")
     uninstall.add_argument("--state-root", metavar="DIR", help="PACT state root (default: PACT_HOME)")
     uninstall.add_argument("--skills-root", metavar="DIR", help="shared skills root for generic uninstalls")
@@ -3780,12 +4857,64 @@ def build_parser() -> argparse.ArgumentParser:
         "--plugin-root", metavar="DIR", help="vendored PACT tree to serve (default: resolve)"
     )
     serve.add_argument(
+        "--idle-timeout",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="exit cleanly after this many idle seconds (must be finite, > 0, and <= 86400)",
+    )
+    serve.add_argument(
         "--adapter-state-root",
         metavar="DIR",
         default=None,
         help=argparse.SUPPRESS,
     )
     serve.set_defaults(func=_cmd_serve)
+
+    antigravity = subparsers.add_parser("antigravity", help="Antigravity platform hook bridge")
+    antigravity_actions = antigravity.add_subparsers(dest="action", required=True)
+    antigravity_hook = antigravity_actions.add_parser(
+        "hook",
+        help="evaluate one Antigravity lifecycle hook payload from stdin",
+        allow_abbrev=False,
+    )
+    antigravity_hook.add_argument(
+        "--config",
+        action=_RecordAntigravityHookFlag,
+        metavar="FILE",
+        help="path to pact-config.json",
+    )
+    antigravity_hook.add_argument(
+        "--plugin-root",
+        action=_RecordAntigravityHookFlag,
+        metavar="DIR",
+        help="vendored PACT tree",
+    )
+    antigravity_hook.add_argument(
+        "--state-root",
+        action=_RecordAntigravityHookFlag,
+        metavar="DIR",
+        help="state root for this hook",
+    )
+    antigravity_hook.add_argument(
+        "--python",
+        action=_RecordAntigravityHookFlag,
+        metavar="PATH",
+        help="interpreter for hook children",
+    )
+    antigravity_hook.add_argument(
+        "--warm-socket",
+        action=_RecordAntigravityHookFlag,
+        metavar="PATH",
+        help="warm worker unix socket",
+    )
+    antigravity_hook.add_argument(
+        "--event",
+        action=_RecordAntigravityHookFlag,
+        metavar="EVENT",
+        help="Antigravity hook event hint for fail-closed handling (e.g. PreToolUse)",
+    )
+    antigravity_hook.set_defaults(func=_cmd_antigravity_hook, _antigravity_hook_argv=None)
 
     return parser
 
@@ -3795,12 +4924,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if _should_passthrough(arguments):
         return _launch_claude(arguments)
+    if (
+        len(arguments) >= 2
+        and arguments[0] == "antigravity"
+        and arguments[1] == "hook"
+    ):
+        hook_args = arguments[2:]
+        if not _is_antigravity_hook_help_request(hook_args):
+            # R10-B1 / R11-B1: forward verbatim to run_cli_hook() without lossy
+            # build_parser().parse_args() re-parsing so sticky blank/dangling
+            # --config, bogus flags with --help, and fail-closed PreToolUse
+            # handling share one single source of truth.
+            from .adapters.antigravity_bridge import run_cli_hook
+
+            return int(run_cli_hook(hook_args))
     parser = build_parser()
     args = parser.parse_args(arguments)
     try:
         return int(args.func(args))
     except PactHarnessError as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+        _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
 
 

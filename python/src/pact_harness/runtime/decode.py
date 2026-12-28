@@ -62,6 +62,7 @@ value is never interpolated into `problem` or into the model-visible message.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -207,20 +208,37 @@ def _consume_to_terminator(text: str, start: int, *, bel_terminates: bool) -> in
     return None
 
 
+_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def scrub_surrogates(text: str) -> str:
+    """Replace lone UTF-16 surrogates (``U+D800..U+DFFF``) with ``U+FFFD``.
+
+    Valid Unicode scalar values pass through unchanged; every lone surrogate
+    code unit is replaced with the Unicode replacement character so downstream
+    UTF-8 serialization and stdout writes can never fail with
+    ``UnicodeEncodeError``.
+    """
+    return _LONE_SURROGATE_RE.sub("\ufffd", text)
+
+
 def _strip_format_controls(text: str) -> str:
-    """Strip terminal escapes, C0/C1 controls and the targeted format set.
+    """Strip terminal escapes, C0/C1 controls, lone surrogates and the targeted format set.
 
     Single-pass state machine over TEXT/ESC/CSI/OSC/DCS. Terminated CSI, OSC
     (BEL or ST) and DCS/SOS/PM/APC (ST) sequences are dropped whole; an
     UNTERMINATED sequence drops the remainder and appends
     UNTERMINATED_CONTROL_MARKER once, because the rest of the stream is inside
     the control string. Newline and tab survive because they carry structure.
+    Lone UTF-16 surrogates (``U+D800..U+DFFF``) are replaced with ``U+FFFD`` so
+    sanitized directive text is always valid UTF-8.
 
-    Guarantee: no ESC byte, no C0 control except newline/tab, no C1 control and
-    none of the targeted bidi/zero-width set reaches model-visible text. Not a
-    guarantee of "safe text": homoglyphs, combining marks and all other
-    category-Cf characters survive (the recorded G-63 residual). ZWNJ U+200C and
-    ZWJ U+200D are deliberately preserved for shaping and emoji sequences.
+    Guarantee: no ESC byte, no C0 control except newline/tab, no C1 control,
+    no lone UTF-16 surrogate, and none of the targeted bidi/zero-width set
+    reaches model-visible text. Not a guarantee of "safe text": homoglyphs,
+    combining marks and all other category-Cf characters survive (the recorded
+    G-63 residual). ZWNJ U+200C and ZWJ U+200D are deliberately preserved for
+    shaping and emoji sequences.
 
     Both channel policies call this one primitive: the stream path (labelled,
     tail-bound) and the payload path (unlabelled, head-bound).
@@ -267,12 +285,20 @@ def _strip_format_controls(text: str) -> str:
         if code < 0x20 or 0x7F <= code <= 0x9F:
             index += 1
             continue
+        if 0xD800 <= code <= 0xDFFF:
+            out.append("\ufffd")
+            index += 1
+            continue
         if char in _TARGETED_FORMAT_CONTROLS:
             index += 1
             continue
         out.append(char)
         index += 1
     return "".join(out)
+
+
+#: Public alias for cross-package callers (ARC-S2).
+strip_format_controls = _strip_format_controls
 
 
 def sanitize_stream_text(text: str) -> str:
@@ -369,7 +395,7 @@ def _parse(stdout: bytes) -> tuple[dict[str, Any] | None, bool]:
         return None, True
     try:
         parsed = json.loads(text)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return None, False
     if not isinstance(parsed, dict):
         return None, False
