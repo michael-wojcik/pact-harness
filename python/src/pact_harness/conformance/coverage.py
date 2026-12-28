@@ -645,9 +645,8 @@ def evaluate_coverage(
        in the vendored manifest.
     """
     registry = HookRegistry.from_plugin_root(Path(plugin_root))
-    adapter = get_adapter(adapter_id)
-    adapter_id = adapter.id
-    declared = adapter.capabilities
+    adapter_id = normalize_adapter_id(adapter_id)
+    declared = get_adapter(adapter_id).capabilities
 
     # A manifest can carry more than one kind (PreToolUse runs both tool.pre and
     # agent.spawn.pre), so keep every kind: naming only one would tell a reader
