@@ -4,10 +4,10 @@ Location: python/src/pact_harness/mcp/board_tools.py
 Summary: Validates MCP tool arguments against strict JSON schemas and routes
          board tool calls into the adapter-scoped Board namespace after
          normalizing adapter aliases via ``normalize_adapter_id()``
-         (``"antigravity"`` for ``"antigravity"``; ``"kimi-code"`` for
-         ``"kimi-code"``, ``"mcp"`` including its ``"generic"`` alias, or
-         ``None``; raises ``BoardError("invalid_namespace", ...)`` for other
-         adapters).
+         (``"antigravity"`` for ``"antigravity"`` including its ``"agy"``
+         shorthand alias; ``"kimi-code"`` for ``"kimi-code"``, ``"mcp"``
+         including its ``"generic"`` alias, or ``None``; raises
+         ``BoardError("invalid_namespace", ...)`` for other adapters).
 Used by: pact_harness.mcp.tools (TOOL_DEFINITIONS, call_tool),
          pact_harness.mcp.server (board_supported_for_adapter, BOARD_TOOL_NAMES).
 """

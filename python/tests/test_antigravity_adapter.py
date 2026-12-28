@@ -107,6 +107,7 @@ from pact_harness.adapters.registry import (
     available_adapters,
     detect_adapter,
     get_adapter,
+    normalize_adapter_id,
 )
 from pact_harness.capabilities import Applies, Capability, Tier, applicability_for
 from pact_harness.contract import (
@@ -306,13 +307,20 @@ def test_antigravity_modules_import_no_other_concrete_adapter() -> None:
 
 def test_registry_wiring_and_detection_precedence() -> None:
     assert "antigravity" in available_adapters()
-    assert ADAPTER_ALIASES == {"generic": "mcp"}
+    assert ADAPTER_ALIASES == {"agy": "antigravity", "generic": "mcp"}
+    assert normalize_adapter_id("agy") == "antigravity"
+    assert normalize_adapter_id(" agy ") == "antigravity"
     adapter = get_adapter("antigravity")
     assert isinstance(adapter, AntigravityAdapter)
     assert adapter.id == "antigravity"
+    aliased = get_adapter("agy")
+    assert isinstance(aliased, AntigravityAdapter)
+    assert aliased.id == "antigravity"
 
     # Explicit PACT_ADAPTER > DSH > KIMI_PLUGIN_ROOT > CLAUDE_PLUGIN_ROOT > ANTIGRAVITY_PLUGIN_ROOT > ambient Antigravity > mcp
     assert detect_adapter({"PACT_ADAPTER": "antigravity", "DSH_SESSION_ID": "x"}) == "antigravity"
+    assert detect_adapter({"PACT_ADAPTER": "agy"}) == "antigravity"
+    assert detect_adapter({"PACT_ADAPTER": " agy ", "DSH_SESSION_ID": "x"}) == "antigravity"
     assert detect_adapter({"DSH_SESSION_ID": "x", "ANTIGRAVITY_SESSION_ID": "y"}) == "dsh"
     assert detect_adapter({"DSH_PROFILE": "pact", "ANTIGRAVITY_APP_DATA_DIR": "/a"}) == "dsh"
     assert detect_adapter({"KIMI_PLUGIN_ROOT": "/k", "CLAUDE_PLUGIN_ROOT": "/c"}) == "kimi-code"

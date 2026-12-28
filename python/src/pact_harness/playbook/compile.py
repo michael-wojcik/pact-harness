@@ -30,6 +30,7 @@ import shlex
 from pathlib import Path
 from typing import Any
 
+from ..adapters.registry import normalize_adapter_id
 from ..errors import PactHarnessError
 from .model import Command, Persona, Playbook, SkillSummary
 from .prose_declarations import check_prose
@@ -571,6 +572,7 @@ def compile_playbook(
     commit: str = "",
 ) -> Playbook:
     """Compile the vendored tree for one platform."""
+    platform = normalize_adapter_id(platform)
     try:
         root = plugin_root.resolve(strict=True)
     except (OSError, RuntimeError, ValueError) as exc:

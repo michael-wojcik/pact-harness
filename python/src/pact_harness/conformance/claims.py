@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Collection, Mapping
 
+from ..adapters.registry import normalize_adapter_id
 from ..capabilities import Capability
 from ..errors import PactHarnessError
 
@@ -154,6 +155,7 @@ def claim_matrix_path(harness_root: Path) -> Path:
 
 def witness_bindings_path(harness_root: Path, adapter_id: str = "dsh") -> Path:
     """The adapter's witness-identity sidecar inside one harness checkout."""
+    adapter_id = normalize_adapter_id(adapter_id)
     if adapter_id == "dsh":
         return Path(harness_root) / WITNESS_BINDINGS_RELATIVE
     return (
@@ -166,6 +168,7 @@ def witness_bindings_path(harness_root: Path, adapter_id: str = "dsh") -> Path:
 
 def unsupported_declaration_path(harness_root: Path, adapter_id: str = "dsh") -> Path:
     """The platform document that binds declared-unsupported capabilities."""
+    adapter_id = normalize_adapter_id(adapter_id)
     filename = "unsupported.md" if adapter_id == "dsh" else f"{adapter_id}.md"
     return Path(harness_root) / "docs" / "platforms" / filename
 
@@ -218,6 +221,7 @@ def evaluate_claim_matrix(
     a failure, never raised: unlike the matrix itself, it is structural evidence
     whose absence means the identity binding did not ship.
     """
+    adapter_id = normalize_adapter_id(adapter_id)
     repo_root = Path(repo_root)
     declared_set = frozenset(str(value) for value in declared)
     failures: list[str] = []

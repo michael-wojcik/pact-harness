@@ -2797,9 +2797,10 @@ def _cmd_install(args: argparse.Namespace) -> int:
     """Install the bridge into a host platform."""
     from .install.dsh import InstallError, install_dsh, is_gui_profile
 
+    canonical_platform = normalize_adapter_id(args.platform)
     normalized_ag_args: _NormalizedAntigravityInstallArgs | None = None
     ag_venv_state_root: Path | None = None
-    if args.platform == "antigravity":
+    if canonical_platform == "antigravity":
         scope_error = _validate_antigravity_scope_args(args, verb="install")
         if scope_error is not None:
             return scope_error
@@ -2818,7 +2819,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
     if getattr(args, "venv", False):
         from .install.venv import VenvError, ensure_venv, venv_root
 
-        if args.platform == "antigravity" and ag_venv_state_root is not None:
+        if canonical_platform == "antigravity" and ag_venv_state_root is not None:
             venv_state = ag_venv_state_root
         elif getattr(args, "state_root", None) is not None:
             venv_state_resolved, state_err = _resolve_cli_state_root(args.state_root)
@@ -2827,7 +2828,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
             venv_state = venv_state_resolved
         else:
             try:
-                venv_state = resolve_state_root(adapter=args.platform).path
+                venv_state = resolve_state_root(adapter=canonical_platform).path
             except (OSError, RuntimeError, ValueError) as exc:
                 _safe_print(
                     f"pact: cannot resolve state root: {_sanitize_diagnostic_text(str(exc))}",
@@ -2843,15 +2844,15 @@ def _cmd_install(args: argparse.Namespace) -> int:
         line = f"venv {state_word}: {venv.path} ({venv.python_version or 'unknown'})"
         _safe_print(line, file=sys.stderr if args.json else sys.stdout)
 
-    if args.platform == "antigravity":
+    if canonical_platform == "antigravity":
         return _cmd_install_antigravity(args, normalized=normalized_ag_args)
-    if args.platform == "generic":
+    if canonical_platform == "mcp":
         return _cmd_install_generic(args)
-    if args.platform == "claude-code":
+    if canonical_platform == "claude-code":
         return _cmd_install_claude_code(args)
-    if args.platform == "kimi-code":
+    if canonical_platform == "kimi-code":
         return _cmd_install_kimi_code(args)
-    if args.platform != "dsh":
+    if canonical_platform != "dsh":
         _safe_print(f"pact: install for {args.platform!r} is not implemented yet", file=sys.stderr)
         return EXIT_PROBLEM
     from .install.modes import ModeTableError
@@ -2897,15 +2898,16 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
     """Remove the bridge from a host platform."""
     from .install.dsh import InstallError, uninstall_dsh
 
-    if args.platform == "antigravity":
+    canonical_platform = normalize_adapter_id(args.platform)
+    if canonical_platform == "antigravity":
         return _cmd_uninstall_antigravity(args)
-    if args.platform == "generic":
+    if canonical_platform == "mcp":
         return _cmd_uninstall_generic(args)
-    if args.platform == "claude-code":
+    if canonical_platform == "claude-code":
         return _cmd_uninstall_claude_code(args)
-    if args.platform == "kimi-code":
+    if canonical_platform == "kimi-code":
         return _cmd_uninstall_kimi_code(args)
-    if args.platform != "dsh":
+    if canonical_platform != "dsh":
         _safe_print(f"pact: uninstall for {args.platform!r} is not implemented yet", file=sys.stderr)
         return EXIT_PROBLEM
     try:
@@ -2947,7 +2949,7 @@ def _cmd_mode(args: argparse.Namespace) -> int:
         validate_gate_id,
     )
 
-    adapter = args.adapter or "dsh"
+    adapter = normalize_adapter_id(args.adapter or "dsh")
     if adapter != "dsh":
         _safe_print(f"pact: pact mode supports only the dsh adapter, not {adapter!r}", file=sys.stderr)
         return EXIT_USAGE
@@ -3179,7 +3181,7 @@ def _cmd_event(args: argparse.Namespace) -> int:
         return state_rc
     try:
         config = config_for(
-            adapter_id=args.adapter,
+            adapter_id=adapter.id,
             plugin_root=event_plugin_root,
             state_root=event_state_root,
             python=args.python,
@@ -3238,10 +3240,11 @@ def _cmd_conformance(args: argparse.Namespace) -> int:
         except UpstreamCorpusError as exc:
             _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_PROBLEM
+    canonical_adapter = normalize_adapter_id(args.adapter)
     try:
         report = run_conformance(
             plugin_root,
-            adapter_id=args.adapter,
+            adapter_id=canonical_adapter,
             python=args.python,
             state_root=state_root,
             extra_frames=extra_frames,
@@ -3256,7 +3259,7 @@ def _cmd_conformance(args: argparse.Namespace) -> int:
         try:
             parity = run_parity(
                 plugin_root,
-                adapter_id=args.adapter,
+                adapter_id=canonical_adapter,
                 python=args.python,
                 extra_frames=extra_frames,
             )
@@ -3314,7 +3317,7 @@ def _cmd_playbook_build(args: argparse.Namespace) -> int:
     try:
         playbook = compile_playbook(
             plugin_root,
-            platform=args.platform,
+            platform=normalize_adapter_id(args.platform),
             pact_version=pact_version,
             commit=commit,
         )
@@ -3755,7 +3758,7 @@ def _cmd_hook(args: argparse.Namespace) -> int:
         state_root = explicit_state_root
     else:
         try:
-            state_root = resolve_state_root(adapter=args.adapter).path
+            state_root = resolve_state_root(adapter=adapter.id).path
         except (OSError, RuntimeError, ValueError) as exc:
             _safe_print(
                 f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
@@ -3808,7 +3811,7 @@ def _cmd_hook(args: argparse.Namespace) -> int:
 
 def _cmd_migrate_state(args: argparse.Namespace) -> int:
     """Move one state root to another, refusing partial moves."""
-    adapter = args.adapter or detect_adapter()
+    adapter = normalize_adapter_id(args.adapter or detect_adapter())
     try:
         source = (
             expand_tilde_path_strict(args.from_dir)
@@ -3983,7 +3986,7 @@ def _cmd_migrate_memory(args: argparse.Namespace) -> int:
     plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
     if plugin_rc is not None or plugin_root is None:
         return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
-    adapter = args.adapter or detect_adapter()
+    adapter = normalize_adapter_id(args.adapter or detect_adapter())
     try:
         state = resolve_state_root(adapter=adapter)
         target = expand_tilde_path_strict(args.to) if args.to else None
@@ -4498,7 +4501,7 @@ def build_parser() -> argparse.ArgumentParser:
     install = subparsers.add_parser("install", help="install the bridge into a host platform")
     install.add_argument(
         "platform",
-        choices=["antigravity", "claude-code", "dsh", "generic", "kimi-code"],
+        choices=["agy", "antigravity", "claude-code", "dsh", "generic", "kimi-code"],
         help="platform to install into",
     )
     install.add_argument(
@@ -4607,7 +4610,7 @@ def build_parser() -> argparse.ArgumentParser:
     uninstall = subparsers.add_parser("uninstall", help="remove the bridge from a host platform")
     uninstall.add_argument(
         "platform",
-        choices=["antigravity", "claude-code", "dsh", "generic", "kimi-code"],
+        choices=["agy", "antigravity", "claude-code", "dsh", "generic", "kimi-code"],
         help="platform to uninstall from",
     )
     uninstall.add_argument(

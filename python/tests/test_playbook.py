@@ -136,6 +136,16 @@ def test_antigravity_platform_notes_publish_v495_guidance(pin) -> None:
         pact_version=pin.pact_version,
         commit=pin.commit,
     )
+    agy_alias = compile_playbook(
+        plugin_root(),
+        platform="agy",
+        pact_version=pin.pact_version,
+        commit=pin.commit,
+    )
+    assert agy_alias.platform == "antigravity"
+    assert agy_alias.warnings == ()
+    assert agy_alias.platform_notes == antigravity.platform_notes
+    assert agy_alias.platform_notes.strip()
     notes = antigravity.platform_notes
     assert antigravity.warnings == ()
     assert "`{config_dir}` on Antigravity (PACT v4.9.9)" in notes

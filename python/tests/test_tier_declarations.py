@@ -134,16 +134,20 @@ def test_mcp_cannot_pass_a_tier_above_t0(
 
 
 def test_the_generic_alias_resolves_to_the_shipped_adapter() -> None:
-    assert ADAPTER_ALIASES == {"generic": "mcp"}
+    assert ADAPTER_ALIASES == {"agy": "antigravity", "generic": "mcp"}
     assert normalize_adapter_id("generic") == "mcp"
     assert normalize_adapter_id(" mcp ") == "mcp"
     assert get_adapter("generic").id == "mcp"
+    assert normalize_adapter_id("agy") == "antigravity"
+    assert normalize_adapter_id(" agy ") == "antigravity"
+    assert get_adapter("agy").id == "antigravity"
 
 
 def test_detection_returns_shipped_ids_except_an_explicit_typo() -> None:
     shipped = (
         ({}, "mcp"),
         ({"PACT_ADAPTER": "generic"}, "mcp"),
+        ({"PACT_ADAPTER": "agy"}, "antigravity"),
         ({"PACT_ADAPTER": " dsh "}, "dsh"),
         ({"DSH_SESSION_ID": "s"}, "dsh"),
         ({"ANTIGRAVITY_APP_DATA_DIR": "/tmp/agy"}, "antigravity"),
@@ -174,6 +178,13 @@ def test_cli_doctor_accepts_the_legacy_alias(
     assert payload["adapter_implemented"] is True
     assert payload["tier"] == "T0"
     assert not any("not implemented" in note for note in payload["notes"])
+
+    code_agy, payload_agy = doctor_payload(capsys, "agy")
+    assert code_agy == (1 if payload_agy["errors"] else 0)
+    assert payload_agy["adapter"] == "antigravity"
+    assert payload_agy["adapter_implemented"] is True
+    assert payload_agy["tier"] == "T2"
+    assert not any("not implemented" in note for note in payload_agy["notes"])
 
 
 def test_the_docs_declare_the_derived_tier() -> None:

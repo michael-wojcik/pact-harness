@@ -839,7 +839,8 @@ command, and `doctor` warns when the tree in use has uncommitted changes.
 - `vendor/pact-plugin` — PACT, pinned as a git submodule. Never edited.
 - `harness/pact-pin.json` — the pin of record; CI compares it against the submodule.
 - `harness/upstream-surface.v1.json` — the extracted surface baseline.
-- `python/src/pact_harness/` — the runtime.
+- `python/src/pact_harness/` — the runtime, CLI, core Python adapters (including Antigravity and Claude Code), and dynamic Antigravity plugin installer.
+- `adapters/antigravity/` — pointer README to the in-package Antigravity (`agy`) adapter, hook bridge, and dynamic plugin installer.
 - `adapters/dsh/` — the cordis bridge.
 - `adapters/kimi-code/` — the Python-standard-library Kimi host plugin and captured wire fixtures.
 - `tools/` — repository tooling, including the upstream sync script.
