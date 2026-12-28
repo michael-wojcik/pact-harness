@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.12.5: Lower-bound-only DSH engine range
+
+**Preparation status (2026-12-27):** this section prepares release candidate `0.12.5` only. At preparation time `v0.12.5` was not tagged, not created as a GitHub release, and not published to PyPI or npm. It removes the DSH adapter's upper engine cap so installed DSH release candidates and finals at or above `0.2.0` are admitted; this preparation verified the declared range with semver `includePrerelease: true`, not through a live installed-host DSH session.
+
+### DSH adapter
+
+- `adapters/dsh/package.json` now declares `engines.dsh` as the lower-bound-only range `>=0.2.0`, removing the `<0.4.0-0` upper cap and `0.4.0-alpha.1` exact prerelease allowlist. Installed DSH `0.4.0-rc.1` rejected published `@pact-harness/dsh@0.12.4` because DSH evaluates that range with `includePrerelease: true`; `>=0.2.0` admits `0.4.0-rc.1` and newer RCs and finals under the same evaluation while versions below `0.2.0` remain unsupported. Focused regression assertions in `python/tests/test_release_lane.py` pin the lower-bound-only range and reject upper caps or exact-prerelease allowlists. The DSH host-lane CI matrix keeps its historical `0.3.0-rc.4`, `0.3.0-rc.5` and `0.4.0-alpha.1` versions unchanged.
+
 ## v0.12.4: Explicit real-installed-host boundary evidence lane
 
 **Preparation status (2026-12-27):** this section prepares release candidate `0.12.4` only. At preparation time `v0.12.4` was not tagged, not created as a GitHub release, and not published to PyPI or npm. It decouples the default Python regression suite from the auto-updating ambient DSH desktop install. No release tag, publication, hosted CI wiring, hash override or re-pinning is part of this preparation.

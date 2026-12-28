@@ -3431,9 +3431,12 @@ def test_every_workflow_dsh_global_install_uses_the_exact_native_allowlist():
     assert current.count("run: npm install --global pnpm@10") == 1
     for version in ("0.3.0-rc.4", "0.3.0-rc.5", "0.4.0-alpha.1"):
         assert f'- "{version}"' in current, version
-    assert json.loads((ROOT / "adapters" / "dsh" / "package.json").read_text(encoding="utf-8"))["engines"]["dsh"] == (
-        ">=0.2.0 <0.4.0-0 || 0.4.0-alpha.1"
-    )
+    manifest = json.loads((ROOT / "adapters" / "dsh" / "package.json").read_text(encoding="utf-8"))
+    assert manifest["engines"]["dsh"] == ">=0.2.0"
+    # Develop against the latest DSH RC: an upper cap or exact-prerelease
+    # allowlist would reject newer hosts under includePrerelease.
+    assert "<" not in manifest["engines"]["dsh"]
+    assert "||" not in manifest["engines"]["dsh"]
     # The doctor step runs the vendor-pin check, which needs the pinned tag in
     # vendor/pact-plugin (git describe --tags --exact-match). Materialize that
     # history in the checkout itself rather than relying on a shallow submodule
