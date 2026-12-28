@@ -1602,13 +1602,52 @@ def test_cli_install_reinstall_reset_and_uninstall_global_and_workspace(
     assert "uninstalled antigravity plugin (workspace)" in out
     assert not (workspace / ".agents" / "plugins" / PLUGIN_NAME).exists()
 
-    # Shorthand "agy" alias installs/uninstalls and compiles the canonical "antigravity" playbook
+    # Shorthand "agy" alias installs/uninstalls (incl. happy-path --venv reinstall preserving stateRoot)
+    # and compiles the canonical "antigravity" playbook
+    from pact_harness.install import venv as venv_mod
+
     agy_alias_home = tmp_path / "agy-alias"
-    code = cli.main(["install", "agy", "--antigravity-home", str(agy_alias_home), "--json"])
+    preserved_state = tmp_path / "agy-preserved-state"
+    preserved_state.mkdir()
+    code = cli.main(
+        [
+            "install",
+            "agy",
+            "--antigravity-home",
+            str(agy_alias_home),
+            "--state-root",
+            str(preserved_state),
+            "--json",
+        ]
+    )
     assert code == 0
     alias_installed = json.loads(capsys.readouterr().out)
     assert alias_installed["scope"] == "global"
     assert (agy_alias_home / "plugins" / PLUGIN_NAME / "plugin.json").is_file()
+    assert (
+        json.loads((agy_alias_home / "plugins" / PLUGIN_NAME / CONFIG_NAME).read_text(encoding="utf-8"))[
+            "stateRoot"
+        ]
+        == str(preserved_state)
+    )
+
+    observed_venv_paths: list[Path] = []
+
+    def _stub_ensure_venv(path: Path, **_kwargs) -> venv_mod.VenvResult:
+        observed_venv_paths.append(Path(path))
+        return venv_mod.VenvResult(
+            path=Path(path),
+            created=False,
+            interpreter=sys.executable,
+            python_version="3.12",
+        )
+
+    with monkeypatch.context() as mp_venv_ok:
+        mp_venv_ok.setattr(venv_mod, "ensure_venv", _stub_ensure_venv)
+        code = cli.main(["install", "agy", "--antigravity-home", str(agy_alias_home), "--venv", "--json"])
+    assert code == 0
+    _ = capsys.readouterr()
+    assert observed_venv_paths == [preserved_state / "venv"]
 
     code = cli.main(["uninstall", "agy", "--antigravity-home", str(agy_alias_home), "--json"])
     assert code == 0
@@ -1628,8 +1667,6 @@ def test_cli_install_reinstall_reset_and_uninstall_global_and_workspace(
     assert "Antigravity" in pb_data["platform_notes"]
 
     # Shorthand "agy" workspace install, uninstall, and scope-conflict rejection (pre-ensure_venv)
-    from pact_harness.install import venv as venv_mod
-
     def _forbid_ensure_venv(*_args, **_kwargs):
         raise AssertionError("ensure_venv must not run when agy preflight fails")
 

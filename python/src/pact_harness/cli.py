@@ -2846,13 +2846,13 @@ def _cmd_install(args: argparse.Namespace) -> int:
 
     if canonical_platform == "antigravity":
         return _cmd_install_antigravity(args, normalized=normalized_ag_args)
-    if args.platform == "generic":
+    if canonical_platform == "mcp":
         return _cmd_install_generic(args)
-    if args.platform == "claude-code":
+    if canonical_platform == "claude-code":
         return _cmd_install_claude_code(args)
-    if args.platform == "kimi-code":
+    if canonical_platform == "kimi-code":
         return _cmd_install_kimi_code(args)
-    if args.platform != "dsh":
+    if canonical_platform != "dsh":
         _safe_print(f"pact: install for {args.platform!r} is not implemented yet", file=sys.stderr)
         return EXIT_PROBLEM
     from .install.modes import ModeTableError
@@ -2901,13 +2901,13 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
     canonical_platform = normalize_adapter_id(args.platform)
     if canonical_platform == "antigravity":
         return _cmd_uninstall_antigravity(args)
-    if args.platform == "generic":
+    if canonical_platform == "mcp":
         return _cmd_uninstall_generic(args)
-    if args.platform == "claude-code":
+    if canonical_platform == "claude-code":
         return _cmd_uninstall_claude_code(args)
-    if args.platform == "kimi-code":
+    if canonical_platform == "kimi-code":
         return _cmd_uninstall_kimi_code(args)
-    if args.platform != "dsh":
+    if canonical_platform != "dsh":
         _safe_print(f"pact: uninstall for {args.platform!r} is not implemented yet", file=sys.stderr)
         return EXIT_PROBLEM
     try:
