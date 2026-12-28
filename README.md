@@ -71,6 +71,45 @@ enforcement block.
 Full quickstart, including how to prove the installation without a model key:
 [docs/platforms/dsh.md](docs/platforms/dsh.md).
 
+### Antigravity
+
+```sh
+pact install antigravity
+agy --agent pact-orchestrator
+pact doctor --adapter antigravity
+```
+
+That installs a self-contained native Antigravity plugin (**Tier T2**, verified
+on `agy 1.6.1`) into `~/.gemini/config/plugins/pact/` (or a portable workspace
+plugin at `.agents/plugins/pact/` with `pact install antigravity --scope workspace --target .`),
+bundling schema-clean `plugin.json`, 128×128 `assets/logo.svg`, root `hooks.json`
+wiring all 6 host hooks (`SessionStart`, `PreInvocation`, `PostInvocation`,
+`PreToolUse`, `PostToolUse`, `Stop`) via a pure-stdlib fail-closed
+`./scripts/pact-hook.py` shim, a lazy detached warm worker
+(`ag-<sha256(resolved_plugin_root)[:12]>.sock`, with legacy `antigravity.sock`
+fallback when `pluginRoot` is unset),
+`mcp_config.json` exposing 19 MCP tools including the generalized executable
+**MCP PACT Board** (`PACT_HOME/antigravity/board/`), `rules/AGENTS.md`, bundled
+`protocols/`, all 13 least-privilege personas in `agents/*.md` (`inheritMcp: false`
+on read-only reviewers `pact-auditor` and `pact-security-engineer`), and **34
+zero-symlink copied skills** (21 vendored + 13 compiled `/pact-*` commands, with
+oversized skills split into `<= 24 KB` wrappers pointing to relative
+`references/full.md` (or `references/full-skill.md` when a vendored skill already
+ships `references/full.md`) so `agy plugin validate --strict` exits 0 with 0
+warnings).
+A fresh install runs in `shadow` mode enforcing `git_commit_check` (proven
+Claude/Antigravity verdict parity) with fail-safe `defaultRole: "unknown"`,
+deterministic `rootConversationId` teammate identity, and `--mode enforce`
+auto-pinning Tier T2-incompatible `acceptance_stall_launcher`, `dispatch_gate`,
+and `merge_guard_pre` to `shadow` unless explicitly opted in. All 5 validated
+Antigravity JSON artifacts (the 4 conformance matrices plus
+`antigravity-parity-matrix.json` under `docs/conformance/antigravity-*.json`)
+are checked by `pact doctor --adapter antigravity`; remove cleanly (preserving
+user-owned skills) with `pact uninstall antigravity`.
+
+Full guide, gate matrix, event/tool tables, and declared limits:
+[docs/platforms/antigravity.md](docs/platforms/antigravity.md).
+
 ### Kimi Code
 
 Kimi Code uses a per-user managed plugin and the warm PACT worker. The certified
@@ -139,6 +178,8 @@ See [docs/platforms/claude-code.md](docs/platforms/claude-code.md).
 |---|---|
 | `pact doctor` | Report what is actually wired: adapter, tier, registry, pin, transport, and GitHub readiness. Exits non-zero when a claim cannot be backed; the GitHub row is warning-class and never an error. |
 | `pact install dsh` / `pact uninstall dsh` | Install or remove the bridge in a DeepSeek Harness profile. |
+| `pact install antigravity` / `pact uninstall antigravity` | Install or remove the native Antigravity plugin (global or `--scope workspace`). |
+| `pact antigravity hook` | Run the Antigravity lifecycle hook bridge against one hook payload on stdin. |
 | `pact install … --venv` | Also create the memory CLI's virtual environment under the state home. |
 | `pact install generic` / `pact uninstall generic` | Write the managed `AGENTS.md` section and link the skills for an advisory platform. |
 | `pact install claude-code` | Native mode (nothing to install) or `--mode bridged --target DIR`, gated on byte parity across the 53-cell corpus. |
@@ -867,7 +908,7 @@ header or body drip that passes the deadline raises `TransientRegistryError` as
 a timeout. A response arriving at or after the deadline is a timeout even if it
 is a complete 200, 404 or 302. A complete 3xx response arriving before the
 deadline remains a permanent `ReleaseError`: redirects are refused and never
-followed, same-origin or cross-origin, and `Authorization` is never forwarded. A TLS certificate verification failure (`ssl.SSLCertVerificationError`) becomes a permanent plain `ReleaseError` ('TLS certificate verification failed for …') and is never retried or masked as a transient timeout, even near the deadline; an incomplete handshake that exhausts the total budget remains a transient timeout. HTTP response framing is validated fail-closed after the response begins and the deadline is checked (the deadline check remains first), including for non-2xx responses: parser header defects (`msg.defects`), conflicting, signed, non-digit or empty `Content-Length` values, `Transfer-Encoding` combined with `Content-Length`, unsupported, list, repeated or empty `Transfer-Encoding` values, `Transfer-Encoding` on HTTP 204 and nonzero `Content-Length` on 204 are rejected permanently. `Content-Length` is accepted only when every header line and comma-separated element is nonempty ASCII digits with one numerically identical value, and the validated normalized byte count is enforced; `Transfer-Encoding` is accepted only as exactly one case-insensitive `chunked` token without `Content-Length`; HTTP 204 is valid only with no `Transfer-Encoding` and absent or zero `Content-Length`; a close-delimited response without either header is accepted. Response bodies remain time-bounded with no byte cap.
+followed, same-origin or cross-origin, and `Authorization` is never forwarded. A TLS certificate verification failure (`ssl.SSLCertVerificationError`) becomes a permanent plain `ReleaseError` ('TLS certificate verification failed for …') and is never retried or masked as a transient timeout, even near the deadline; an incomplete handshake that exhausts the total budget remains a transient timeout. HTTP response framing is validated fail-closed after the response begins and the deadline is checked (the deadline check remains first), including for non-2xx responses: parser header defects (`msg.defects`), conflicting, signed, non-digit or empty `Content-Length` values, `Transfer-Encoding` combined with `Content-Length`, unsupported, list, repeated or empty `Transfer-Encoding` values, `Transfer-Encoding` on HTTP 204 and nonzero `Content-Length` on 204 are rejected permanently. `Content-Length` is accepted only when every header line and comma-separated element is nonempty ASCII digits with one numerically identical value, and the validated normalized byte count is enforced; `Transfer-Encoding` is accepted only as exactly one case-insensitive `chunked` token without `Content-Length`; HTTP 204 is valid only with no `Transfer-Encoding` and absent or zero `Content-Length`; a close-delimited response without either header is accepted. Response bodies are both time-bounded and size-bounded: `Content-Length` values exceeding `16 MiB` (`16,777,216` bytes) are rejected permanently during framing validation (including on non-2xx responses prior to status classification), and 2xx `Content-Length`, chunked, and close-delimited response bodies are capped at `16 MiB` (`16,777,216` bytes) with at most `100` chunk trailers on chunked responses (non-2xx responses with valid framing return an empty body without reading body bytes), failing permanently with `ReleaseError` without retry when exceeded. Sending an `Authorization` header over plaintext `http://` to non-loopback hosts is refused permanently with `ReleaseError` (loopback hosts `localhost`, `127.0.0.1`, and `::1` remain allowed for local tests), and deeply nested JSON triggering `RecursionError` in release-lane JSON parsing fails permanently with `ReleaseError`.
 A non-finite clock fails closed with `ReleaseError`; a backwards clock cannot
 restore budget because the high-water observation is retained, and retry
 preflight uses the same high-water rule. Synchronous DNS resolution and an OS

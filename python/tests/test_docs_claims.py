@@ -117,6 +117,16 @@ def _dsh_deferred_recapture_prose_problems(text: str) -> list[str]:
     return problems
 
 
+def _current_p8_collected() -> int:
+    matches = re.findall(
+        r"^P8_COLLECTED\s*=\s*(\d+)\b",
+        _page("python/tests/test_docs_evidence_ledger.py"),
+        re.MULTILINE,
+    )
+    assert len(matches) == 1, f"expected single P8_COLLECTED definition, found {matches!r}"
+    return int(matches[0])
+
+
 _PR65_PART_A_SCOPE_CLARIFICATION = "PR #65 Part A current-scope clarification appended to this gate-specific text: any affirmative merge_guard_pre static promotion eligibility wording above is superseded earlier-round narrative. merge_guard_pre retains its actual enforced/proven runtime behavior, but its current human-maintained static promotion declaration is eligible:false with the explicit archived-R38-receipt blocker: archived Round-38 F01 evidence binds an earlier frozen delivery source tree only and supplies no current-source promotion proof, and no current final official emitted-and-audited F01 receipt exists. Nothing in this note changes this entry's own-gate mode, parity, witnesses, blockers, evidence meaning or ineligibility; promotion eligibility is static governance bound by docs/tests, never verified by audit_receipts. Raw archived bytes must be pinned before trust: manifest 243645 bytes sha256 f66703a9056fda1083cc254102d7e2223ccfde71e9c17a55cd240c018e645eb1; F01 404634 bytes sha256 794519efe43e11696ba073d68098737c13942692e3aaad4fc740905feb4fbf66; D7 194850 bytes sha256 b0b942f86881786bdd064a554a2fe65ba8f8c14aefedab16a752134aeecf38c5; sidecar 436994 bytes sha256 3b22f8ecda39d68e1e613128cdd88110e8e6adfc601b97d23ea62606ad3d5905. Any byte change, including a coherent recomputed rewrite of these cited archived artifacts, is rejected before parsing."
 
 
@@ -857,7 +867,7 @@ _RELEASE_AUTOMATION_REQUIRED = (
     "all three manifests must agree on one strict stable X.Y.Z version strictly ahead of every stable vN.N.N tag, and CHANGELOG.md must carry a nonempty ## vX.Y.Z section for the release notes",
     "Before merge, the required early PR guard in contract-and-pin checks every pull request and manual workflow_dispatch run on a non-main branch: all three manifests must agree on one strict stable candidate strictly ahead of every stable release tag and CHANGELOG.md must carry nonempty ## vX.Y.Z release notes. Pushes to main and manual workflow_dispatch runs on main skip that strict-ahead guard because the release lane revalidates and tags at the commit; a manual main dispatch can rerun validation after a tag already exists, whereas applying the ahead guard there would reject normal release and same-commit recovery. The PR check does not reserve a version: if two PRs prepare the same version, the first merge releases it and the second merge fails closed as stale until a fresh bump PR.",
     "Human review and merge remain mandatory: with AUTO_BUMP=true, auto-bump automation is mechanical preparation for L0/L1 only and at most opens a prepared pull request; it never merges that pull request or creates a tag. After a person reviews and merges it into main, the release lane automatically tags and publishes. The AUTO_BUMP change in .github/workflows/upstream.yml corrects only the explanatory comment; behavior is unchanged.",
-    "A TLS certificate verification failure (ssl.SSLCertVerificationError) becomes a permanent plain ReleaseError ('TLS certificate verification failed for …') and is never retried or masked as a transient timeout, even near the deadline; an incomplete handshake that exhausts the total budget remains a transient timeout. HTTP response framing is validated fail-closed after the response begins and the deadline is checked (the deadline check remains first), including for non-2xx responses: parser header defects (msg.defects), conflicting, signed, non-digit or empty Content-Length values, Transfer-Encoding combined with Content-Length, unsupported, list, repeated or empty Transfer-Encoding values, Transfer-Encoding on HTTP 204 and nonzero Content-Length on 204 are rejected permanently. Content-Length is accepted only when every header line and comma-separated element is nonempty ASCII digits with one numerically identical value, and the validated normalized byte count is enforced; Transfer-Encoding is accepted only as exactly one case-insensitive chunked token without Content-Length; HTTP 204 is valid only with no Transfer-Encoding and absent or zero Content-Length; a close-delimited response without either header is accepted. Response bodies remain time-bounded with no byte cap.",
+    "A TLS certificate verification failure (ssl.SSLCertVerificationError) becomes a permanent plain ReleaseError ('TLS certificate verification failed for …') and is never retried or masked as a transient timeout, even near the deadline; an incomplete handshake that exhausts the total budget remains a transient timeout. HTTP response framing is validated fail-closed after the response begins and the deadline is checked (the deadline check remains first), including for non-2xx responses: parser header defects (msg.defects), conflicting, signed, non-digit or empty Content-Length values, Transfer-Encoding combined with Content-Length, unsupported, list, repeated or empty Transfer-Encoding values, Transfer-Encoding on HTTP 204 and nonzero Content-Length on 204 are rejected permanently. Content-Length is accepted only when every header line and comma-separated element is nonempty ASCII digits with one numerically identical value, and the validated normalized byte count is enforced; Transfer-Encoding is accepted only as exactly one case-insensitive chunked token without Content-Length; HTTP 204 is valid only with no Transfer-Encoding and absent or zero Content-Length; a close-delimited response without either header is accepted. Response bodies are both time-bounded and size-bounded: Content-Length values exceeding 16 MiB (16,777,216 bytes) are rejected permanently during framing validation (including on non-2xx responses prior to status classification), and 2xx Content-Length, chunked, and close-delimited response bodies are capped at 16 MiB (16,777,216 bytes) with at most 100 chunk trailers on chunked responses (non-2xx responses with valid framing return an empty body without reading body bytes), failing permanently with ReleaseError without retry when exceeded. Sending an Authorization header over plaintext http:// to non-loopback hosts is refused permanently with ReleaseError (loopback hosts localhost, 127.0.0.1, and ::1 remain allowed for local tests), and deeply nested JSON triggering RecursionError in release-lane JSON parsing fails permanently with ReleaseError.",
     "Final accepted release-devops implementation validation under pinned Python 3.14.6 on 2026-12-23 recorded 513 passed for python/tests/test_release_lane.py plus python/tests/test_version.py (485 release-lane tests including 37 new selected cases, plus 28 version tests), one third-party warning, with the independent audit recording 46.43 seconds.",
     "tools/release_lane.py is 93623 bytes and 2295 lines with SHA-256 c44e88b71247e0d61d07a2d5af7100d888aaa9474ad570b4aa015e3b6cd74c7a",
     "python/tests/test_release_lane.py is 208495 bytes and 4484 lines with SHA-256 e89d5537014d6b9c593a688bfdf6ebf111088bb4daf63ad7fb7c858161e24b6f",
@@ -885,6 +895,7 @@ def test_release_automation_contract_is_documented_and_pinned() -> None:
     assert _release_automation_violations(readme) == []
     # Negative controls: each mutation restores a rejected release-lane design.
     flat = _plain(readme).replace("**", "")
+    assert "no byte cap" not in flat.lower()
     mutations = {
         "tag-only trigger": (
             "Only a push to main triggers the release workflow",
@@ -961,6 +972,22 @@ def test_release_automation_contract_is_documented_and_pinned() -> None:
         "historical counts presented final": (
             "Earlier 475 and 504 counts are historical, not final.",
             "Earlier 475 and 504 counts are the final validation.",
+        ),
+        "unbounded response body": (
+            "capped at 16 MiB (16,777,216 bytes)",
+            "time-bounded with no byte cap",
+        ),
+        "unbounded chunk trailers": (
+            "with at most 100 chunk trailers",
+            "with no chunk trailer limit",
+        ),
+        "plaintext http auth allowed": (
+            "Sending an Authorization header over plaintext http:// to non-loopback hosts is refused permanently with ReleaseError",
+            "Sending an Authorization header over plaintext http:// to non-loopback hosts is allowed",
+        ),
+        "nested json recursion retried": (
+            "deeply nested JSON triggering RecursionError in release-lane JSON parsing fails permanently with ReleaseError",
+            "deeply nested JSON triggering RecursionError in release-lane JSON parsing is retried as transient",
         ),
     }
     for name, (old_claim, rejected) in mutations.items():
@@ -1355,13 +1382,11 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     plan_r34_history = plan[r34_history:r35_history]
     plan_r35_history = plan[r35_history:r36_history]
     plan_r36_history = plan[r36_history:current]
-    plan_legacy = plan[r24_history:current]
     # plan_current retains all carried-forward accepted truth plus the
     # labelled historical records and the controlling Round-35 section;
     # controlling assertions use only the active Revision 38 section.
     plan_current = plan[r24_history:]
     plan_controlling = plan[current:]
-    plan_active = plan[:r23_history]
     for historical_round in (plan_r23_history, plan_r24_history, plan_r26_history, plan_r27_history, plan_r28_history, plan_r29_history, plan_r30_history, plan_r31_history, plan_r32_history, plan_r33_history, plan_r34_history, plan_r35_history, plan_r36_history):
         assert "(historical; superseded by Revision 41 §50)" in historical_round
     assert "(historical; superseded by Revision 41 §50)" in plan_r31_history[:300]
@@ -2960,7 +2985,7 @@ def test_round30_docs_only_malformed_custom_consent_correction_is_bounded():
     r30_marker = "## 42. Revision 33 Addendum"
     assert plan_raw.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 41)"
     active_index = plan.index(active_marker)
-    r34_history_index = plan.index(r34_history_marker)
+    assert r34_history_marker in plan
     r33_history_index = plan.index(r33_history_marker)
     r32_history_index = plan.index(r32_history_marker)
     r31_history_index = plan.index(r31_history_marker)
@@ -4176,7 +4201,6 @@ def test_round35_archive_writer_two_phase_and_bounded_exceptions_truth_is_guarde
     raw_plan = _page("docs/plans/dsh-behavioral-parity-remediation.md")
     readme = _plain(raw_readme)
     dsh = _plain(raw_dsh)
-    plan = _plain(raw_plan)
     marker = "<!-- gate-matrix:begin -->"
     dsh_manual_only = _plain(raw_dsh[: raw_dsh.index(marker)])
     r32_start = raw_plan.index("## 44. Revision 35 Addendum")
@@ -4567,14 +4591,12 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
     marker = "<!-- gate-matrix:begin -->"
     dsh_manual_only = _plain(raw_dsh[: raw_dsh.index(marker)])
     raw_plan = _page("docs/plans/dsh-behavioral-parity-remediation.md")
-    plan = _plain(raw_plan)
     r35_start = raw_plan.index("## 47. Revision 38 Addendum")
     r36_start = raw_plan.index("## 48. Revision 39 Addendum")
     r37_start = raw_plan.index("## 49. Revision 40 Addendum")
     r38_start = raw_plan.index("## 50. Revision 41 Addendum")
     plan_r35_history = _plain(raw_plan[r35_start:r36_start])
     plan_r36_history = _plain(raw_plan[r36_start:r37_start])
-    plan_r37_history = _plain(raw_plan[r37_start:r38_start])
     plan_controlling = _plain(raw_plan[r38_start:])
 
     note = 'Round-36 is the maintenance-candidate truth and truth-test reconciliation for the PR #64 CI-portability repairs on the integrated branch. It records the accepted candidate changes to process-snapshot admissibility, controlled boundary-fixture runtime selection and provenance preflight, atomic private activation-state creation, focused regressions and the measured Python collection census. Earlier accepted product and tooling behavior, including the merged Round-31 delivery and Kimi Code legacy-failure boundary, the archive contracts and all carried shadow, blocked, documentation-only and static-governance limits, remains landed. No installed-host ASAR or pinned vendor hook is changed, no new runtime arm, predicate, gate verdict, parity verdict, promotion or closure is created, and no final candidate fingerprint, official Round-36 evidence, reviewer approval or actual Linux CI outcome is claimed here. This maintenance candidate corrects reception of normal Linux process snapshots and startup ordering for the adapter-owned private state directory. Strict process rows still require positive pid, nonnegative ppid and pgid, nonempty state and normalized start; negative, nonnumeric, duplicate or malformed identities fail closed. Zero-PGID rows such as Linux kernel threads are admitted only as unrelated non-ownable rows: they can never form or authorize an owned anchor or signal. recordActivation now publishes its owner-only record atomically through writeStateFileAtomic with strictExisting:true, creating a missing private socket parent mode0700 under a loose umask while refusing a pre-existing broad or symlinked parent untouched. Controlled forge fixtures no longer borrow an ambient installed-host version or nonexistent macOS-only runtime paths; the official boundary path rechecks real clean read-only provenance before and after probing. Real-host boundary observations skip only when named prerequisites are absent; present-but-invalid dependencies still run and fail closed. These are bounded candidate repairs, not an assertion of full portability, universal containment or generic absolute parity.'
@@ -4659,7 +4681,7 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("R36 historical plan", plan_r36_history)):
         missing = _missing(surface, note_facts + living_facts)
         assert missing == [], (label, missing)
-    assert "P8_COLLECTED = 2436" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert _current_p8_collected() >= 2436
     assert "P8_COLLECTED = 1849" not in _page("python/tests/test_docs_evidence_ledger.py")
 
     # Current measured identities: the landed evidence version-label derivation fix changed receipts.py, boundaries.py and test_parity_evidence.py; test_parity_boundaries.py is a refreshed current-tree pin after the real-installed-host evidence lane split; the other four retain their prior pinned identities.
@@ -4774,7 +4796,7 @@ def test_round37_probe_fork_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 2436" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert _current_p8_collected() >= 2436
     assert "P8_COLLECTED = 1852" not in _page("python/tests/test_docs_evidence_ledger.py")
     # Actual candidate file identities: probe_fork.py retains its accepted Round-37 identity, test_parity_boundaries.py is a refreshed current-tree pin after the real-installed-host evidence lane split, receipts.py reflects the later accepted evidence version-label derivation fix, and index.js retains its current landed identity.
     expected_sources = {
@@ -4907,7 +4929,7 @@ def test_round38_native_tmp_fixture_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 2436" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert _current_p8_collected() >= 2436
     assert "P8_COLLECTED = 1852" not in _page("python/tests/test_docs_evidence_ledger.py")
     # Only the accepted test fixture changed in Round-38; the later accepted evidence version-label derivation fix updated receipts.py, while the production adapters/guard and probe_fork.py retain their measured identities.
     expected_sources = {
@@ -4923,7 +4945,6 @@ def test_round38_native_tmp_fixture_portability_truth_is_bounded():
         assert len(raw) == size and len(source.splitlines()) == lines, path
         assert hashlib.sha256(raw).hexdigest() == digest, path
     fixture = _page("adapters/dsh/test/project_memory_guard.test.js")
-    guard = _page("adapters/dsh/lib/project-memory-guard.js")
     alias_start = fixture.index("test('sec_r2_01_alias_and_canonical_spellings_share_one_canonical_lock'")
     alias_end = fixture.index("test('sec_r2_01_lock_fails_closed_for_symlink_dangling_nonregular_and_unresolvable_targets'", alias_start)
     alias_block = fixture[alias_start:alias_end]
@@ -5161,7 +5182,7 @@ def test_pr65_part_b_release_automation_documentation_is_accepted_truth_with_lim
         "Human review and merge remain mandatory: with AUTO_BUMP=true, auto-bump automation is mechanical preparation for L0/L1 only and at most opens a prepared pull request; it never merges that pull request or creates a tag. After a person reviews and merges it into main, the release lane automatically tags and publishes. The AUTO_BUMP change in .github/workflows/upstream.yml corrects only the explanatory comment; behavior is unchanged.",
         "Before merge, the required early PR guard in contract-and-pin checks every pull request and manual workflow_dispatch run on a non-main branch: all three manifests must agree on one strict stable candidate strictly ahead of every stable release tag and CHANGELOG.md must carry nonempty ## vX.Y.Z release notes. Pushes to main and manual workflow_dispatch runs on main skip that strict-ahead guard because the release lane revalidates and tags at the commit; a manual main dispatch can rerun validation after a tag already exists, whereas applying the ahead guard there would reject normal release and same-commit recovery. The PR check does not reserve a version: if two PRs prepare the same version, the first merge releases it and the second merge fails closed as stale until a fresh bump PR.",
         "PyPI preflight validates every served project filename and rejects duplicate or malformed entries; exact SHA-256 is compared with the built wheel and sdist only for the target version, while historical versions are validated but not digest-compared.",
-        "A TLS certificate verification failure (ssl.SSLCertVerificationError) becomes a permanent plain ReleaseError ('TLS certificate verification failed for …') and is never retried or masked as a transient timeout, even near the deadline; an incomplete handshake that exhausts the total budget remains a transient timeout. HTTP response framing is validated fail-closed after the response begins and the deadline is checked (the deadline check remains first), including for non-2xx responses: parser header defects (msg.defects), conflicting, signed, non-digit or empty Content-Length values, Transfer-Encoding combined with Content-Length, unsupported, list, repeated or empty Transfer-Encoding values, Transfer-Encoding on HTTP 204 and nonzero Content-Length on 204 are rejected permanently. Content-Length is accepted only when every header line and comma-separated element is nonempty ASCII digits with one numerically identical value, and the validated normalized byte count is enforced; Transfer-Encoding is accepted only as exactly one case-insensitive chunked token without Content-Length; HTTP 204 is valid only with no Transfer-Encoding and absent or zero Content-Length; a close-delimited response without either header is accepted. Response bodies remain time-bounded with no byte cap.",
+        "A TLS certificate verification failure (ssl.SSLCertVerificationError) becomes a permanent plain ReleaseError ('TLS certificate verification failed for …') and is never retried or masked as a transient timeout, even near the deadline; an incomplete handshake that exhausts the total budget remains a transient timeout. HTTP response framing is validated fail-closed after the response begins and the deadline is checked (the deadline check remains first), including for non-2xx responses: parser header defects (msg.defects), conflicting, signed, non-digit or empty Content-Length values, Transfer-Encoding combined with Content-Length, unsupported, list, repeated or empty Transfer-Encoding values, Transfer-Encoding on HTTP 204 and nonzero Content-Length on 204 are rejected permanently. Content-Length is accepted only when every header line and comma-separated element is nonempty ASCII digits with one numerically identical value, and the validated normalized byte count is enforced; Transfer-Encoding is accepted only as exactly one case-insensitive chunked token without Content-Length; HTTP 204 is valid only with no Transfer-Encoding and absent or zero Content-Length; a close-delimited response without either header is accepted.",
         "PACT v4.9.9",
         "c56c722b",
         "not released and not verified as a release",
@@ -5233,6 +5254,58 @@ def test_pr65_part_b_release_automation_documentation_is_accepted_truth_with_lim
         historical_final = surface.replace("Earlier 475 and 504 counts are historical, not final.", "Earlier 475 and 504 counts are the final validation.")
         assert historical_final != surface and not accepted_release_truth(historical_final), label
 
+    # Historical v0.12.0 surfaces preserve the dated PR #65 "no byte cap"
+    # record verbatim, while live README.md documents current v0.13.0 size/
+    # trailer caps, plaintext-HTTP Authorization refusal, and JSON RecursionError
+    # handling.
+    historical_body_cap_phrase = "Response bodies remain time-bounded with no byte cap."
+    historical_v0120_surfaces = (
+        "docs/progress.md",
+        "CHANGELOG.md",
+        "docs/roadmap.md",
+        "docs/architecture/absorb-upstream-v4.9.5.md",
+        "docs/plans/dsh-behavioral-parity-remediation.md",
+    )
+    for label in historical_v0120_surfaces:
+        assert historical_body_cap_phrase.lower() in surfaces[label].lower(), label
+
+    live_readme_required = (
+        "response bodies are both time-bounded and size-bounded",
+        "content-length values exceeding 16 mib (16,777,216 bytes) are rejected permanently during framing validation (including on non-2xx responses prior to status classification)",
+        "2xx content-length, chunked, and close-delimited response bodies are capped at 16 mib (16,777,216 bytes) with at most 100 chunk trailers on chunked responses",
+        "non-2xx responses with valid framing return an empty body without reading body bytes",
+        "failing permanently with releaseerror without retry when exceeded",
+        "sending an authorization header over plaintext http:// to non-loopback hosts is refused permanently with releaseerror",
+        "deeply nested json triggering recursionerror in release-lane json parsing fails permanently with releaseerror",
+    )
+
+    def live_readme_hardening_truth(surface: str) -> bool:
+        low = surface.lower()
+        return (
+            all(phrase in low for phrase in live_readme_required)
+            and "no byte cap" not in low
+        )
+
+    live_readme = surfaces["README.md"]
+    assert live_readme_hardening_truth(live_readme)
+    assert "no byte cap" not in live_readme.lower()
+    unbounded_body = live_readme.replace("16 MiB (16,777,216 bytes)", "no byte cap")
+    assert unbounded_body != live_readme and not live_readme_hardening_truth(unbounded_body)
+    weakened_trailers = live_readme.replace("at most 100 chunk trailers", "unbounded chunk trailers")
+    assert weakened_trailers != live_readme and not live_readme_hardening_truth(weakened_trailers)
+    plaintext_auth_allowed = live_readme.replace(
+        "Sending an Authorization header over plaintext http:// to non-loopback hosts is refused permanently with ReleaseError",
+        "Sending an Authorization header over plaintext http:// to non-loopback hosts is allowed",
+    )
+    assert plaintext_auth_allowed != live_readme and not live_readme_hardening_truth(plaintext_auth_allowed)
+    retried_recursion = live_readme.replace(
+        "triggering RecursionError in release-lane JSON parsing fails permanently with ReleaseError",
+        "triggering RecursionError in release-lane JSON parsing is retried as transient",
+    )
+    assert retried_recursion != live_readme and not live_readme_hardening_truth(retried_recursion)
+    restored_no_cap = live_readme + " " + historical_body_cap_phrase
+    assert not live_readme_hardening_truth(restored_no_cap)
+
     # P2: job-level variable gating is distinct from the absence-gated publish
     # step. An enabled job still checks order, prepares, runs preflight/readback
     # and executes its other steps when the version is already present.
@@ -5277,5 +5350,20 @@ def test_pr65_part_b_release_automation_documentation_is_accepted_truth_with_lim
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
     assert "CHANGELOG.md:3" not in plan
     changelog_lines = _page("CHANGELOG.md").splitlines()
-    assert changelog_lines[2].startswith("## v0.12.4") and not changelog_lines[2].startswith("## v0.11.1")
+    assert changelog_lines[2].startswith("## v0.13.0") and not changelog_lines[2].startswith("## v0.12.4")
+    v0124_idx = next(i for i, line in enumerate(changelog_lines) if line.startswith("## v0.12.4"))
+    v0130_section = _plain("\n".join(changelog_lines[2:v0124_idx])).lower()
+    for token in (
+        "http.client.httpresponse.begin()",
+        "16 mib (16,777,216 bytes, max_http_response_bytes)",
+        "100 chunk-trailer cap (_max_http_chunk_trailers)",
+        "refuses sending authorization over plaintext http:// to non-loopback hosts",
+        "deeply nested json recursionerror to permanent releaseerror",
+    ):
+        assert token in v0130_section, token
+    assert any(line.startswith("## v0.12.4") for line in changelog_lines)
+    assert any(line.startswith("## v0.12.3") for line in changelog_lines)
+    assert any(line.startswith("## v0.12.2") for line in changelog_lines)
+    assert any(line.startswith("## v0.12.1") for line in changelog_lines)
+    assert any(line.startswith("## v0.12.0") for line in changelog_lines)
     assert any(line.startswith("## v0.11.1") for line in changelog_lines)

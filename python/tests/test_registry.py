@@ -149,6 +149,75 @@ def test_malformed_registry_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(RegistryError, match="no command string"):
         HookRegistry.from_plugin_root(tmp_path)
 
+    # R112-SEC-N4: hooks.json timeout must be a finite number in (0, MAX_HOOK_TIMEOUT_S].
+    from pact_harness.runtime.registry import MAX_HOOK_TIMEOUT_S
+
+    (tmp_path / "hooks" / "ok.py").write_text("print('{}')\n", encoding="utf-8")
+    for raw_bad_timeout in ("0", "-1", "-0.5", "3600.1", "999999", "NaN", "Infinity", "true", '"10"', "1" + "0" * 400):
+        target.write_text(
+            '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command",'
+            '"command":"${CLAUDE_PLUGIN_ROOT}/hooks/ok.py",'
+            f'"timeout":{raw_bad_timeout}'
+            "}]}]}}",
+            encoding="utf-8",
+        )
+        with pytest.raises(RegistryError, match="timeout"):
+            HookRegistry.from_plugin_root(tmp_path)
+    for ok_timeout in (600, MAX_HOOK_TIMEOUT_S):
+        target.write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "PreToolUse": [
+                            {
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": "${CLAUDE_PLUGIN_ROOT}/hooks/ok.py",
+                                        "timeout": ok_timeout,
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        loaded = HookRegistry.from_plugin_root(tmp_path)
+        assert loaded.registrations[0].timeout_s == float(ok_timeout)
+
+    # R113-ARCH-S1 + R113-SEC-L4: MAX_HOOK_TIMEOUT_S is SSOT from runtime.launch, and
+    # HookRegistry.from_plugin_root rejects absolute/backslash/traversal/symlink script escapes.
+    from pact_harness.runtime import launch as _launch_mod
+
+    assert MAX_HOOK_TIMEOUT_S is _launch_mod.MAX_HOOK_TIMEOUT_S == 3600.0
+    outside_script = tmp_path.parent / "r113_outside_hook.py"
+    outside_script.write_text("print('{}')\n", encoding="utf-8")
+    escape_sym = tmp_path / "hooks" / "escape_link.py"
+    escape_sym.symlink_to(outside_script)
+    for bad_cmd in (
+        "${CLAUDE_PLUGIN_ROOT}//tmp/outside.py",
+        "${CLAUDE_PLUGIN_ROOT}/\\outside.py",
+        "${CLAUDE_PLUGIN_ROOT}/../../outside.py",
+        "${CLAUDE_PLUGIN_ROOT}/.",
+        "${CLAUDE_PLUGIN_ROOT}/hooks/escape_link.py",
+    ):
+        target.write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "PreToolUse": [
+                            {"hooks": [{"type": "command", "command": bad_cmd}]}
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(RegistryError, match="plugin root"):
+            HookRegistry.from_plugin_root(tmp_path)
+
 
 def test_kimi_adapter_is_registered_and_lazy_loadable() -> None:
     assert "kimi-code" in available_adapters()

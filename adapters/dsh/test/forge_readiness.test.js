@@ -440,19 +440,44 @@ test('W5: record hygiene, token redaction, 0600 and atomic write', async (t) => 
     true,
   );
 
+  // R101-SEC-S2: sanitizeMessage strips bidi controls (\u061c, \u200e, \u200f,
+  // \u202a-\u202e, \u2066-\u2069) and zero-width chars (\u200b, \u2060, \ufeff)
+  // and replaces lone UTF-16 surrogates with U+FFFD while preserving valid
+  // surrogate pairs and surrogate-pair-safe truncation.
+  const bidiAndZeroWidth =
+    '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\u2060\ufeff';
+  assert.equal(sanitizeMessage('pre' + bidiAndZeroWidth + 'post'), 'prepost');
+  assert.equal(sanitizeMessage('a \u200e b'), 'a b');
+  assert.equal(sanitizeMessage(bidiAndZeroWidth), null);
+  assert.equal(sanitizeMessage('ghp_\u200b' + 'A'.repeat(30)), '[redacted]');
+  assert.equal(sanitizeMessage('a\uD83Db'), 'a\ufffdb');
+  assert.equal(sanitizeMessage('a\uDE00b'), 'a\ufffdb');
+  assert.equal(sanitizeMessage('\uDE00\uD83D'), '\ufffd\ufffd');
+  assert.equal(sanitizeMessage('a\uD83D\uDE00b'), 'a' + emoji + 'b');
+  assert.equal(sanitizeMessage('\uD83D\uD83D\uDE00\uDE00'), '\ufffd' + emoji + '\ufffd');
+  assert.equal(
+    sanitizeMessage('a'.repeat(8) + bidiAndZeroWidth + '\uD83D' + emoji + 'tail', 10),
+    'a'.repeat(8) + '\ufffd' + emoji,
+  );
+
   // Every display sink is untrusted text at the write, not just message.
   const hostileRecord = buildForgeReadinessRecord({
-    service: { pluginVersion: 'ver\u001b]0;x\u0007sion' },
-    repository: { forge: 'github', host: 'h', owner: '\u001b[31mowner\u0007', name: 'n' },
+    service: { pluginVersion: 'ver\u001b]0;x\u0007\u202esion' },
+    repository: { forge: 'github', host: 'h', owner: '\u001b[31mown\u200ber\u0007', name: 'n\uD83D' },
     repositorySource: 'git-config',
     status: 'unknown',
-    message: 'm',
-    detail: 'before\u001b]0;x\u0007after',
+    message: 'm\u2066\uD83D\uDE00\uDE00\u2069',
+    detail: 'before\u001b]0;x\u0007\ufeffafter',
   });
   assert.equal(hostileRecord.repository.owner, 'owner');
+  assert.equal(hostileRecord.repository.name, 'n\ufffd');
+  assert.equal(hostileRecord.message, 'm' + emoji + '\ufffd');
   assert.equal(hostileRecord.detail, 'beforeafter');
   assert.equal(hostileRecord.service.pluginVersion, 'version');
   assert.equal(JSON.stringify(hostileRecord).includes('\u001b'), false);
+  assert.equal(JSON.stringify(hostileRecord).includes('\u202e'), false);
+  assert.equal(JSON.stringify(hostileRecord).includes('\u200b'), false);
+  assert.equal(JSON.stringify(hostileRecord).includes('\ufeff'), false);
 });
 
 test('R16: a planted predictable temp symlink is ignored; the record is a real regular file', (t) => {
@@ -646,11 +671,18 @@ test('the bridge and Python resolve one state root from the same environment', (
   const cases = [
     { label: 'absent', env: {} },
     { label: 'empty PACT_HOME is absent', env: { PACT_HOME: '' } },
+    { label: 'whitespace-only ASCII PACT_HOME is absent', env: { PACT_HOME: '   ' } },
     { label: 'PACT_HOME set', env: { PACT_HOME: custom } },
+    { label: 'PACT_HOME preserves trailing ASCII space', env: { PACT_HOME: custom + ' ' } },
+    { label: 'PACT_HOME U+FEFF BOM parity (not Python str.isspace)', env: { PACT_HOME: custom + '\ufeff' } },
+    { label: 'bare tilde expands to home', env: { PACT_HOME: '~' } },
     { label: 'tilde expands against home', env: { PACT_HOME: '~/state' } },
-    // pathlib: home / '/x' is '/x'; Node's path.join would keep the home
-    // prefix, so the bridge resolver rebases the same way.
+    { label: 'tilde PACT_HOME preserves trailing ASCII space', env: { PACT_HOME: '~/state ' } },
+    // Match pact_harness.paths._expanded (and POSIX expanduser): strip leading
+    // separators after `~/` so `~//x` stays strictly contained inside home.
     { label: 'tilde with an absolute tail', env: { PACT_HOME: '~//x' } },
+    { label: 'tilde with trailing slash', env: { PACT_HOME: '~/' } },
+    { label: 'tilde with repeated leading slashes', env: { PACT_HOME: '~///x' } },
   ];
   const python = process.env.PACT_DSH_PYTHON || 'python3';
   // F3a: a scrubbed child environment. Ambient PACT_HOME must not skew the
@@ -668,13 +700,239 @@ test('the bridge and Python resolve one state root from the same environment', (
       const expected = execFileSync(python, ['-c', script, JSON.stringify(item.env), home], {
         encoding: 'utf8',
         env: { ...baseChildEnv, ...item.env },
-      }).trim();
+      }).replace(/\r?\n$/, '');
       assert.equal(resolveStateRoot({ env: item.env, home }), expected, item.label);
+    }
+    // COLD-R98-S2: U+FEFF BOM is not Python str.isspace(); JS and Python agree on home as well.
+    const bomHome = home + '\ufeff';
+    for (const envCase of [{}, { PACT_HOME: '~' }]) {
+      const expectedBom = execFileSync(python, ['-c', script, JSON.stringify(envCase), bomHome], {
+        encoding: 'utf8',
+        env: { ...baseChildEnv, HOME: bomHome, ...envCase },
+      }).replace(/\r?\n$/, '');
+      assert.equal(
+        resolveStateRoot({ env: envCase, home: bomHome }),
+        expectedBom,
+        'home U+FEFF BOM parity for env=' + JSON.stringify(envCase),
+      );
     }
   } finally {
     if (previousPactHome === undefined) delete process.env.PACT_HOME;
     else process.env.PACT_HOME = previousPactHome;
   }
+
+  // COLD-R94-S2 / COLD-R95-S1 / R95-COD-S2 / R95-SEC-N1 / R95-TST-N2 / COLD-R98-S2 / R97-TST-N3:
+  // DSH resolveStateRoot preserves trailing POSIX ASCII spaces verbatim, treats
+  // ASCII-space-only PACT_HOME as absent, rejects C0/DEL controls (\x00-\x1f, \x7f),
+  // leading/non-ASCII whitespace (matching Python's exact 28-codepoint set, excluding U+FEFF),
+  // and ~<user> prefixes in PACT_HOME, and enforces strict home validation lazily via resolveSafeHome.
+  assert.equal(resolveStateRoot({ env: { PACT_HOME: custom + ' ' }, home }), custom + ' ');
+  assert.equal(resolveStateRoot({ env: { PACT_HOME: '   ' }, home }), path.join(home, '.pact'));
+  assert.equal(resolveStateRoot({ env: { PACT_HOME: custom }, home: '' }), custom);
+  const badPactHomes = [
+    { value: '\u00a0', pattern: /PACT_HOME must not contain non-ASCII-space whitespace/ },
+    { value: custom + '\u00a0', pattern: /PACT_HOME must not contain non-ASCII-space whitespace/ },
+    { value: custom + '\u2000', pattern: /PACT_HOME must not contain non-ASCII-space whitespace/ },
+    { value: ' ' + custom, pattern: /PACT_HOME must not have leading whitespace/ },
+    { value: custom + '\x00', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\x07', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\x7f', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\u0085', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\x9b', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\x9d', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\u061c', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\u200e', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\u200f', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\u2028', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\u2029', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\u202e', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\u2066', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\t', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\u001f', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\ud800', pattern: /PACT_HOME must not contain lone UTF-16 surrogates/ },
+    { value: custom + '\udcff', pattern: /PACT_HOME must not contain lone UTF-16 surrogates/ },
+    { value: custom + '\udfff', pattern: /PACT_HOME must not contain lone UTF-16 surrogates/ },
+    { value: '~ ', pattern: /PACT_HOME does not support ~<user> prefixes.*fs-only/ },
+    { value: '~nosuchuser_r96_xyz/state', pattern: /PACT_HOME does not support ~<user> prefixes.*fs-only/ },
+  ];
+  const rejectScript =
+    'import json, sys\n' +
+    'from pathlib import Path\n' +
+    'from pact_harness.paths import resolve_state_root\n' +
+    'try:\n' +
+    "    resolve_state_root(adapter='dsh', env=json.loads(sys.argv[1]), home=Path(sys.argv[2]))\n" +
+    'except (ValueError, RuntimeError):\n' +
+    "    print('REJECTED')\n";
+  for (const { value: bad, pattern } of badPactHomes) {
+    assert.throws(
+      () => resolveStateRoot({ env: { PACT_HOME: bad }, home }),
+      (err) => {
+        assert.ok(err instanceof TypeError);
+        assert.match(err.message, pattern);
+        return true;
+      },
+      'resolveStateRoot must reject invalid PACT_HOME: ' + JSON.stringify(bad),
+    );
+    const pyOutcome = execFileSync(
+      python,
+      ['-c', rejectScript, JSON.stringify({ PACT_HOME: bad }), home],
+      { encoding: 'utf8', env: baseChildEnv },
+    ).trim();
+    assert.equal(pyOutcome, 'REJECTED', 'Python parity rejection for PACT_HOME=' + JSON.stringify(bad));
+  }
+  // COLD-R98-S2: documented intentional fs-only divergence — JS rejects ~<user>
+  // for BOTH nonexistent users and the current OS user (no getpwnam/subprocesses).
+  const currentUser = os.userInfo().username;
+  for (const userTilde of ['~nosuchuser_r96_xyz/state', `~${currentUser}/state`]) {
+    assert.throws(
+      () => resolveStateRoot({ env: { PACT_HOME: userTilde }, home }),
+      (err) => {
+        assert.ok(err instanceof TypeError);
+        assert.match(err.message, /PACT_HOME does not support ~<user> prefixes.*fs-only/);
+        return true;
+      },
+      'resolveStateRoot must reject ~<user> prefix: ' + JSON.stringify(userTilde),
+    );
+  }
+  const badHomes = [
+    { value: 123, pattern: /home must be a string/ },
+    { value: home + '\x00', pattern: /home must not contain control characters/ },
+    { value: home + '\x07', pattern: /home must not contain control characters/ },
+    { value: home + '\x7f', pattern: /home must not contain control characters/ },
+    { value: home + '\u0085', pattern: /home must not contain control characters/ },
+    { value: home + '\x9b', pattern: /home must not contain control characters/ },
+    { value: home + '\x9d', pattern: /home must not contain control characters/ },
+    { value: home + '\u061c', pattern: /home must not contain control characters/ },
+    { value: home + '\u200e', pattern: /home must not contain control characters/ },
+    { value: home + '\u200f', pattern: /home must not contain control characters/ },
+    { value: home + '\u2028', pattern: /home must not contain control characters/ },
+    { value: home + '\u2029', pattern: /home must not contain control characters/ },
+    { value: home + '\u202e', pattern: /home must not contain control characters/ },
+    { value: home + '\u2066', pattern: /home must not contain control characters/ },
+    { value: home + '\u001f', pattern: /home must not contain control characters/ },
+    { value: home + '\ud800', pattern: /home must not contain lone UTF-16 surrogates/ },
+    { value: home + '\udcff', pattern: /home must not contain lone UTF-16 surrogates/ },
+    { value: home + '\udfff', pattern: /home must not contain lone UTF-16 surrogates/ },
+    { value: home + '\u00a0', pattern: /home must not contain non-ASCII-space whitespace/ },
+    { value: home + '\u2000', pattern: /home must not contain non-ASCII-space whitespace/ },
+    { value: '', pattern: /home must not be empty/ },
+    { value: '   ', pattern: /home must not be empty/ },
+    { value: ' ' + home, pattern: /home must not have leading whitespace/ },
+    { value: 'rel/home', pattern: /home must be an absolute path/ },
+    { value: '/tmp/a/../b', pattern: /home must not contain "\.\." segments/ },
+  ];
+  for (const { value: badHome, pattern } of badHomes) {
+    for (const envCase of [{}, { PACT_HOME: '~' }, { PACT_HOME: '~/state' }]) {
+      assert.throws(
+        () => resolveStateRoot({ env: envCase, home: badHome }),
+        (err) => {
+          assert.ok(err instanceof TypeError);
+          assert.match(err.message, pattern);
+          return true;
+        },
+        `resolveStateRoot must reject invalid home=${JSON.stringify(badHome)} for env=${JSON.stringify(envCase)}`,
+      );
+    }
+  }
+
+  // R99-SEC-S3 / COLD-R99-N1: when home is omitted, honor explicit env.HOME (matching Python
+  // paths.resolve_state_root(adapter='dsh', env={'HOME': ...})), fail closed on empty/traversal
+  // env.HOME, and fall back to os.homedir() only when env omits HOME.
+  const customEnvHome = scratch('forge-env-home-');
+  t.after(() => fs.rmSync(customEnvHome, { recursive: true, force: true }));
+  const envHomeScript =
+    'import json, sys\n' +
+    'from pact_harness.paths import resolve_state_root\n' +
+    "print(resolve_state_root(adapter='dsh', env=json.loads(sys.argv[1])).path)";
+  const previousHome = process.env.HOME;
+  try {
+    for (const ambientHome of ['', '/tmp/ambient-home-decoy']) {
+      process.env.HOME = ambientHome;
+      const expectedEnvHome = execFileSync(
+        python,
+        ['-c', envHomeScript, JSON.stringify({ HOME: customEnvHome })],
+        { encoding: 'utf8', env: { ...baseChildEnv, HOME: ambientHome } },
+      ).replace(/\r?\n$/, '');
+      assert.equal(expectedEnvHome, path.join(customEnvHome, '.pact'));
+      assert.equal(
+        resolveStateRoot({ env: { HOME: customEnvHome } }),
+        expectedEnvHome,
+        `resolveStateRoot must honor explicit env.HOME under ambient HOME=${JSON.stringify(ambientHome)}`,
+      );
+      assert.equal(
+        resolveStateRoot({ env: { HOME: customEnvHome, PACT_HOME: '~' } }),
+        customEnvHome,
+      );
+      assert.equal(
+        resolveStateRoot({ env: { HOME: customEnvHome, PACT_HOME: '~/state' } }),
+        path.join(customEnvHome, 'state'),
+      );
+    }
+    assert.throws(
+      () => resolveStateRoot({ env: { HOME: '' } }),
+      (err) => {
+        assert.ok(err instanceof TypeError);
+        assert.match(err.message, /home must not be empty/);
+        return true;
+      },
+    );
+    assert.throws(
+      () => resolveStateRoot({ env: { HOME: '/tmp/a/../b' } }),
+      (err) => {
+        assert.ok(err instanceof TypeError);
+        assert.match(err.message, /home must not contain "\.\." segments/);
+        return true;
+      },
+    );
+    for (const ctrlCh of ['\x9b', '\x9d', '\u061c', '\u200e', '\u202e', '\u2066']) {
+      assert.throws(
+        () => resolveStateRoot({ env: { HOME: `/tmp/home${ctrlCh}` } }),
+        (err) => {
+          assert.ok(err instanceof TypeError);
+          assert.match(err.message, /home must not contain control characters/);
+          return true;
+        },
+        'resolveStateRoot must reject C1/bidi control in env.HOME: ' + JSON.stringify(ctrlCh),
+      );
+    }
+    for (const surCh of ['\ud800', '\udcff', '\udfff']) {
+      assert.throws(
+        () => resolveStateRoot({ env: { HOME: `/tmp/home${surCh}` } }),
+        (err) => {
+          assert.ok(err instanceof TypeError);
+          assert.match(err.message, /home must not contain lone UTF-16 surrogates/);
+          return true;
+        },
+        'resolveStateRoot must reject unpaired UTF-16 surrogate in env.HOME: ' + JSON.stringify(surCh),
+      );
+    }
+    // R109-COD-S2 / R109-ARCH-S2: valid astral surrogate pairs (e.g. emoji) remain accepted.
+    const astralHome = `${customEnvHome}-\u{1f680}`;
+    const astralPact = `${custom}-\u{1f680}`;
+    assert.equal(resolveStateRoot({ env: { HOME: astralHome } }), path.join(astralHome, '.pact'));
+    assert.equal(resolveStateRoot({ env: { PACT_HOME: astralPact }, home: astralHome }), astralPact);
+    assert.equal(resolveStateRoot({ configStateRoot: astralPact, env: {}, home: astralHome }), astralPact);
+    process.env.HOME = '';
+    const savedAmbientPactHome = process.env.PACT_HOME;
+    delete process.env.PACT_HOME;
+    try {
+      assert.throws(
+        () => resolveStateRoot(),
+        (err) => {
+          assert.ok(err instanceof TypeError);
+          assert.match(err.message, /home must not be empty/);
+          return true;
+        },
+      );
+    } finally {
+      if (savedAmbientPactHome === undefined) delete process.env.PACT_HOME;
+      else process.env.PACT_HOME = savedAmbientPactHome;
+    }
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+  }
+  assert.equal(resolveStateRoot({ env: {} }), path.join(os.homedir(), '.pact'));
 
   // F4: a null config value is absent, not an error; it falls back to PACT_HOME
   // and then the adapter default (base f01bbb1 behaviour).
@@ -725,6 +983,140 @@ test('an explicit empty or non-string stateRoot is refused, never falling back t
       'resolveStateRoot must refuse an explicit stateRoot of ' + JSON.stringify(value),
     );
   }
+  // R99-SEC-N3 / COLD-R100-S1 / R100-SEC-S2 / R101-SEC-S2: explicit configStateRoot
+  // rejects C0/DEL/C1 and bidi/line-separator control characters, non-ASCII-space whitespace,
+  // leading ASCII whitespace, "..", and ~<user> prefixes while matching Python/PACT_HOME on
+  // U+FEFF and fs-only ~/... expansion.
+  for (const { value: badConfigRoot, pattern } of [
+    { value: '/tmp/a\x07b', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\x00b', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\x7fb', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\x85b', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\x9bb', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\x9db', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\u061cb', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\u200eb', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\u200fb', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\u2028b', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\u2029b', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\u202eb', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\u2066b', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\ud800b', pattern: /stateRoot must not contain lone UTF-16 surrogates/ },
+    { value: '/tmp/a\udcffb', pattern: /stateRoot must not contain lone UTF-16 surrogates/ },
+    { value: '/tmp/a\udfffb', pattern: /stateRoot must not contain lone UTF-16 surrogates/ },
+    { value: '\t', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\u00a0b', pattern: /stateRoot must not contain non-ASCII-space whitespace/ },
+    { value: '\u00a0', pattern: /stateRoot must not contain non-ASCII-space whitespace/ },
+    { value: ' /tmp/foo', pattern: /stateRoot must not have leading whitespace/ },
+    { value: '~/../x', pattern: /stateRoot must not contain "\.\." segments/ },
+    { value: '~root/sub', pattern: /stateRoot does not support ~<user> prefixes.*fs-only/ },
+    { value: `~${os.userInfo().username}/sub`, pattern: /stateRoot does not support ~<user> prefixes.*fs-only/ },
+    { value: '~ ', pattern: /stateRoot does not support ~<user> prefixes.*fs-only/ },
+  ]) {
+    for (const fn of [
+      () => resolveStateRoot({ configStateRoot: badConfigRoot }),
+      () => resolveStateRoot({ configStateRoot: badConfigRoot, env, home }),
+      () => normalizeConfig({ stateRoot: badConfigRoot }, env),
+    ]) {
+      assert.throws(
+        fn,
+        (err) => {
+          assert.ok(err instanceof TypeError);
+          assert.match(err.message, pattern);
+          return true;
+        },
+        'must reject unsafe configStateRoot: ' + JSON.stringify(badConfigRoot),
+      );
+    }
+  }
+
+  // COLD-R100-S1: configStateRoot U+FEFF parity, trailing ASCII space preservation,
+  // and fs-only tilde expansion/containment match the Python resolve_state_root oracle.
+  const python = process.env.PACT_DSH_PYTHON || 'python3';
+  const baseOracleEnv = { PATH: process.env.PATH || '', PYTHONPATH: SRC, HOME: home };
+  const oracleScript =
+    'import json, sys\n' +
+    'from pact_harness.paths import resolve_state_root\n' +
+    "print(resolve_state_root(adapter='dsh', env=json.loads(sys.argv[1])).path)";
+  const customHome = '/custom/home';
+  const configParityCases = [
+    { label: 'configStateRoot U+FEFF BOM parity', configStateRoot: '\ufeff', env: { HOME: customHome } },
+    { label: 'configStateRoot bare tilde', configStateRoot: '~', env: { HOME: customHome } },
+    { label: 'configStateRoot tilde slash', configStateRoot: '~/', env: { HOME: customHome } },
+    { label: 'configStateRoot tilde double-slash only', configStateRoot: '~//', env: { HOME: customHome } },
+    { label: 'configStateRoot tilde subdir', configStateRoot: '~/sub', env: { HOME: customHome } },
+    { label: 'configStateRoot tilde double-slash containment', configStateRoot: '~//etc/passwd', env: { HOME: customHome } },
+    { label: 'configStateRoot tilde backslash containment', configStateRoot: '~\\//etc/passwd', env: { HOME: customHome } },
+    { label: 'configStateRoot preserves trailing ASCII space', configStateRoot: '/tmp/explicit-root ', env: { HOME: customHome } },
+  ];
+  for (const item of configParityCases) {
+    const expected = execFileSync(
+      python,
+      ['-c', oracleScript, JSON.stringify({ ...item.env, PACT_HOME: item.configStateRoot })],
+      { encoding: 'utf8', env: { ...baseOracleEnv, ...item.env } },
+    ).replace(/\r?\n$/, '');
+    assert.equal(
+      resolveStateRoot({ configStateRoot: item.configStateRoot, env: item.env }),
+      expected,
+      item.label,
+    );
+  }
+  assert.equal(resolveStateRoot({ configStateRoot: '\ufeff' }), '\ufeff');
+  assert.equal(
+    resolveStateRoot({ configStateRoot: '~/sub', env: { HOME: customHome } }),
+    path.join(customHome, 'sub'),
+  );
+  assert.equal(
+    resolveStateRoot({ configStateRoot: '~//etc/passwd', env: { HOME: customHome } }),
+    path.join(customHome, 'etc', 'passwd'),
+  );
+  assert.throws(
+    () => resolveStateRoot({ configStateRoot: '~', env: { HOME: '' } }),
+    (err) => {
+      assert.ok(err instanceof TypeError);
+      assert.match(err.message, /home must not be empty/);
+      return true;
+    },
+  );
+
+  // R100-SEC-S2: prototype-inherited PACT_HOME is never honored; own undefined falls
+  // back cleanly while explicit own non-string PACT_HOME fails closed with TypeError.
+  const protoPactHomeEnv = Object.create({ PACT_HOME: '/evil' });
+  assert.equal(
+    resolveStateRoot({ env: protoPactHomeEnv, home }),
+    path.join(home, '.pact'),
+  );
+  const protoPactHomeWithOwnHome = Object.assign(Object.create({ PACT_HOME: '/evil' }), {
+    HOME: customHome,
+  });
+  assert.equal(
+    resolveStateRoot({ env: protoPactHomeWithOwnHome }),
+    path.join(customHome, '.pact'),
+  );
+  assert.equal(
+    resolveStateRoot({ env: Object.create({ PACT_HOME: '/evil', HOME: '/evil-home' }) }),
+    path.join(os.homedir(), '.pact'),
+  );
+  assert.equal(
+    normalizeConfig({}, Object.create({ PACT_HOME: '/evil' })).stateRoot,
+    path.join(os.homedir(), '.pact'),
+  );
+  assert.equal(
+    resolveStateRoot({ env: { PACT_HOME: undefined }, home }),
+    path.join(home, '.pact'),
+  );
+  for (const badType of [123, null, false, {}, []]) {
+    assert.throws(
+      () => resolveStateRoot({ env: { PACT_HOME: badType }, home }),
+      (err) => {
+        assert.ok(err instanceof TypeError);
+        assert.match(err.message, /PACT_HOME must be a string/);
+        return true;
+      },
+      'resolveStateRoot must reject non-string own PACT_HOME: ' + JSON.stringify(badType),
+    );
+  }
+
   assert.equal(normalizeConfig({ stateRoot: null }, env).stateRoot, decoy);
   assert.equal(normalizeConfig({}, env).stateRoot, decoy);
   assert.equal(resolveStateRoot({ configStateRoot: '/tmp/explicit-root', env, home }), '/tmp/explicit-root');
