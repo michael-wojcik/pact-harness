@@ -27,6 +27,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
+from ..adapters.registry import normalize_adapter_id
+
 #: Dispositions a declaration can name. Declaring a token means the platform
 #: notes explain the difference and the count is pinned (a rewrite ledger may
 #: follow); rewriting means the prose is expected to lose the token; removing
@@ -205,8 +207,9 @@ def declaration_for(
     declarations: Sequence[ProseDeclaration] = DECLARATIONS,
 ) -> ProseDeclaration | None:
     """The declaration covering one token on one platform, or None."""
+    canonical = normalize_adapter_id(platform)
     for declaration in declarations:
-        if declaration.platform == platform and declaration.pattern == pattern:
+        if declaration.platform == canonical and declaration.pattern == pattern:
             return declaration
     return None
 
@@ -216,7 +219,8 @@ def declarations_for(
     declarations: Sequence[ProseDeclaration] = DECLARATIONS,
 ) -> tuple[ProseDeclaration, ...]:
     """Every declaration for one platform, in registry order."""
-    return tuple(item for item in declarations if item.platform == platform)
+    canonical = normalize_adapter_id(platform)
+    return tuple(item for item in declarations if item.platform == canonical)
 
 
 def measure_prose(texts: Iterable[str], pattern: str) -> int:
@@ -236,6 +240,7 @@ def check_prose(
     a declaration whose pinned count still holds. The result is empty by
     construction for a native platform, where these tokens are correct prose.
     """
+    platform = normalize_adapter_id(platform)
     if platform in NATIVE_PLATFORMS:
         return ()
     # Resolved at call time (not bound as a default) so a test can substitute a

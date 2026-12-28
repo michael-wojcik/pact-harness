@@ -9,14 +9,13 @@ Detection returns a shipped id for an unmarked host and for platform markers. An
 explicit `PACT_ADAPTER` is alias-normalised but otherwise passed through, so a
 typo reaches the resolver's message instead of being silently guessed at;
 `agy` (shorthand CLI alias for `antigravity`) and `generic` (legacy alias for
-`mcp`) are the aliases in that path today. `generic` is a legacy alias for the
-shipped `mcp` adapter (the portable adapter was named after the
-MCP transport it speaks, not after the "generic platform" idea), so it is
-normalised on the way in rather than left to fail resolution later. Before that
-alias existed, `detect_adapter({})` returned `generic` on a host with no
-platform markers while `get_adapter("generic")` refused it and the shipped id
-was `mcp`, so `pact doctor` called the platform unimplemented on exactly the
-host where the shipped adapter is the answer (G-17).
+`mcp`) are the aliases in that path today. Because the portable adapter was
+named after the MCP transport it speaks rather than the "generic platform"
+idea, `generic` is normalised on the way in rather than left to fail resolution
+later. Before that alias existed, `detect_adapter({})` returned `generic` on a
+host with no platform markers while `get_adapter("generic")` refused it and the
+shipped id was `mcp`, so `pact doctor` called the platform unimplemented on
+exactly the host where the shipped adapter is the answer (G-17).
 """
 
 from __future__ import annotations
@@ -33,8 +32,10 @@ class NotImplementedAdapterError(NotImplementedError):
 
 _IMPLEMENTED = ("antigravity", "claude-code", "dsh", "kimi-code", "mcp")
 
-#: Ids accepted for an adapter whose canonical id is the value. An alias keeps a
-#: previously documented id resolving instead of failing as unimplemented.
+#: Shorthand and legacy ids accepted for an adapter whose canonical id is the
+#: value. Aliases keep shorthand CLI names (such as ``agy``) and legacy
+#: documented ids (such as ``generic``) resolving instead of failing as
+#: unimplemented.
 ADAPTER_ALIASES: Mapping[str, str] = {"agy": "antigravity", "generic": "mcp"}
 
 

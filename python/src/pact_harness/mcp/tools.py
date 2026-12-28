@@ -191,6 +191,11 @@ def _text(value: str, *, is_error: bool = False) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": value}], "isError": is_error}
 
 
+def _normalized_adapter_id(options: ToolOptions) -> str:
+    """Return the canonical adapter ID for ``options``, defaulting to ``mcp``."""
+    return normalize_adapter_id(options.adapter_id) if isinstance(options.adapter_id, str) else "mcp"
+
+
 def _memory(options: ToolOptions) -> MemoryBackend:
     """Resolve the memory backend, defaulting to the vendor CLI."""
     if options.memory is not None:
@@ -198,7 +203,7 @@ def _memory(options: ToolOptions) -> MemoryBackend:
     plugin_root = options.plugin_root or resolve_plugin_root()
     if plugin_root is None:
         raise RuntimeError("plugin root unresolved; cannot reach the memory backend")
-    state_root = options.state_root or resolve_state_root(adapter=options.adapter_id).path
+    state_root = options.state_root or resolve_state_root(adapter=_normalized_adapter_id(options)).path
     return CliMemoryBackend(
         plugin_root=plugin_root, python=options.python or "", state_root=state_root
     )
@@ -211,7 +216,7 @@ def _journal(options: ToolOptions) -> JournalBackend:
     plugin_root = options.plugin_root or resolve_plugin_root()
     if plugin_root is None:
         raise RuntimeError("plugin root unresolved; cannot reach the journal backend")
-    state_root = options.state_root or resolve_state_root(adapter=options.adapter_id).path
+    state_root = options.state_root or resolve_state_root(adapter=_normalized_adapter_id(options)).path
     return CliJournalBackend(
         plugin_root=plugin_root, state_root=state_root, python=options.python or ""
     )
@@ -303,12 +308,13 @@ def _verdict(envelope: Mapping[str, Any]) -> str:
 def _status(options: ToolOptions) -> dict[str, Any]:
     root = find_harness_root()
     plugin = options.plugin_root or resolve_plugin_root(harness_root=root)
-    state = options.state_root or resolve_state_root(adapter=options.adapter_id).path
-    adapter = get_adapter(options.adapter_id)
+    canonical_adapter = _normalized_adapter_id(options)
+    state = options.state_root or resolve_state_root(adapter=canonical_adapter).path
+    adapter = get_adapter(canonical_adapter)
     payload: dict[str, Any] = {
         "harness": __version__,
         "contract": CONTRACT_VERSION,
-        "adapter": options.adapter_id,
+        "adapter": adapter.id,
         "tier": adapter.capabilities.tier.value,
         "advisory": adapter.capabilities.tier.value == "T0",
         "plugin_root": str(plugin) if plugin else None,

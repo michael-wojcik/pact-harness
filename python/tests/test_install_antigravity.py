@@ -1622,7 +1622,32 @@ def test_cli_install_reinstall_reset_and_uninstall_global_and_workspace(
     pb_summary = json.loads(capsys.readouterr().out)
     assert pb_summary["platform"] == "antigravity"
     assert pb_summary["warnings"] == []
-    assert json.loads(playbook_out.read_text(encoding="utf-8"))["platform"] == "antigravity"
+    pb_data = json.loads(playbook_out.read_text(encoding="utf-8"))
+    assert pb_data["platform"] == "antigravity"
+    assert pb_data["platform_notes"].strip()
+    assert "Antigravity" in pb_data["platform_notes"]
+
+    # Shorthand "agy" workspace install, uninstall, and scope-conflict rejection
+    agy_ws = tmp_path / "ws-agy-alias"
+    agy_ws.mkdir()
+    code_conflict = cli.main(
+        ["install", "agy", "--scope", "workspace", "--antigravity-home", str(agy_alias_home)]
+    )
+    assert code_conflict == cli.EXIT_USAGE
+    _ = capsys.readouterr()
+    assert not (agy_alias_home / "plugins" / PLUGIN_NAME).exists()
+
+    code = cli.main(["install", "agy", "--scope", "workspace", "--target", str(agy_ws), "--json"])
+    assert code == 0
+    ws_alias_installed = json.loads(capsys.readouterr().out)
+    assert ws_alias_installed["scope"] == "workspace"
+    assert (agy_ws / ".agents" / "plugins" / PLUGIN_NAME / "plugin.json").is_file()
+
+    code = cli.main(["uninstall", "agy", "--scope", "workspace", "--target", str(agy_ws), "--json"])
+    assert code == 0
+    ws_alias_uninstalled = json.loads(capsys.readouterr().out)
+    assert ws_alias_uninstalled["removed"] is True
+    assert not (agy_ws / ".agents" / "plugins" / PLUGIN_NAME).exists()
 
 
 def test_cli_doctor_reports_antigravity_activation_without_dsh_errors(
@@ -1710,6 +1735,93 @@ def test_cli_doctor_reports_antigravity_activation_without_dsh_errors(
     assert code_agy_paths == 0
     assert payload_agy_paths["adapter"] == "antigravity"
     assert Path(payload_agy_paths["state_root"]) == state
+
+    # Shorthand "agy" alias normalizes cleanly across event, hook, migrate-state, and migrate-memory
+    observed_state_adapters: list[str | None] = []
+    real_resolve_state_root = cli.resolve_state_root
+
+    def _spy_cli_state_root(*, adapter: str | None, **kwargs):
+        observed_state_adapters.append(adapter)
+        return real_resolve_state_root(adapter=adapter, **kwargs)
+
+    from pact_harness import engine as engine_mod
+
+    observed_config_adapters: list[str] = []
+    real_config_for = engine_mod.config_for
+
+    def _spy_config_for(*args, **kwargs):
+        observed_config_adapters.append(kwargs.get("adapter_id", args[0] if args else None))
+        return real_config_for(*args, **kwargs)
+
+    with monkeypatch.context() as mp_agy:
+        mp_agy.setattr(cli, "resolve_state_root", _spy_cli_state_root)
+        mp_agy.setattr(engine_mod, "config_for", _spy_config_for)
+
+        event_doc = {
+            "v": 1,
+            "id": "evt_agy_cli",
+            "kind": "tool.pre",
+            "at": "2026-12-28T00:00:00Z",
+            "adapter": "antigravity",
+            "session": {"id": "sess-agy", "cwd": str(tmp_path), "project_dir": str(tmp_path)},
+            "actor": {"role": "unknown"},
+            "tool": {"canonical": "Read", "native": "read_file", "input": {"Path": str(tmp_path / "f")}},
+        }
+        mp_agy.setattr("sys.stdin", io.StringIO(json.dumps(event_doc)))
+        code_agy_event = cli.main(
+            ["event", "--adapter", "agy", "--state-root", str(state), "--python", sys.executable]
+        )
+        event_out = json.loads(capsys.readouterr().out)
+        assert code_agy_event == 0
+        assert event_out["meta"]["adapter"] == "antigravity"
+        assert observed_config_adapters == ["antigravity"]
+
+        hook_frame = {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-agy-hook",
+            "cwd": str(tmp_path),
+            "workspacePaths": [str(tmp_path)],
+            "toolCall": {
+                "id": "call-agy-1",
+                "name": "run_command",
+                "args": {"CommandLine": "echo ok"},
+            },
+            "stepIdx": 1,
+        }
+        mp_agy.setattr("sys.stdin", io.StringIO(json.dumps(hook_frame)))
+        code_agy_hook = cli.main(
+            ["hook", "git_commit_check", "--adapter", "agy", "--python", sys.executable, "--raw"]
+        )
+        hook_out = json.loads(capsys.readouterr().out)
+        assert code_agy_hook == 0
+        assert hook_out["hook"] == "git_commit_check"
+        assert hook_out["exit"] == 0
+
+        code_agy_mig_state = cli.main(
+            ["migrate-state", "--adapter", "agy", "--to", str(tmp_path / "migrated-state"), "--dry-run"]
+        )
+        mig_state_out = capsys.readouterr().out
+        assert code_agy_mig_state == 0
+        assert "would move" in mig_state_out
+
+        fake_db = tmp_path / "fake-memory.db"
+        fake_db.write_bytes(b"SQLite format 3\x00" + b"\x00" * 84)
+        code_agy_mig_mem = cli.main(
+            [
+                "migrate-memory",
+                "--adapter",
+                "agy",
+                "--from",
+                str(fake_db),
+                "--dry-run",
+                "--json",
+            ]
+        )
+        mig_mem_out = json.loads(capsys.readouterr().out)
+        assert code_agy_mig_mem == 0
+        assert mig_mem_out["applied"] is False
+        assert mig_mem_out["mode"] == "migrate"
+        assert observed_state_adapters == ["antigravity", "antigravity", "antigravity"]
 
 
 def test_cli_antigravity_hook_subcommand_invokes_bridge(

@@ -79,6 +79,9 @@ def test_w_prose_1_declared_counts_match_an_independent_measurement() -> None:
             assert measure_prose(bodies, declaration.pattern) == declaration.expected_count, (
                 f"{platform} {declaration.pattern} pin drifted; re-declare it with the prose change"
             )
+    assert declarations_for("agy") == declarations_for("antigravity")
+    assert declaration_for("agy", "ToolSearch") == declaration_for("antigravity", "ToolSearch")
+    assert check_prose("agy", bodies) == ()
 
 
 def test_w_prose_1_every_measured_token_has_a_dsh_declaration() -> None:

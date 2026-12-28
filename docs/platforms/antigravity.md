@@ -43,6 +43,8 @@ pact install antigravity
 
 Installs to `~/.gemini/config/plugins/pact/`.
 
+> **CLI shorthand (`agy`):** `antigravity` is the canonical adapter ID; the CLI and adapter registry also accept `agy` as a shorthand alias (for example `pact install agy`, `pact doctor --adapter agy`, or `PACT_ADAPTER=agy`).
+
 > **Installer override note (`ANTIGRAVITY_CONFIG_DIR`):** `--antigravity-home DIR`
 > and the `ANTIGRAVITY_CONFIG_DIR` environment variable are **PACT installer
 > destination overrides only** — `agy` itself does not natively read

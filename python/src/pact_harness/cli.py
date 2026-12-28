@@ -3181,7 +3181,7 @@ def _cmd_event(args: argparse.Namespace) -> int:
         return state_rc
     try:
         config = config_for(
-            adapter_id=args.adapter,
+            adapter_id=adapter.id,
             plugin_root=event_plugin_root,
             state_root=event_state_root,
             python=args.python,

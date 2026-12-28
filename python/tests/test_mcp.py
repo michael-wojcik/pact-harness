@@ -100,7 +100,9 @@ def test_tools_are_listed_with_schemas(server: McpServer) -> None:
     assert len(tools) == 19
 
 
-def test_status_reports_t0_and_the_registry(server: McpServer, pin) -> None:
+def test_status_reports_t0_and_the_registry(
+    server: McpServer, pin, monkeypatch: pytest.MonkeyPatch
+) -> None:
     response = server.handle(
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "pact_status", "arguments": {}}}
     )
@@ -112,6 +114,43 @@ def test_status_reports_t0_and_the_registry(server: McpServer, pin) -> None:
     assert payload["advisory"] is True
     assert payload["hook_registry"]["registrations"] == 35
     assert payload["pact"]["version"] == pin.pact_version
+
+    # Direct ToolOptions alias normalization in mcp/tools.py (S2):
+    # "agy" -> "antigravity" (T2, non-advisory) and "generic" -> "mcp" (T0, advisory),
+    # including state_root resolution when state_root=None.
+    from pact_harness.mcp import tools as mcp_tools
+
+    observed_adapters: list[str | None] = []
+    real_resolve_state_root = mcp_tools.resolve_state_root
+
+    def _spy_state_root(*, adapter: str | None, **kwargs):
+        observed_adapters.append(adapter)
+        return real_resolve_state_root(adapter=adapter, **kwargs)
+
+    monkeypatch.setattr(mcp_tools, "resolve_state_root", _spy_state_root)
+
+    agy_res = call_tool(
+        "pact_status",
+        {},
+        ToolOptions(adapter_id="agy", plugin_root=server.options.plugin_root, state_root=None),
+    )
+    assert agy_res["isError"] is False
+    agy_payload = json.loads(agy_res["content"][0]["text"])
+    assert agy_payload["adapter"] == "antigravity"
+    assert agy_payload["tier"] == "T2"
+    assert agy_payload["advisory"] is False
+
+    generic_res = call_tool(
+        "pact_status",
+        {},
+        ToolOptions(adapter_id="generic", plugin_root=server.options.plugin_root, state_root=None),
+    )
+    assert generic_res["isError"] is False
+    generic_payload = json.loads(generic_res["content"][0]["text"])
+    assert generic_payload["adapter"] == "mcp"
+    assert generic_payload["tier"] == "T0"
+    assert generic_payload["advisory"] is True
+    assert observed_adapters == ["antigravity", "mcp"]
 
 
 def test_event_evaluates_a_real_frame(server: McpServer) -> None:
