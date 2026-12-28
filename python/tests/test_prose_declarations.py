@@ -161,6 +161,18 @@ def test_validate_refuses_a_duplicate_declaration() -> None:
     with pytest.raises(ValueError, match="duplicate prose declaration"):
         validate_declarations(DECLARATIONS + (DECLARATIONS[0],))
 
+    aliased = ProseDeclaration(
+        platform="agy",
+        pattern="ToolSearch",
+        expected_count=15,
+        disposition="declare",
+        rationale="non-canonical alias must be rejected",
+    )
+    with pytest.raises(ValueError, match="must use canonical id 'antigravity'"):
+        validate_declarations((aliased,))
+    assert declaration_for("antigravity", "ToolSearch", (aliased,)) == aliased
+    assert declarations_for("antigravity", (aliased,)) == (aliased,)
+
 
 def test_validate_refuses_a_declaration_on_a_native_platform() -> None:
     pointless = ProseDeclaration(

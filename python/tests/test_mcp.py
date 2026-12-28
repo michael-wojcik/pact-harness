@@ -120,6 +120,7 @@ def test_status_reports_t0_and_the_registry(
     # including state_root resolution when state_root=None.
     from pact_harness.mcp import tools as mcp_tools
 
+    monkeypatch.setenv("PACT_HOME", str(server.options.state_root))
     observed_adapters: list[str | None] = []
     real_resolve_state_root = mcp_tools.resolve_state_root
 
@@ -151,6 +152,58 @@ def test_status_reports_t0_and_the_registry(
     assert generic_payload["tier"] == "T0"
     assert generic_payload["advisory"] is True
     assert observed_adapters == ["antigravity", "mcp"]
+
+    # Cold-S1/S2: direct hermetic coverage for _memory, _journal, _config, and _evaluate_event
+    # with state_root=None and both adapter_id="agy" and adapter_id=None (defaulting to "mcp").
+    none_res = call_tool(
+        "pact_status",
+        {},
+        ToolOptions(adapter_id=None, plugin_root=server.options.plugin_root, state_root=None),  # type: ignore[arg-type]
+    )
+    assert none_res["isError"] is False
+    none_payload = json.loads(none_res["content"][0]["text"])
+    assert none_payload["adapter"] == "mcp"
+    assert none_payload["tier"] == "T0"
+
+    observed_adapters.clear()
+    observed_config: list[str] = []
+    observed_get_adapter: list[str] = []
+    real_config_for = mcp_tools.config_for
+    real_get_adapter = mcp_tools.get_adapter
+
+    def _spy_config_for(*args, **kwargs):
+        observed_config.append(kwargs["adapter_id"])
+        return real_config_for(*args, **kwargs)
+
+    def _spy_get_adapter(adapter_id: str):
+        observed_get_adapter.append(adapter_id)
+        return real_get_adapter(adapter_id)
+
+    monkeypatch.setattr(mcp_tools, "config_for", _spy_config_for)
+    monkeypatch.setattr(mcp_tools, "get_adapter", _spy_get_adapter)
+
+    for raw_adapter, expected, expected_banner in (
+        ("agy", "antigravity", mcp_tools._NATIVE_HOOKS_GATE_BANNER),
+        (None, "mcp", mcp_tools._ADVISORY_GATE_BANNER),
+    ):
+        opts = ToolOptions(adapter_id=raw_adapter, plugin_root=server.options.plugin_root, state_root=None)  # type: ignore[arg-type]
+        _ = mcp_tools._memory(opts)
+        _ = mcp_tools._journal(opts)
+        cfg = mcp_tools._config(opts)
+        assert cfg.adapter_id == expected
+        gate_res = call_tool(
+            "pact_gate",
+            {
+                "tool": {"canonical": "Read", "native": "read_file", "input": {"Path": "/tmp/x"}},
+                "session": {"id": "sess-s2", "cwd": str(Path.cwd())},
+            },
+            opts,
+        )
+        assert gate_res["isError"] is False
+        assert expected_banner in gate_res["content"][0]["text"]
+    assert observed_adapters == ["antigravity", "antigravity", "mcp", "mcp"]
+    assert observed_config == ["antigravity", "antigravity", "mcp", "mcp"]
+    assert observed_get_adapter == ["antigravity", "antigravity", "mcp", "mcp"]
 
 
 def test_event_evaluates_a_real_frame(server: McpServer) -> None:

@@ -224,7 +224,7 @@ def _journal(options: ToolOptions) -> JournalBackend:
 
 def _config(options: ToolOptions) -> EngineConfig:
     return config_for(
-        adapter_id=options.adapter_id,
+        adapter_id=_normalized_adapter_id(options),
         plugin_root=options.plugin_root,
         state_root=options.state_root,
         python=options.python,
@@ -233,7 +233,7 @@ def _config(options: ToolOptions) -> EngineConfig:
 
 def _evaluate_event(event: EventV1, options: ToolOptions) -> dict[str, Any]:
     config = _config(options)
-    adapter = get_adapter(options.adapter_id)
+    adapter = get_adapter(_normalized_adapter_id(options))
     envelope = evaluate(event, config, adapter=adapter)
     return envelope.to_dict()
 
@@ -249,7 +249,7 @@ def _adapter_has_native_hooks(adapter_id: str | None) -> bool:
     if not isinstance(adapter_id, str):
         return False
     try:
-        adapter = get_adapter(adapter_id)
+        adapter = get_adapter(normalize_adapter_id(adapter_id))
     except (KeyError, NotImplementedError):
         return False
     return adapter.capabilities.has(Capability.CONTROL_TOOL_VETO)
@@ -394,11 +394,12 @@ def call_tool(name: str, arguments: Mapping[str, Any] | None, options: ToolOptio
             envelope = _evaluate_event(EventV1.from_dict(dict(event)), resolved)
             return _text(json.dumps(envelope, indent=2, sort_keys=True))
         if name == "pact_gate":
-            envelope = _evaluate_event(_gate_event(args, resolved.adapter_id), resolved)
+            canonical_adapter = _normalized_adapter_id(resolved)
+            envelope = _evaluate_event(_gate_event(args, canonical_adapter), resolved)
             summary = _verdict(envelope)
             banner = (
                 _NATIVE_HOOKS_GATE_BANNER
-                if _adapter_has_native_hooks(resolved.adapter_id)
+                if _adapter_has_native_hooks(canonical_adapter)
                 else _ADVISORY_GATE_BANNER
             )
             return _text(

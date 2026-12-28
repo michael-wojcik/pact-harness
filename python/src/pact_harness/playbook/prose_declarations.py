@@ -191,12 +191,18 @@ def validate_declarations(
     """
     seen: set[tuple[str, str]] = set()
     for declaration in declarations:
-        key = (declaration.platform, declaration.pattern)
+        canonical_platform = normalize_adapter_id(declaration.platform)
+        if declaration.platform != canonical_platform:
+            raise ValueError(
+                f"declaration platform {declaration.platform!r} must use canonical id "
+                f"{canonical_platform!r}"
+            )
+        key = (canonical_platform, declaration.pattern)
         if key in seen:
             raise ValueError(f"duplicate prose declaration for {key}")
-        if declaration.platform in NATIVE_PLATFORMS:
+        if canonical_platform in NATIVE_PLATFORMS:
             raise ValueError(
-                f"declaration for native platform {declaration.platform!r} is meaningless"
+                f"declaration for native platform {canonical_platform!r} is meaningless"
             )
         seen.add(key)
 
@@ -209,7 +215,7 @@ def declaration_for(
     """The declaration covering one token on one platform, or None."""
     canonical = normalize_adapter_id(platform)
     for declaration in declarations:
-        if declaration.platform == canonical and declaration.pattern == pattern:
+        if normalize_adapter_id(declaration.platform) == canonical and declaration.pattern == pattern:
             return declaration
     return None
 
@@ -220,7 +226,7 @@ def declarations_for(
 ) -> tuple[ProseDeclaration, ...]:
     """Every declaration for one platform, in registry order."""
     canonical = normalize_adapter_id(platform)
-    return tuple(item for item in declarations if item.platform == canonical)
+    return tuple(item for item in declarations if normalize_adapter_id(item.platform) == canonical)
 
 
 def measure_prose(texts: Iterable[str], pattern: str) -> int:
