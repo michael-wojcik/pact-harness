@@ -232,6 +232,14 @@ def test_status_reports_t0_and_the_registry(
     assert "native platform hooks" in by_name["pact_gate"]
     assert "native platform hooks" in by_name["pact_event"]
 
+    # Cold-r4-N1: non-str/non-None adapter_id fails closed with TypeError (never defaults to "mcp").
+    bad_opts = ToolOptions(adapter_id=123, plugin_root=server.options.plugin_root, state_root=None)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="adapter_id must be a str or None"):
+        mcp_tools._normalized_adapter_id(bad_opts)
+    bad_res = call_tool("pact_status", {}, bad_opts)
+    assert bad_res["isError"] is True
+    assert "TypeError" in bad_res["content"][0]["text"]
+
 
 def test_event_evaluates_a_real_frame(server: McpServer) -> None:
     event = {

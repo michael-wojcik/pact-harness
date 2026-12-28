@@ -2949,7 +2949,7 @@ def _cmd_mode(args: argparse.Namespace) -> int:
         validate_gate_id,
     )
 
-    adapter = args.adapter or "dsh"
+    adapter = normalize_adapter_id(args.adapter or "dsh")
     if adapter != "dsh":
         _safe_print(f"pact: pact mode supports only the dsh adapter, not {adapter!r}", file=sys.stderr)
         return EXIT_USAGE
@@ -3240,10 +3240,11 @@ def _cmd_conformance(args: argparse.Namespace) -> int:
         except UpstreamCorpusError as exc:
             _safe_print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
             return EXIT_PROBLEM
+    canonical_adapter = normalize_adapter_id(args.adapter)
     try:
         report = run_conformance(
             plugin_root,
-            adapter_id=args.adapter,
+            adapter_id=canonical_adapter,
             python=args.python,
             state_root=state_root,
             extra_frames=extra_frames,
@@ -3258,7 +3259,7 @@ def _cmd_conformance(args: argparse.Namespace) -> int:
         try:
             parity = run_parity(
                 plugin_root,
-                adapter_id=args.adapter,
+                adapter_id=canonical_adapter,
                 python=args.python,
                 extra_frames=extra_frames,
             )

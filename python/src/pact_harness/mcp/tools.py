@@ -192,8 +192,13 @@ def _text(value: str, *, is_error: bool = False) -> dict[str, Any]:
 
 
 def _normalized_adapter_id(options: ToolOptions) -> str:
-    """Return the canonical adapter ID for ``options``, defaulting to ``mcp``."""
-    return normalize_adapter_id(options.adapter_id) if isinstance(options.adapter_id, str) else "mcp"
+    """Return the canonical adapter ID for ``options``, defaulting ``None`` to ``mcp``."""
+    adapter_id = options.adapter_id
+    if adapter_id is None:
+        return "mcp"
+    if not isinstance(adapter_id, str):
+        raise TypeError(f"adapter_id must be a str or None, got {type(adapter_id).__name__}")
+    return normalize_adapter_id(adapter_id)
 
 
 def _memory(options: ToolOptions) -> MemoryBackend:

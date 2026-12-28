@@ -1838,6 +1838,12 @@ def test_cli_doctor_reports_antigravity_activation_without_dsh_errors(
         assert mig_mem_out["mode"] == "migrate"
         assert observed_state_adapters == ["antigravity", "antigravity", "antigravity"]
 
+    # Cold-r4-N2: `pact mode --adapter agy` normalizes to canonical 'antigravity' in its usage error
+    code_agy_mode = cli.main(["mode", "--adapter", "agy"])
+    err_agy_mode = capsys.readouterr().err
+    assert code_agy_mode == cli.EXIT_USAGE
+    assert "'antigravity'" in err_agy_mode
+
 
 def test_cli_antigravity_hook_subcommand_invokes_bridge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

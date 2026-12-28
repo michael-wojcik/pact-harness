@@ -206,6 +206,37 @@ def test_antigravity_gate_matrix_evaluates_clean_against_registry_and_default_co
         ).to_dict()
     )
 
+    # Cold-r4-S1: ablation-discriminating alias parity on gate failure strings, catalog path eval,
+    # and corpus/parity refusal naming canonical 'antigravity'.
+    from pact_harness.conformance import parity, suite
+    from pact_harness.errors import PactHarnessError
+
+    agy_fail_report = gates.evaluate_matrix(
+        matrix,
+        registry=registry,
+        emitted_kinds=("session.start",),
+        adapter_id="agy",
+    )
+    ag_fail_report = gates.evaluate_matrix(
+        matrix,
+        registry=registry,
+        emitted_kinds=("session.start",),
+        adapter_id="antigravity",
+    )
+    assert agy_fail_report.failures
+    assert any("python/src/pact_harness/adapters/antigravity.py" in msg for msg in agy_fail_report.failures)
+    assert agy_fail_report.failures == ag_fail_report.failures
+    assert (
+        catalog.evaluate_catalog_path(catalog.catalog_path(root, "agy"), adapter_id="agy").to_dict()
+        == catalog.evaluate_catalog_path(
+            catalog.catalog_path(root, "antigravity"), adapter_id="antigravity"
+        ).to_dict()
+    )
+    with pytest.raises(PactHarnessError, match="'antigravity'"):
+        suite.collect_corpus_runs(plugin, adapter_id="agy")
+    with pytest.raises(PactHarnessError, match="'antigravity'"):
+        parity.run_parity(plugin, adapter_id="agy")
+
 
 def test_direct_claude_vs_antigravity_real_vendored_git_commit_check_parity(
     tmp_path: Path,
