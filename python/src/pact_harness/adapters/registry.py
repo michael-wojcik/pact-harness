@@ -7,8 +7,9 @@ fallback to a different one.
 
 Detection returns a shipped id for an unmarked host and for platform markers. An
 explicit `PACT_ADAPTER` is alias-normalised but otherwise passed through, so a
-typo reaches the resolver's message instead of being silently guessed at; only
-`generic` is an alias in that path today. `generic` is a legacy alias for the
+typo reaches the resolver's message instead of being silently guessed at;
+`agy` (shorthand CLI alias for `antigravity`) and `generic` (legacy alias for
+`mcp`) are the aliases in that path today. `generic` is a legacy alias for the
 shipped `mcp` adapter (the portable adapter was named after the
 MCP transport it speaks, not after the "generic platform" idea), so it is
 normalised on the way in rather than left to fail resolution later. Before that
@@ -34,7 +35,7 @@ _IMPLEMENTED = ("antigravity", "claude-code", "dsh", "kimi-code", "mcp")
 
 #: Ids accepted for an adapter whose canonical id is the value. An alias keeps a
 #: previously documented id resolving instead of failing as unimplemented.
-ADAPTER_ALIASES: Mapping[str, str] = {"generic": "mcp"}
+ADAPTER_ALIASES: Mapping[str, str] = {"agy": "antigravity", "generic": "mcp"}
 
 
 def normalize_adapter_id(adapter_id: str) -> str:

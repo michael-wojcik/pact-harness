@@ -1602,6 +1602,28 @@ def test_cli_install_reinstall_reset_and_uninstall_global_and_workspace(
     assert "uninstalled antigravity plugin (workspace)" in out
     assert not (workspace / ".agents" / "plugins" / PLUGIN_NAME).exists()
 
+    # Shorthand "agy" alias installs/uninstalls and compiles the canonical "antigravity" playbook
+    agy_alias_home = tmp_path / "agy-alias"
+    code = cli.main(["install", "agy", "--antigravity-home", str(agy_alias_home), "--json"])
+    assert code == 0
+    alias_installed = json.loads(capsys.readouterr().out)
+    assert alias_installed["scope"] == "global"
+    assert (agy_alias_home / "plugins" / PLUGIN_NAME / "plugin.json").is_file()
+
+    code = cli.main(["uninstall", "agy", "--antigravity-home", str(agy_alias_home), "--json"])
+    assert code == 0
+    alias_uninstalled = json.loads(capsys.readouterr().out)
+    assert alias_uninstalled["removed"] is True
+    assert not (agy_alias_home / "plugins" / PLUGIN_NAME).exists()
+
+    playbook_out = tmp_path / "playbook-agy.json"
+    code = cli.main(["playbook", "build", "--platform", "agy", "--out", str(playbook_out), "--json"])
+    assert code == 0
+    pb_summary = json.loads(capsys.readouterr().out)
+    assert pb_summary["platform"] == "antigravity"
+    assert pb_summary["warnings"] == []
+    assert json.loads(playbook_out.read_text(encoding="utf-8"))["platform"] == "antigravity"
+
 
 def test_cli_doctor_reports_antigravity_activation_without_dsh_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -1668,6 +1690,26 @@ def test_cli_doctor_reports_antigravity_activation_without_dsh_errors(
         "event coverage: 25/35 registrations reachable, 10 declared unsupported (7 events, 2 tools)"
         in text
     )
+
+    # Shorthand "agy" alias resolves identically for doctor, capabilities, and paths
+    code_agy_doc = cli.main(["doctor", "--adapter", "agy", "--json"])
+    payload_agy_doc = json.loads(capsys.readouterr().out)
+    assert code_agy_doc == 0, payload_agy_doc["errors"]
+    assert payload_agy_doc["adapter"] == "antigravity"
+    assert payload_agy_doc["tier"] == "T2"
+    assert payload_agy_doc["activation"]["mode"] == "shadow"
+
+    code_agy_caps = cli.main(["capabilities", "--adapter", "agy", "--json"])
+    payload_agy_caps = json.loads(capsys.readouterr().out)
+    assert code_agy_caps == 0
+    assert payload_agy_caps["adapter"] == "antigravity"
+    assert payload_agy_caps["tier"] == "T2"
+
+    code_agy_paths = cli.main(["paths", "--adapter", "agy", "--json"])
+    payload_agy_paths = json.loads(capsys.readouterr().out)
+    assert code_agy_paths == 0
+    assert payload_agy_paths["adapter"] == "antigravity"
+    assert Path(payload_agy_paths["state_root"]) == state
 
 
 def test_cli_antigravity_hook_subcommand_invokes_bridge(
@@ -3361,7 +3403,6 @@ def test_cold_r05_n1_n2_n3_workspace_discard_clauses_yaml_indent_and_rules_modes
     tmp_path: Path,
 ) -> None:
     """Cold r05 N1/N2/N3: workspace config-only discard note, YAML |2 indent round-trip, and mode-aware rules/AGENTS.md."""
-    import yaml
     from pact_harness.install.antigravity import _yaml_field
 
     source = pin_plugin_root()
@@ -3410,11 +3451,26 @@ def test_cold_r05_n1_n2_n3_workspace_discard_clauses_yaml_indent_and_rules_modes
         in note_m
     )
 
-    # N2: _yaml_field emits `|2` for multiline values with leading spaces and round-trips via yaml.safe_load
+    # N2: _yaml_field emits YAML 1.2 `|2` with 2-space body indent for multiline values (pure-stdlib assertions,
+    # plus optional yaml.safe_load cross-check when PyYAML is installed)
     rendered_yaml = _yaml_field("description", "  indented line 1\nline 2")
-    assert rendered_yaml.startswith("description: |2\n")
-    parsed_yaml = yaml.safe_load(rendered_yaml)
-    assert parsed_yaml == {"description": "  indented line 1\nline 2"}
+    assert rendered_yaml == "description: |2\n    indented line 1\n  line 2"
+
+    multiline_blank = _yaml_field("description", "first line\r\n\r\nsecond line\n")
+    assert multiline_blank == "description: |2\n  first line\n\n  second line"
+
+    single_special = _yaml_field("description", 'Use: "strict" # mode')
+    assert single_special == 'description: "Use: \\"strict\\" # mode"'
+    assert json.loads(single_special.removeprefix("description: ")) == 'Use: "strict" # mode'
+
+    try:
+        import yaml
+    except ModuleNotFoundError:
+        yaml = None
+    if yaml is not None:
+        assert yaml.safe_load(rendered_yaml) == {"description": "  indented line 1\nline 2"}
+        assert yaml.safe_load(multiline_blank) == {"description": "first line\n\nsecond line"}
+        assert yaml.safe_load(single_special) == {"description": 'Use: "strict" # mode'}
 
     # N3: rules/AGENTS.md accurately reflects shadow, enforce, and off modes
     res_shadow = install_antigravity(source, antigravity_home=tmp_path / "agy-shadow", mode="shadow")

@@ -886,6 +886,31 @@ def test_strict_namespace_isolation_and_digest_separation(tmp_path: Path) -> Non
     assert (shared_state / "antigravity" / "board" / "projects" / proj_ag / "state.json").is_file()
     assert (shared_state / "kimi-code" / "board" / "projects" / proj_kimi / "state.json").is_file()
 
+    # Shorthand "agy" alias resolves to the canonical "antigravity" board namespace.
+    from pact_harness.mcp.board_tools import _board_namespace, board_supported_for_adapter
+
+    agy_opts = ToolOptions(adapter_id="agy", state_root=ag_state)
+    assert board_supported_for_adapter("agy") is True
+    assert _board_namespace(agy_opts) == "antigravity"
+    agy_fetched = _ok(
+        call_board_tool(
+            "pact_team_get",
+            {
+                "project_dir": str(project),
+                "session_id": "sess-1",
+                "team": "pact-demo",
+                "actor": {
+                    "role": "lead",
+                    "name": ag_created["actor"]["name"],
+                    "token": ag_created["token"],
+                },
+            },
+            agy_opts,
+        )
+    )
+    assert agy_fetched["team"]["id"] == ag_created["team"]["id"]
+    assert agy_fetched["team"]["name"] == "pact-demo"
+
 
 @pytest.mark.parametrize(
     "bad_namespace",
