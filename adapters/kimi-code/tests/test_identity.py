@@ -584,15 +584,23 @@ class IdentityTest(unittest.TestCase):
         self.assertGreater(len(shrunk_literal), 10)
         self.assertLessEqual(len(dumps([shrunk_literal], maximum=MAX_STATE_BYTES)), 45)
 
-        # R8-S2: Over-cap deferred refusal ending with a mismatched literal quoted marker trims at 8,000 (not 7,970),
-        #        while genuine upstream markers with stripped \u200e chars refresh to the exact post-strip length.
+        # R8-S2 & R9-N1: Over-cap deferred refusal ending with a mismatched literal quoted marker trims at 8,000
+        # (not 7,970); genuine upstream markers refresh accurately even when head ends with literal
+        # UNTERMINATED_CONTROL_MARKER; real unterminated escapes before a marker still drop the remainder.
         r8_root = self.root / "r8-marker-parity"
         r8_root.mkdir(mode=0o700)
         quoted_over_cap = ("a" * 7970) + "\n[text truncated; showing first 500 characters]"
         lrm_8000 = ("\u200e" * 60) + ("x" * 7940) + expected_marker
         lrm_4000 = ("\u200e" * 5) + ("x" * 3995) + "\n[text truncated; showing first 4000 characters]"
+        literal_unterm = "[unterminated control sequence dropped]"
+        lit_fill = MAX_DEFERRED_REASON_CHARS - 10 - len(literal_unterm)
+        lrm_literal_unterm = ("\u200e" * 10) + ("y" * lit_fill) + literal_unterm + expected_marker
+        real_unterm_osc = ("z" * 10) + "\x1b]0;spoof" + "\n[text truncated; showing first 19 characters]"
         with IdentityStore(r8_root) as store:
-            store.defer(self.basic[0], [quoted_over_cap, lrm_8000, lrm_4000])
+            store.defer(
+                self.basic[0],
+                [quoted_over_cap, lrm_8000, lrm_4000, lrm_literal_unterm, real_unterm_osc],
+            )
         with IdentityStore(r8_root) as store:
             r8_reloaded = store.deferred(self.basic[0])
         self.assertEqual(
@@ -601,8 +609,12 @@ class IdentityTest(unittest.TestCase):
                 quoted_over_cap[:MAX_DEFERRED_REASON_CHARS] + expected_marker,
                 ("x" * 7940) + "\n[text truncated; showing first 7940 characters]",
                 ("x" * 3995) + "\n[text truncated; showing first 3995 characters]",
+                ("y" * lit_fill) + literal_unterm + "\n[text truncated; showing first 7990 characters]",
+                ("z" * 10) + literal_unterm,
             ],
         )
+        self.assertEqual(r8_reloaded[3].count("[text truncated;"), 1)
+        self.assertNotIn("[text truncated;", r8_reloaded[4])
 
         # 5. Adversarial 4,301+ digit, leading-zero, and fullwidth Unicode-digit markers never crash
         #    int_max_str_digits and are bounded + canonicalized; short quoted markers stay verbatim.

@@ -224,23 +224,26 @@ def _consume_to_terminator(text: str, start: int, *, bel_terminates: bool) -> in
     return None
 
 
-def strip_format_controls(text: str) -> str:
-    """Single-pass O(N) G-63 terminal escape, C0/DEL/C1, surrogate, and targeted bidi stripper."""
+def _strip_format_controls_with_flag(text: str) -> tuple[str, bool]:
+    """Single-pass O(N) G-63 stripper returning ``(cleaned, unterminated_dropped)``."""
     out: list[str] = []
     index = 0
     length = len(text)
+    unterminated_dropped = False
     while index < length:
         char = text[index]
         code = ord(char)
         if char == "\x1b":
             if index + 1 >= length:
                 out.append(UNTERMINATED_CONTROL_MARKER)
+                unterminated_dropped = True
                 break
             introducer = text[index + 1]
             if introducer == "[":
                 next_index = _consume_csi(text, index + 2)
                 if next_index is None:
                     out.append(UNTERMINATED_CONTROL_MARKER)
+                    unterminated_dropped = True
                     break
                 index = next_index
                 continue
@@ -248,6 +251,7 @@ def strip_format_controls(text: str) -> str:
                 next_index = _consume_to_terminator(text, index + 2, bel_terminates=True)
                 if next_index is None:
                     out.append(UNTERMINATED_CONTROL_MARKER)
+                    unterminated_dropped = True
                     break
                 index = next_index
                 continue
@@ -255,6 +259,7 @@ def strip_format_controls(text: str) -> str:
                 next_index = _consume_to_terminator(text, index + 2, bel_terminates=False)
                 if next_index is None:
                     out.append(UNTERMINATED_CONTROL_MARKER)
+                    unterminated_dropped = True
                     break
                 index = next_index
                 continue
@@ -277,7 +282,12 @@ def strip_format_controls(text: str) -> str:
             continue
         out.append(char)
         index += 1
-    return "".join(out)
+    return "".join(out), unterminated_dropped
+
+
+def strip_format_controls(text: str) -> str:
+    """Single-pass O(N) G-63 terminal escape, C0/DEL/C1, surrogate, and targeted bidi stripper."""
+    return _strip_format_controls_with_flag(text)[0]
 
 
 def strip_and_refresh_truncation_marker(
@@ -285,8 +295,10 @@ def strip_and_refresh_truncation_marker(
 ) -> tuple[str, bool]:
     raw_match = _TRUNCATION_MARKER_RE.search(value)
     if raw_match is not None and int(raw_match.group(1)) == raw_match.start():
-        head_stripped = strip_format_controls(value[: raw_match.start()])
-        if not head_stripped.endswith(UNTERMINATED_CONTROL_MARKER):
+        head_stripped, head_unterminated = _strip_format_controls_with_flag(
+            value[: raw_match.start()]
+        )
+        if not head_unterminated:
             if strip_whitespace:
                 head_stripped = head_stripped.strip()
             return head_stripped, True

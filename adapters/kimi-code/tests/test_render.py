@@ -401,6 +401,48 @@ class RenderTest(unittest.TestCase):
                     def_blk_res.stderr,
                     "PACT deferred refusal: " + ("x" * 3995) + "\n[text truncated; showing first 3995 characters]",
                 )
+
+                # R9-N1: Refusal containing \u200e whose 8,000-char cut ends with literal
+                # UNTERMINATED_CONTROL_MARKER refreshes cleanly to 7,990 with NO double marker
+                # across both direct render_success and IdentityStore.defer() -> render_success().
+                lit_fill = MAX_REFUSAL_CHARS - 10 - len(UNTERMINATED_CONTROL_MARKER)
+                lit_stdout = json.dumps(
+                    {
+                        "hookSpecificOutput": {
+                            "permissionDecision": "deny",
+                            "permissionDecisionReason": (
+                                ("\u200e" * 10) + ("x" * lit_fill) + UNTERMINATED_CONTROL_MARKER + "OVERFLOW"
+                            ),
+                        }
+                    }
+                ).encode("utf-8")
+                decoded_lit = decode_hook_output(
+                    hook="test_gate",
+                    exit_code=0,
+                    stdout=lit_stdout,
+                    stderr=b"",
+                )
+                lit_directives = [d.to_dict() for d in decoded_lit.directives if d.kind == "deny"]
+                self.assertEqual(len(lit_directives), 1)
+                expected_lit = (
+                    ("x" * lit_fill)
+                    + UNTERMINATED_CONTROL_MARKER
+                    + "\n[text truncated; showing first 7990 characters]"
+                )
+                lit_direct_res = render_success(self.pre, evaluation_response(lit_directives), mode="enforce")
+                self.assertEqual(lit_direct_res.stderr, expected_lit)
+                self.assertEqual(lit_direct_res.stderr.count("[text truncated;"), 1)
+
+                lit_state = Path(tmp) / "defer-lit-marker"
+                lit_state.mkdir(mode=0o700)
+                lit_state.chmod(0o700)
+                with IdentityStore(lit_state) as store:
+                    store.defer(self.pre, [lit_directives[0]["reason"]])
+                    stored_lit = store.deferred(self.pre)
+                self.assertEqual(stored_lit, [expected_lit])
+                lit_def_res = render_success(self.pre, evaluation_response(), mode="enforce", deferred=stored_lit)
+                self.assertEqual(lit_def_res.stderr, "PACT deferred refusal: " + expected_lit)
+                self.assertEqual(lit_def_res.stderr.count("[text truncated;"), 1)
         finally:
             if inserted:
                 sys.path.remove(python_src)
@@ -423,15 +465,19 @@ class RenderTest(unittest.TestCase):
         )
         self.assertEqual(lrm_10_res.stderr, ("x" * 7990) + "\n[text truncated; showing first 7990 characters]")
 
-        # Unterminated escape sequence immediately before a matching marker drops the remainder cleanly.
-        unterm_before_marker = ("x" * 10) + "\x1b[31" + "\n[text truncated; showing first 15 characters]"
-        unterm_res = render_success(
-            self.pre,
-            evaluation_response([{"kind": "deny", "reason": unterm_before_marker, "rule": "test_gate"}]),
-            mode="enforce",
-        )
-        self.assertEqual(unterm_res.stderr, ("x" * 10) + UNTERMINATED_CONTROL_MARKER)
-        self.assertNotIn("[text truncated;", unterm_res.stderr)
+        # Unterminated CSI/OSC/DCS sequences immediately before a matching marker drop the remainder cleanly.
+        for unterm_before_marker in (
+            ("x" * 10) + "\x1b[31" + "\n[text truncated; showing first 15 characters]",
+            ("x" * 10) + "\x1b]0;spoof" + "\n[text truncated; showing first 19 characters]",
+            ("x" * 10) + "\x1bP1$r" + "\n[text truncated; showing first 15 characters]",
+        ):
+            unterm_res = render_success(
+                self.pre,
+                evaluation_response([{"kind": "deny", "reason": unterm_before_marker, "rule": "test_gate"}]),
+                mode="enforce",
+            )
+            self.assertEqual(unterm_res.stderr, ("x" * 10) + UNTERMINATED_CONTROL_MARKER)
+            self.assertNotIn("[text truncated;", unterm_res.stderr)
 
     def test_real_vendored_wait_filler_gate_tier3_reason_renders_untruncated(self) -> None:
         repo_root = PLUGIN_ROOT.parents[1]
