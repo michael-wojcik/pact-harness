@@ -12216,6 +12216,7 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         redacted_case = bridge_mod._redact_secrets(case)
         assert "TopSecretValue123" not in redacted_case, (case, redacted_case)
         assert "[REDACTED]" in redacted_case, (case, redacted_case)
+        assert bridge_mod._redact_secrets(redacted_case) == redacted_case, (case, redacted_case)
     assert "normal_key=keep_me" in bridge_mod._redact_secrets(long_cases[0])
     assert "timeout=30" in bridge_mod._redact_secrets(long_cases[1])
     assert bridge_mod._redact_secrets("normal_key=keep_me timeout=30") == "normal_key=keep_me timeout=30"
@@ -12300,7 +12301,9 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         ('Cookie: "a" = b; sid=SuperSecret999', "Cookie:[REDACTED]"),
     )
     for raw_r6, expected_r6 in r6_exact_cases:
-        assert bridge_mod._redact_secrets(raw_r6) == expected_r6
+        out_r6 = bridge_mod._redact_secrets(raw_r6)
+        assert out_r6 == expected_r6
+        assert bridge_mod._redact_secrets(out_r6) == out_r6
 
     # R7-S1 & R7-S2: Python prefixed string literals (b'/r'/f'/u'/rb'/br'/fr'/rf'), contractions,
     # and exact 1-level escaped-quote peeling for nested escaped JSON (\"...\" / \'...\').
@@ -12356,7 +12359,150 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         ),
     )
     for raw_r7, expected_r7 in r7_exact_cases:
-        assert bridge_mod._redact_secrets(raw_r7) == expected_r7
+        out_r7 = bridge_mod._redact_secrets(raw_r7)
+        assert out_r7 == expected_r7
+        assert bridge_mod._redact_secrets(out_r7) == out_r7
+
+    # R8-B1, R8-B2, R8-S1, R8-N1: Idempotent Authorization/Cookie redaction, 2k+1<->k double/triple
+    # JSON trailing-backslash bijection, unquoted Authorization=/Cookie= and quoted-key unquoted values,
+    # triple-quoted Python literals, and bytes-keyed Python dicts.
+    r8_exact_cases = (
+        (
+            json.dumps(
+                {
+                    "raw": json.dumps(
+                        {
+                            "dir": "C:\\Users\\dev\\",
+                            "password": "TopSecretPassword",
+                            "api_key": "TopSecretApiKey",
+                            "token": "TopSecretToken",
+                            "Authorization": "Basic dXNlcjpwYXNz",
+                            "Cookie": "sid=TopSecretCookie",
+                        }
+                    )
+                }
+            ),
+            '{"raw": "{\\"dir\\": \\"C:\\\\\\\\Users\\\\\\\\dev\\\\\\\\\\", '
+            '\\"password\\":[REDACTED], \\"api_key\\":[REDACTED], \\"token\\":[REDACTED], '
+            '\\"Authorization\\":[REDACTED], \\"Cookie\\":[REDACTED]}"}',
+        ),
+        (
+            json.dumps({"raw": json.dumps({"password": "s\\", "a": "ok", "token": "Secret2"})}),
+            '{"raw": "{\\"password\\":[REDACTED], \\"a\\": \\"ok\\", \\"token\\":[REDACTED]}"}',
+        ),
+        (
+            json.dumps({"raw": json.dumps({"nested": json.dumps({"password": "Top Secret 123"})})}),
+            '{"raw": "{\\"nested\\": \\"{\\\\\\"password\\\\\\":[REDACTED]}\\"}"}',
+        ),
+        (
+            "{'raw': '{\\'dir\\': \\'C:\\\\\\\\Users\\\\\\\\dev\\\\\\\\\\', \\'password\\': \\'TopSecret123\\'}'}",
+            "{'raw': '{\\'dir\\': \\'C:\\\\\\\\Users\\\\\\\\dev\\\\\\\\\\', \\'password\\':[REDACTED]}'}",
+        ),
+        ("Authorization=TopSecret123", "Authorization=[REDACTED]"),
+        ("export AUTHORIZATION=my_raw_secret_token", "export AUTHORIZATION=[REDACTED]"),
+        ("Cookie=session_secret_value_123", "Cookie=[REDACTED]"),
+        ("Cookie=session_secret_value_123 next_arg=ok", "Cookie=[REDACTED] next_arg=ok"),
+        ('{"Authorization": TopSecret123, "ok": 1}', '{"Authorization":[REDACTED], "ok": 1}'),
+        ('{"Cookie": TopSecret123, "ok": 1}', '{"Cookie":[REDACTED], "ok": 1}'),
+        ('{"Authorization": "Basic dXNlcjpwYXNz", "action": "keep"}', '{"Authorization":[REDACTED], "action": "keep"}'),
+        ('{"Cookie": "sid=secret1", "action": "keep"}', '{"Cookie":[REDACTED], "action": "keep"}'),
+        ('Authorization="Basic dXNlcjpwYXNz" next=ok', "Authorization=[REDACTED] next=ok"),
+        ('Cookie="sid=secret1" next=ok', "Cookie=[REDACTED] next=ok"),
+        ("[Cookie: sid=secret123; csrf=secret456]", "[Cookie:[REDACTED]]"),
+        ("Cookie: [REDACTED]; sid=secret2", "Cookie:[REDACTED]"),
+        ('payload = """{"password": "TopSecret123"}"""', 'payload = """{"password":[REDACTED]}"""'),
+        ('payload = """\n{"password": "TopSecret123"}\n"""', 'payload = """\n{"password":[REDACTED]}\n"""'),
+        ('a = """missing password:""", api_key="TopSecret123"', 'a = """missing password:""", api_key=[REDACTED]'),
+        ('password="""my secret pass"""', "password=[REDACTED]"),
+        ("password='''my secret pass'''", "password=[REDACTED]"),
+        ("{b'password': b'TopSecret999', b'ok': 1}", "{b'password':[REDACTED], b'ok': 1}"),
+        (
+            "password=prefix/AKIAIOSFODNN7EXAMPLE/secret_tail next=ok",
+            "password=[REDACTED] next=ok",
+        ),
+        (
+            "Authorization=AKIAIOSFODNN7EXAMPLE/secret_tail next=ok",
+            "Authorization=[REDACTED] next=ok",
+        ),
+        (
+            "Cookie=AKIAIOSFODNN7EXAMPLE/secret_tail next=ok",
+            "Cookie=[REDACTED] next=ok",
+        ),
+        (
+            "Authorization: Bearer 12345678:SuperSecretPart2",
+            "Authorization:[REDACTED]",
+        ),
+        (
+            "Authorization: Bearer 12345678!SuperSecretPart2, ok=1",
+            "Authorization:[REDACTED], ok=1",
+        ),
+        (
+            "[Authorization: Bearer 12345678:SuperSecretPart2] next=ok",
+            "[Authorization:[REDACTED]] next=ok",
+        ),
+        (
+            "Cookie: AKIAIOSFODNN7EXAMPLE/part2=secret_val",
+            "Cookie:[REDACTED]",
+        ),
+        (
+            "Cookie: AKIAIOSFODNN7EXAMPLE/part2 = secret_val; sid=secret2",
+            "Cookie:[REDACTED]",
+        ),
+        (
+            "[Cookie: AKIAIOSFODNN7EXAMPLE/part2=secret_val; sid=secret2]",
+            "[Cookie:[REDACTED]]",
+        ),
+        (
+            "[Cookie:[REDACTED]] next=ok",
+            "[Cookie:[REDACTED]] next=ok",
+        ),
+        (
+            "Cookie: [REDACTED] next=ok",
+            "Cookie:[REDACTED] next=ok",
+        ),
+    )
+    for raw_r8, expected_r8 in r8_exact_cases:
+        out_r8 = bridge_mod._redact_secrets(raw_r8)
+        assert out_r8 == expected_r8, (raw_r8, out_r8, expected_r8)
+        assert bridge_mod._redact_secrets(out_r8) == out_r8, (raw_r8, out_r8)
+
+    # Live double-redaction paths (R8-B1): handle_hook_payload (deny + turn_stop) and CLI _print_message -> _stderr_log.
+    enforced_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check", "wait_filler_gate"),
+        default_role="lead",
+        state_root=tmp_path / "state_enforced",
+    )
+    double_res = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            toolCall={"id": "t_dbl", "name": "run_command", "args": {"CommandLine": "sleep 5"}},
+        ),
+        enforced_cfg,
+        evaluator=lambda _ev: [
+            Directive.deny(
+                'Blocked request {"Authorization": "Basic dXNlcjpwYXNz", "action": "run pact_wait.py instead"}',
+                rule="wait_filler_gate",
+            ),
+            Directive.turn_stop("Stop filler loop.", gate="wait_filler_gate"),
+        ],
+    )
+    assert double_res["decision"] == "deny"
+    assert "dXNlcjpwYXNz" not in double_res["reason"]
+    assert ', "action": "run pact_wait.py instead"}' in double_res["reason"]
+    assert "Stop filler loop." in double_res["reason"]
+    assert bridge_mod._redact_secrets(double_res["reason"]) == double_res["reason"]
+
+    cli_err = io.StringIO()
+    cli_parser = bridge_mod._build_cli_parser(out_stream=io.StringIO(), err_stream=cli_err)
+    with pytest.raises(SystemExit):
+        cli_parser.parse_args(
+            ['--bogus={"Authorization": "Basic dXNlcjpwYXNz", "detail": "keep-this-flag-error"}']
+        )
+    cli_err_text = cli_err.getvalue()
+    assert "dXNlcjpwYXNz" not in cli_err_text
+    assert ', "detail": "keep-this-flag-error"}' in cli_err_text
+    assert bridge_mod._redact_secrets(cli_err_text) == cli_err_text
 
     for standalone_esc_case in (
         'Error: \\" "db.password": "SuperSecret999"',
@@ -12368,6 +12514,7 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
             standalone_esc_case,
             redacted_standalone,
         )
+        assert bridge_mod._redact_secrets(redacted_standalone) == redacted_standalone
 
     # R3-S1 & R4-B1/S1: Scheme-validated Authorization headers (including '}' and leading ']'),
     # name=value Cookie headers (including JSON braces), compound keys, private_key, and indented YAML.
@@ -12394,11 +12541,13 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
             assert token not in redacted_val, (raw_case, redacted_val)
         assert "[REDACTED]" in redacted_val, (raw_case, redacted_val)
         assert "[REDACTED]]" not in redacted_val, (raw_case, redacted_val)
+        assert bridge_mod._redact_secrets(redacted_val) == redacted_val, (raw_case, redacted_val)
 
     assert (
         bridge_mod._redact_secrets("[Authorization: Token supersecret_tok_12345]")
         == "[Authorization:[REDACTED]]"
     )
+    assert bridge_mod._redact_secrets("[Authorization:[REDACTED]]") == "[Authorization:[REDACTED]]"
 
     json_multi = bridge_mod._redact_secrets(
         '{"db.password": "SuperSecretPass999", "API Token": "SuperSecretTok999", '
@@ -12407,11 +12556,13 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
     for forbidden in ("SuperSecretPass999", "SuperSecretTok999", "dXNlcjpwYXNz"):
         assert forbidden not in json_multi, json_multi
     assert '"ok": 1' in json_multi
+    assert bridge_mod._redact_secrets(json_multi) == json_multi
     json_token_auth = bridge_mod._redact_secrets(
         '{"authorization": "Token supersecret_tok_12345", "ok": 1}'
     )
     assert "supersecret_tok_12345" not in json_token_auth
     assert '"ok": 1' in json_token_auth
+    assert bridge_mod._redact_secrets(json_token_auth) == json_token_auth
 
     # R5-B1: Unbounded >=257-char quoted JSON and single-quoted keys still redact cleanly.
     for long_quoted_case, forbidden_secret in (
@@ -12423,6 +12574,7 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         redacted_long_q = bridge_mod._redact_secrets(long_quoted_case)
         assert forbidden_secret not in redacted_long_q, (long_quoted_case[:40], redacted_long_q[:80])
         assert "[REDACTED]" in redacted_long_q
+        assert bridge_mod._redact_secrets(redacted_long_q) == redacted_long_q
 
     # R5-S1: Truncated/unclosed quoted values ending with a trailing backslash before \r/\n/EOF.
     for backslash_case, expected_out in (
@@ -12432,7 +12584,9 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         ('password="first SecretTail\\\nnext', "password=[REDACTED]\nnext"),
         ('password="first SecretEOF\\', "password=[REDACTED]"),
     ):
-        assert bridge_mod._redact_secrets(backslash_case) == expected_out
+        out_bs = bridge_mod._redact_secrets(backslash_case)
+        assert out_bs == expected_out
+        assert bridge_mod._redact_secrets(out_bs) == out_bs
 
     from pact_harness.adapters import _antigravity_config as ag_cfg_mod
 
@@ -12443,7 +12597,9 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         ("😀Authorization: a" + ("]" * 64000), None),
         ('"' * 64000, None),
         ('"' + ("a" * 64000), None),
+        ('"""' + ("a" * 64000), None),
         ('"' + (r'\"' * 32000), None),
+        ('"""' + (r'\"' * 32000), None),
         ('"a' * 32000, None),
         ("a-" * 32768, None),
         ("password" * 8192, None),
@@ -12459,6 +12615,8 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         ("password:\n  " * 5000, "redacted"),
         ('password="' + ("\\" * 64000) + "\n", "password=[REDACTED]\n"),
         ('password="' + ("\\" * 64001) + "\n", "password=[REDACTED]\n"),
+        ('password="""' + ("\\" * 64000) + "\n", "password=[REDACTED]\n"),
+        ('password="""' + ("\\" * 64001) + "\n", "password=[REDACTED]\n"),
     ):
         t0 = time.perf_counter()
         out = bridge_mod._redact_secrets(pathological)
