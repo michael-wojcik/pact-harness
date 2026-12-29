@@ -375,14 +375,19 @@ _SECRET_REDACTION_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
-_ASSIGNMENT_REDACTION_RE = re.compile(
-    r"""(?<![=A-Za-z0-9_-])(?P<q>['"])(?P<qkey>[^'"\r\n=]+)(?P=q)[ \t]*:|(?<![A-Za-z0-9_-])(?P<ukey>[A-Za-z0-9_-]+)[ \t]*(?P<usep>[=:])"""
+_ASSIGNMENT_REDACTION_PATTERN = (
+    r"""(?<![=A-Za-z0-9_-])(?P<q>['"])(?P<qkey>[^'"\r\n=]+)(?P=q)[ \t]*(?P<qsep>:|=(?!=))"""
+    r"""|(?<![A-Za-z0-9_-])(?P<ukey>[A-Za-z0-9_-]+)[ \t]*(?P<usep>[=:])"""
 )
+
+_ASSIGNMENT_REDACTION_RE = re.compile(_ASSIGNMENT_REDACTION_PATTERN)
+
+_ASSIGNMENT_SCAN_RE = re.compile(rf"{_ASSIGNMENT_REDACTION_PATTERN}|(?P<strq>['\"])")
 
 _ASSIGNMENT_PREFIX_RE = re.compile(r"[ \t]*(?:\r?\n[ \t]+)?")
 
 _QUOTED_VALUE_RE = re.compile(
-    r"""'(?:\\[^\r\n]|[^'\\\r\n])*(?:'|\\?(?=\r|$))|"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|\\?(?=\r|$))""",
+    r"""'(?:\\[^\r\n]|[^'\\\r\n])*(?:(?P<sq_close>')|\\?(?=\r|$))|"(?:\\[^\r\n]|[^"\\\r\n])*(?:(?P<dq_close>")|\\?(?=\r|$))""",
     re.MULTILINE,
 )
 
@@ -757,14 +762,28 @@ def _find_line_end(text: str, start: int) -> int:
     return end
 
 
-def _redact_assignment_secrets(text: str) -> str:
-    """Linear-time O(N) assignment and header redactor without key-length caps or ReDoS backtracking."""
+def _has_cookie_pair(text: str, start: int, end: int) -> bool:
+    search_from = start
+    while search_from < end:
+        eq_pos = text.find("=", search_from, end)
+        if eq_pos == -1:
+            return False
+        if eq_pos > start and text[eq_pos - 1] in _COOKIE_NAME_CHARS:
+            return True
+        search_from = eq_pos + 1
+    return False
+
+
+def _redact_assignment_secrets(text: str, *, _depth: int = 0) -> str:
+    """Single-pass string-boundary-aware O(N) assignment and header redactor."""
     out: list[str] = []
     cursor = 0
     pos = 0
     length = len(text)
     cached_line_end = -1
     no_cookie_pair_until = -1
+    no_close_dquote_until = -1
+    no_close_squote_until = -1
 
     def _line_end_for(idx: int) -> int:
         nonlocal cached_line_end
@@ -772,15 +791,72 @@ def _redact_assignment_secrets(text: str) -> str:
             cached_line_end = _find_line_end(text, idx)
         return cached_line_end
 
+    def _scan_closed_quote(q_start: int, quote: str) -> int:
+        nonlocal no_close_dquote_until, no_close_squote_until
+        if q_start > 0 and text[q_start - 1] == "\\":
+            bs = 0
+            j = q_start - 1
+            while j >= 0 and text[j] == "\\":
+                bs += 1
+                j -= 1
+            if bs % 2 == 1:
+                return -1
+        if quote == "'" and q_start > 0 and (text[q_start - 1].isalnum() or text[q_start - 1] == "_"):
+            return -1
+        if quote == '"':
+            if q_start < no_close_dquote_until:
+                return -1
+        elif q_start < no_close_squote_until:
+            return -1
+        line_end = _line_end_for(q_start)
+        k = q_start + 1
+        while k < line_end:
+            ch = text[k]
+            if ch == "\\":
+                k += 2
+                continue
+            if ch == quote:
+                return k
+            k += 1
+        if quote == '"':
+            no_close_dquote_until = line_end
+        else:
+            no_close_squote_until = line_end
+        return -1
+
+    def _consume_closed_string(q_start: int, quote: str) -> int:
+        nonlocal cursor
+        q_close = _scan_closed_quote(q_start, quote)
+        if q_close == -1:
+            return q_start + 1
+        if _depth < 3 and (
+            text.find(":", q_start + 1, q_close) != -1
+            or text.find("=", q_start + 1, q_close) != -1
+        ):
+            inner = text[q_start + 1 : q_close]
+            redacted_inner = _redact_assignment_secrets(inner, _depth=_depth + 1)
+            if redacted_inner != inner:
+                out.append(text[cursor : q_start + 1])
+                out.append(redacted_inner)
+                out.append(quote)
+                cursor = q_close + 1
+        return q_close + 1
+
     while pos < length:
-        key_match = _ASSIGNMENT_REDACTION_RE.search(text, pos)
+        key_match = _ASSIGNMENT_SCAN_RE.search(text, pos)
         if key_match is None:
             break
+        strq = key_match.group("strq")
+        if strq is not None:
+            pos = _consume_closed_string(key_match.start(), strq)
+            continue
+
         qkey = key_match.group("qkey")
         if qkey is not None:
             key = qkey
             quote = key_match.group("q")
-            rendered_prefix = f"{quote}{key}{quote}:"
+            sep = key_match.group("qsep")
+            rendered_prefix = f"{quote}{key}{quote}{sep}"
             is_quoted_key = True
         else:
             key = key_match.group("ukey")
@@ -796,6 +872,13 @@ def _redact_assignment_secrets(text: str) -> str:
             and _COOKIE_HEADER_KEY_RE.search(key) is not None
         )
         if not (is_concrete_secret or is_auth_header or is_cookie_header):
+            if sep == "=":
+                v = key_match.end()
+                while v < length and text[v] in (" ", "\t"):
+                    v += 1
+                if v < length and text[v] in ("'", '"'):
+                    pos = _consume_closed_string(v, text[v])
+                    continue
             pos = key_match.end()
             continue
 
@@ -813,7 +896,19 @@ def _redact_assignment_secrets(text: str) -> str:
         elif is_auth_header:
             quote_match = _QUOTED_VALUE_RE.match(text, val_start)
             if quote_match is not None:
-                val_end = quote_match.end()
+                q_end = quote_match.end()
+                is_closed = (
+                    quote_match.group("sq_close") is not None
+                    or quote_match.group("dq_close") is not None
+                )
+                inner_end = q_end - 1 if is_closed else q_end
+                if (
+                    is_quoted_key
+                    or sep == "="
+                    or _AUTH_HEADER_SCHEME_RE.match(text, val_start + 1, inner_end) is not None
+                    or text.startswith("[REDACTED]", val_start + 1, inner_end)
+                ):
+                    val_end = q_end
             elif (
                 _AUTH_HEADER_SCHEME_RE.match(text, val_start) is not None
                 or text.startswith("[REDACTED]", val_start)
@@ -831,26 +926,29 @@ def _redact_assignment_secrets(text: str) -> str:
             quote_match = _QUOTED_VALUE_RE.match(text, val_start)
             if quote_match is not None:
                 q_end = quote_match.end()
-                if not is_quoted_key and q_end < length and text[q_end] in ("=", ";"):
+                is_closed = (
+                    quote_match.group("sq_close") is not None
+                    or quote_match.group("dq_close") is not None
+                )
+                inner_end = q_end - 1 if is_closed else q_end
+                after_q = q_end
+                while after_q < length and text[after_q] in (" ", "\t"):
+                    after_q += 1
+                if not is_quoted_key and sep == ":" and after_q < length and text[after_q] in ("=", ";"):
                     val_end = _line_end_for(val_start)
-                else:
+                elif (
+                    is_quoted_key
+                    or sep == "="
+                    or text.startswith("[REDACTED]", val_start + 1, inner_end)
+                    or _has_cookie_pair(text, val_start + 1, inner_end)
+                ):
                     val_end = q_end
             else:
                 line_end = _line_end_for(val_start)
                 if text.startswith("[REDACTED]", val_start):
                     val_end = line_end
                 elif val_start >= no_cookie_pair_until:
-                    search_from = val_start
-                    has_cookie_pair = False
-                    while search_from < line_end:
-                        eq_pos = text.find("=", search_from, line_end)
-                        if eq_pos == -1:
-                            break
-                        if eq_pos > val_start and text[eq_pos - 1] in _COOKIE_NAME_CHARS:
-                            has_cookie_pair = True
-                            break
-                        search_from = eq_pos + 1
-                    if has_cookie_pair:
+                    if _has_cookie_pair(text, val_start, line_end):
                         val_end = line_end
                     else:
                         no_cookie_pair_until = line_end

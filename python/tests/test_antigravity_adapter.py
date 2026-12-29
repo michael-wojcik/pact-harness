@@ -12220,16 +12220,109 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
     assert "timeout=30" in bridge_mod._redact_secrets(long_cases[1])
     assert bridge_mod._redact_secrets("normal_key=keep_me timeout=30") == "normal_key=keep_me timeout=30"
 
-    # R4-B1: Non-secret English prose containing Basic / authorization: / cookie: / error="missing token":
-    # stays 100% unaltered.
+    # R4-B1 & R6-S1/N1: Non-secret English prose, equality comparisons, and unquoted
+    # authorization:/cookie: prose quotes stay 100% unaltered.
     for prose_case in (
         "Basic validation failed: run basic verification before committing.",
         "Denied: missing authorization: run pact_task_update before proceeding.",
+        'Denied: missing authorization: "lead" role required',
         "Note: cookie: clear browser cache",
+        'Note: cookie: "click accept" to continue',
         'error="missing token": foo=bar',
+        'error = "missing token": foo=bar',
+        '"password" == "SuperSecret999"',
         "password:\nnormal_line",
     ):
         assert bridge_mod._redact_secrets(prose_case) == prose_case
+
+    # R6-B1, R6-S1, R6-S2: String-boundary-aware redaction (zero quote desync across adjacent
+    # strings ending with '<secret>:', escaped quotes/backslashes, nested secrets inside strings,
+    # contractions, unclosed quotes, quoted-key '=' assignments, and spaced Cookie delimiters).
+    r6_exact_cases = (
+        (
+            '{"error": "missing authorization:", "db.password": "SuperSecret999"}',
+            '{"error": "missing authorization:", "db.password":[REDACTED]}',
+        ),
+        (
+            '{"error": "missing cookie:", "api_key": "SuperSecret999"}',
+            '{"error": "missing cookie:", "api_key":[REDACTED]}',
+        ),
+        (
+            '{"a": "token:", "password": "SuperSecret999"}',
+            '{"a": "token:", "password":[REDACTED]}',
+        ),
+        (
+            '{"msg": "missing password: ", "api_key": "SuperSecret999"}',
+            '{"msg": "missing password: ", "api_key":[REDACTED]}',
+        ),
+        (
+            "msg='bad password:', api_key='SuperSecret999'",
+            "msg='bad password:', api_key=[REDACTED]",
+        ),
+        (
+            '["missing authorization:", {"db.password": "SuperSecret999"}]',
+            '["missing authorization:", {"db.password":[REDACTED]}]',
+        ),
+        (
+            'log("missing password:", password="SuperSecret999")',
+            'log("missing password:", password=[REDACTED])',
+        ),
+        (
+            '{"error": "failed with password=TopSecret123", "db.password": "SuperSecret999"}',
+            '{"error": "failed with password=[REDACTED]", "db.password":[REDACTED]}',
+        ),
+        (
+            '{"msg": "Authorization: Bearer SuperSecret"}',
+            '{"msg": "Authorization:[REDACTED]"}',
+        ),
+        (
+            '{"msg": "Cookie: sid=SuperSecret; theme=dark"}',
+            '{"msg": "Cookie:[REDACTED]"}',
+        ),
+        ('"db.password" = "SuperSecret999"', '"db.password"=[REDACTED]'),
+        ("'api.token' = 'SuperSecret999'", "'api.token'=[REDACTED]"),
+        ('Warning: "db.password": "SuperSecret999"', 'Warning: "db.password":[REDACTED]'),
+        ("don't expose password=SuperSecret999", "don't expose password=[REDACTED]"),
+        ("can't set 'password': 'SuperSecret999'", "can't set 'password':[REDACTED]"),
+        (
+            'Error: unmatched " quote, password=SuperSecret999',
+            'Error: unmatched " quote, password=[REDACTED]',
+        ),
+        (
+            'Denied: missing authorization: "lead password=TopSecret123" role required',
+            'Denied: missing authorization: "lead password=[REDACTED]" role required',
+        ),
+        ('Cookie: "a=b" ; sid=SuperSecret999', "Cookie:[REDACTED]"),
+        ('Cookie: "prefs" ; sid=SuperSecret999', "Cookie:[REDACTED]"),
+        ('Cookie: "a" = b; sid=SuperSecret999', "Cookie:[REDACTED]"),
+    )
+    for raw_r6, expected_r6 in r6_exact_cases:
+        assert bridge_mod._redact_secrets(raw_r6) == expected_r6
+
+    for escaped_str_case in (
+        '{"error": "missing password: \\"", "api_key": "SuperSecret999"}',
+        '{"error": "missing password:\\\\", "api_key": "SuperSecret999"}',
+    ):
+        redacted_esc = bridge_mod._redact_secrets(escaped_str_case)
+        assert "SuperSecret999" not in redacted_esc, (escaped_str_case, redacted_esc)
+        assert '"api_key":[REDACTED]' in redacted_esc, (escaped_str_case, redacted_esc)
+
+    for standalone_esc_case in (
+        'Error: \\" "db.password": "SuperSecret999"',
+        'Error: \\\\"missing password:", "db.password": "SuperSecret999"',
+    ):
+        redacted_standalone = bridge_mod._redact_secrets(standalone_esc_case)
+        assert "SuperSecret999" not in redacted_standalone, (standalone_esc_case, redacted_standalone)
+        assert '"db.password":[REDACTED]' in redacted_standalone, (
+            standalone_esc_case,
+            redacted_standalone,
+        )
+
+    nested_escaped_json = bridge_mod._redact_secrets(
+        '{"raw": "{\\"error\\": \\"missing password:\\", \\"api_key\\": \\"SuperSecret999\\"}"}'
+    )
+    assert "SuperSecret999" not in nested_escaped_json, nested_escaped_json
+    assert "[REDACTED]" in nested_escaped_json
 
     # R3-S1 & R4-B1/S1: Scheme-validated Authorization headers (including '}' and leading ']'),
     # name=value Cookie headers (including JSON braces), compound keys, private_key, and indented YAML.
@@ -12296,17 +12389,25 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
     ):
         assert bridge_mod._redact_secrets(backslash_case) == expected_out
 
+    from pact_harness.adapters import _antigravity_config as ag_cfg_mod
+
+    assert bridge_mod._ASSIGNMENT_REDACTION_RE is ag_cfg_mod._ASSIGNMENT_REDACTION_RE
+
     for pathological, expected in (
         ("😀Authorization: Token a" + ("]" * 64000), "😀Authorization:[REDACTED]"),
         ("😀Authorization: a" + ("]" * 64000), None),
         ('"' * 64000, None),
         ('"' + ("a" * 64000), None),
+        ('"' + (r'\"' * 32000), None),
         ('"a' * 32000, None),
         ("a-" * 32768, None),
         ("password" * 8192, None),
         ("-password" * 4000, None),
         ("Cookie: " * 32000, None),
-        ("Cookie:'a' " * 32000, "redacted"),
+        ("Cookie:'a' " * 32000, None),
+        ("Cookie:'a=b' " * 32000, "redacted"),
+        ("Cookie:'a' ; " * 32000, "Cookie:[REDACTED]"),
+        ('{"a": "missing password:", ' * 2400, None),
         ("Authorization: " + ("a " * 32000), None),
         ("password:\n  " * 5000, "redacted"),
         ('password="' + ("\\" * 64000) + "\n", "password=[REDACTED]\n"),
