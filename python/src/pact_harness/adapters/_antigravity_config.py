@@ -363,7 +363,7 @@ _SECRET_REDACTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
         r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)"
     ),
-    re.compile(r"\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE),
+    re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE),
     re.compile(r"\bsk_(?:live|test)_[0-9A-Za-z]{12,}"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),
     re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"),
@@ -376,27 +376,36 @@ _SECRET_REDACTION_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 
 _ASSIGNMENT_REDACTION_RE = re.compile(
-    r"(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(['\"]?)[ \t]*([=:])"
+    r"""(?<![=A-Za-z0-9_-])(?P<q>['"])(?P<qkey>[^'"\r\n=]{1,256})(?P=q)[ \t]*:|(?<![A-Za-z0-9_-])(?P<ukey>[A-Za-z0-9_-]+)[ \t]*(?P<usep>[=:])"""
+)
+
+_ASSIGNMENT_PREFIX_RE = re.compile(r"[ \t]*(?:\r?\n[ \t]+)?")
+
+_QUOTED_VALUE_RE = re.compile(
+    r"""'(?:\\[^\r\n]|[^'\\\r\n])*(?:'|(?=\r|$))|"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|(?=\r|$))""",
+    re.MULTILINE,
 )
 
 _ASSIGNMENT_VALUE_RE = re.compile(
-    r"[ \t]*(?:\r?\n[ \t]+)?(?:\[REDACTED\]|'[^'\r\n]*(?:'|(?=\r|$))|\"[^\"\r\n]*(?:\"|(?=\r|$))|[^\s,;\]})]+)",
+    r"""(?:\[REDACTED\]|'(?:\\[^\r\n]|[^'\\\r\n])*(?:'|(?=\r|$))|"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|(?=\r|$))|[^\s,;\]})]+)""",
     re.MULTILINE,
 )
 
-_HEADER_ASSIGNMENT_VALUE_RE = re.compile(
-    r"[ \t]*(?:\r?\n[ \t]+)?(?:'[^'\r\n]*(?:'|(?=\r|$))|\"[^\"\r\n]*(?:\"|(?=\r|$))|(?:\[REDACTED\]|[^\s}\]])[^\r\n}]*)",
-    re.MULTILINE,
-)
-
-_SECRET_KEY_KEYWORD_RE = re.compile(
-    r"password|passwd|secret|token|api[_-]?key|account[_-]?key|authorization|cookie|bearer|private[_-]?key",
+_CONCRETE_SECRET_KEY_KEYWORD_RE = re.compile(
+    r"password|passwd|secret|token|api[_-]?key|account[_-]?key|bearer|private[_-]?key",
     re.IGNORECASE,
 )
 
-_HEADER_LINE_SECRET_KEY_RE = re.compile(
-    r"authorization|cookie",
+_AUTH_HEADER_KEY_RE = re.compile(r"authorization", re.IGNORECASE)
+_COOKIE_HEADER_KEY_RE = re.compile(r"cookie", re.IGNORECASE)
+
+_AUTH_HEADER_SCHEME_RE = re.compile(
+    r"(?:Bearer|Basic|Token|Digest|ApiKey|OAuth|Negotiate|NTLM|AWS4-HMAC-SHA256)[ \t]+\S",
     re.IGNORECASE,
+)
+
+_COOKIE_NAME_CHARS = frozenset(
+    "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&'*+-.^_`|~"
 )
 
 
@@ -740,43 +749,120 @@ def _optional_path(
     return expanded
 
 
+def _find_line_end(text: str, start: int) -> int:
+    nl = text.find("\n", start)
+    end = len(text) if nl == -1 else nl
+    if end > start and text[end - 1] == "\r":
+        end -= 1
+    return end
+
+
 def _redact_assignment_secrets(text: str) -> str:
-    """Linear-time O(N) assignment redactor without key-length caps or ReDoS backtracking."""
+    """Linear-time O(N) assignment and header redactor without key-length caps or ReDoS backtracking."""
     out: list[str] = []
     cursor = 0
     pos = 0
     length = len(text)
+    no_cookie_pair_until = -1
     while pos < length:
         key_match = _ASSIGNMENT_REDACTION_RE.search(text, pos)
         if key_match is None:
             break
-        key = key_match.group(1)
-        quote_close = key_match.group(2)
-        sep = key_match.group(3)
-        if quote_close and (key_match.start() == 0 or text[key_match.start() - 1] != quote_close):
+        qkey = key_match.group("qkey")
+        if qkey is not None:
+            key = qkey
+            quote = key_match.group("q")
+            rendered_prefix = f"{quote}{key}{quote}:"
+            is_quoted_key = True
+        else:
+            key = key_match.group("ukey")
+            sep = key_match.group("usep")
+            rendered_prefix = f"{key}{sep}"
+            is_quoted_key = False
+
+        is_concrete_secret = _CONCRETE_SECRET_KEY_KEYWORD_RE.search(key) is not None
+        is_auth_header = not is_concrete_secret and _AUTH_HEADER_KEY_RE.search(key) is not None
+        is_cookie_header = (
+            not is_concrete_secret
+            and not is_auth_header
+            and _COOKIE_HEADER_KEY_RE.search(key) is not None
+        )
+        if not (is_concrete_secret or is_auth_header or is_cookie_header):
             pos = key_match.end()
             continue
-        if not _SECRET_KEY_KEYWORD_RE.search(key):
+
+        prefix_match = _ASSIGNMENT_PREFIX_RE.match(text, key_match.end())
+        val_start = prefix_match.end() if prefix_match is not None else key_match.end()
+        if val_start >= length:
             pos = key_match.end()
             continue
-        is_header = _HEADER_LINE_SECRET_KEY_RE.search(key) is not None
-        val_re = _HEADER_ASSIGNMENT_VALUE_RE if is_header else _ASSIGNMENT_VALUE_RE
-        val_match = val_re.match(text, key_match.end())
-        if val_match is None:
-            pos = key_match.end()
-            continue
-        val_end = val_match.end()
-        if is_header:
-            val_text = text[key_match.end() : val_end].lstrip(" \t\r\n")
-            if not val_text.startswith(("'", '"')):
-                while (
-                    val_end > key_match.end()
+
+        val_end: int | None = None
+        if is_concrete_secret:
+            val_match = _ASSIGNMENT_VALUE_RE.match(text, val_start)
+            if val_match is not None:
+                val_end = val_match.end()
+        elif is_auth_header:
+            quote_match = _QUOTED_VALUE_RE.match(text, val_start)
+            if quote_match is not None:
+                val_end = quote_match.end()
+            elif (
+                _AUTH_HEADER_SCHEME_RE.match(text, val_start) is not None
+                or text.startswith("[REDACTED]", val_start)
+            ):
+                val_end = _find_line_end(text, val_start)
+                if (
+                    key_match.start() > 0
+                    and text[key_match.start() - 1] == "["
+                    and val_end > val_start
                     and text[val_end - 1] == "]"
-                    and not text[:val_end].endswith("[REDACTED]")
+                    and not text.endswith("[REDACTED]", 0, val_end)
                 ):
                     val_end -= 1
+        else:
+            quote_match = _QUOTED_VALUE_RE.match(text, val_start)
+            if quote_match is not None:
+                q_end = quote_match.end()
+                line_end = _find_line_end(text, val_start)
+                if not is_quoted_key and q_end < line_end and text[q_end] in ("=", ";"):
+                    val_end = line_end
+                else:
+                    val_end = q_end
+            else:
+                line_end = _find_line_end(text, val_start)
+                if text.startswith("[REDACTED]", val_start):
+                    val_end = line_end
+                elif val_start >= no_cookie_pair_until:
+                    search_from = val_start
+                    has_cookie_pair = False
+                    while search_from < line_end:
+                        eq_pos = text.find("=", search_from, line_end)
+                        if eq_pos == -1:
+                            break
+                        if eq_pos > val_start and text[eq_pos - 1] in _COOKIE_NAME_CHARS:
+                            has_cookie_pair = True
+                            break
+                        search_from = eq_pos + 1
+                    if has_cookie_pair:
+                        val_end = line_end
+                    else:
+                        no_cookie_pair_until = line_end
+                if (
+                    val_end is not None
+                    and key_match.start() > 0
+                    and text[key_match.start() - 1] == "["
+                    and val_end > val_start
+                    and text[val_end - 1] == "]"
+                    and not text.endswith("[REDACTED]", 0, val_end)
+                ):
+                    val_end -= 1
+
+        if val_end is None:
+            pos = key_match.end()
+            continue
+
         out.append(text[cursor : key_match.start()])
-        out.append(f"{key}{quote_close}{sep}[REDACTED]")
+        out.append(f"{rendered_prefix}[REDACTED]")
         cursor = val_end
         pos = cursor
     if cursor == 0:

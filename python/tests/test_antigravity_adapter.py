@@ -12201,8 +12201,9 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         assert leaked not in err_text, f"secret leaked in stderr: {leaked}"
     assert "[REDACTED]" in err_text
 
-    # R2-S2 & R3-S1: >64-char secret keys, chained inner secrets, Authorization/Cookie headers,
-    # standalone Basic, private_key, multiline indented YAML, JSON-quoted keys, and O(N) linear time.
+    # R2-S2, R3-S1, R4-B1/B2/S1: >64-char secret keys, chained inner secrets, prose-safe
+    # Authorization/Cookie headers, dotted/space-quoted JSON keys, indented multiline YAML,
+    # and strictly O(N) linear-time behavior on 64 KiB adversarial inputs.
     long_prefix_key = ("x" * 65) + "_password"
     long_suffix_key = "password_" + ("x" * 65)
     long_cases = (
@@ -12219,17 +12220,35 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
     assert "timeout=30" in bridge_mod._redact_secrets(long_cases[1])
     assert bridge_mod._redact_secrets("normal_key=keep_me timeout=30") == "normal_key=keep_me timeout=30"
 
-    # R3-S1: Authorization/Cookie multi-token headers, JSON quoted values, standalone Basic,
-    # private_key, and indented multiline YAML (while preserving unindented next lines).
+    # R4-B1: Non-secret English prose containing Basic / authorization: / cookie: / error="missing token":
+    # stays 100% unaltered.
+    for prose_case in (
+        "Basic validation failed: run basic verification before committing.",
+        "Denied: missing authorization: run pact_task_update before proceeding.",
+        "Note: cookie: clear browser cache",
+        'error="missing token": foo=bar',
+        "password:\nnormal_line",
+    ):
+        assert bridge_mod._redact_secrets(prose_case) == prose_case
+
+    # R3-S1 & R4-B1/S1: Scheme-validated Authorization headers (including '}' and leading ']'),
+    # name=value Cookie headers (including JSON braces), compound keys, private_key, and indented YAML.
     header_and_yaml_cases = (
         ("Authorization: Basic dXNlcjpwYXNz", ("Basic", "dXNlcjpwYXNz")),
         ("Authorization: Token supersecret_tok_12345", ("supersecret_tok_12345",)),
+        ("Authorization: Token foo}TopSecretTail999", ("foo", "TopSecretTail999")),
+        ("Authorization: Token ]TopSecretBracket999", ("TopSecretBracket999",)),
         ('Authorization: Digest username="admin", response="deadbeef"', ("deadbeef",)),
         ("Authorization: Bearer abc", ("abc",)),
         ("Cookie: sid=topsecret; theme=dark; csrf=secret456", ("topsecret", "secret456")),
+        (
+            'Header dump: Cookie: prefs={"theme":"dark"}; sid=TopSecretSid999',
+            ("TopSecretSid999", "prefs"),
+        ),
+        ("authorization_token=TopSecret123", ("TopSecret123",)),
+        ("cookie_secret=TopSecret123", ("TopSecret123",)),
         ("private_key=my_priv_secret_value", ("my_priv_secret_value",)),
         ("password:\n  TopSecretYamlPass", ("TopSecretYamlPass",)),
-        ("Basic dXNlcjpwYXNz", ("dXNlcjpwYXNz",)),
     )
     for raw_case, forbidden_tokens in header_and_yaml_cases:
         redacted_val = bridge_mod._redact_secrets(raw_case)
@@ -12238,30 +12257,46 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         assert "[REDACTED]" in redacted_val, (raw_case, redacted_val)
         assert "[REDACTED]]" not in redacted_val, (raw_case, redacted_val)
 
-    json_auth = bridge_mod._redact_secrets('{"authorization": "Basic dXNlcjpwYXNz", "ok": 1}')
-    assert "dXNlcjpwYXNz" not in json_auth
-    assert '"ok": 1' in json_auth
-    json_token_auth = bridge_mod._redact_secrets('{"authorization": "Token supersecret_tok_12345", "ok": 1}')
+    assert (
+        bridge_mod._redact_secrets("[Authorization: Token supersecret_tok_12345]")
+        == "[Authorization:[REDACTED]]"
+    )
+
+    json_multi = bridge_mod._redact_secrets(
+        '{"db.password": "SuperSecretPass999", "API Token": "SuperSecretTok999", '
+        '"authorization": "Basic dXNlcjpwYXNz", "ok": 1}'
+    )
+    for forbidden in ("SuperSecretPass999", "SuperSecretTok999", "dXNlcjpwYXNz"):
+        assert forbidden not in json_multi, json_multi
+    assert '"ok": 1' in json_multi
+    json_token_auth = bridge_mod._redact_secrets(
+        '{"authorization": "Token supersecret_tok_12345", "ok": 1}'
+    )
     assert "supersecret_tok_12345" not in json_token_auth
     assert '"ok": 1' in json_token_auth
-    unindented_yaml = bridge_mod._redact_secrets("password:\nnormal_line")
-    assert "normal_line" in unindented_yaml
 
-    for pathological in (
-        "a-" * 4000,
-        "a-" * 32768,
-        "password" * 4000,
-        "password" * 8192,
-        "-password" * 4000,
-        "Authorization: " + ("a " * 32000),
-        "password:\n  " * 5000,
+    for pathological, expected in (
+        ("😀Authorization: Token a" + ("]" * 64000), "😀Authorization:[REDACTED]"),
+        ("😀Authorization: a" + ("]" * 64000), None),
+        ('"' * 64000, None),
+        ('"a' * 32000, None),
+        ("a-" * 32768, None),
+        ("password" * 8192, None),
+        ("-password" * 4000, None),
+        ("Cookie: " * 8000, None),
+        ("Authorization: " + ("a " * 32000), None),
+        ("password:\n  " * 5000, "redacted"),
     ):
         t0 = time.perf_counter()
         out = bridge_mod._redact_secrets(pathological)
         elapsed_s = time.perf_counter() - t0
         assert elapsed_s < 1.0, f"non-linear redaction ({elapsed_s:.3f}s) on len={len(pathological)}"
-        if not pathological.startswith(("Authorization:", "password:\n")):
+        if expected is None:
             assert out == pathological
+        elif expected == "redacted":
+            assert "[REDACTED]" in out
+        else:
+            assert out == expected
 
 
 def test_rem10_and_rem12_board_drain_payload_slug_terminate_unacked_and_shared_lock(
