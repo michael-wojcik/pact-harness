@@ -12275,17 +12275,42 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
     assert "supersecret_tok_12345" not in json_token_auth
     assert '"ok": 1' in json_token_auth
 
+    # R5-B1: Unbounded >=257-char quoted JSON and single-quoted keys still redact cleanly.
+    for long_quoted_case, forbidden_secret in (
+        ('{"' + ("a" * 248) + '_password": "TopSecret257"}', "TopSecret257"),
+        ('{"' + ("org." * 63) + 'api_key": "TopSecretDot"}', "TopSecretDot"),
+        ('{"' + ("x-" * 124) + 'authorization": "Bearer abc"}', "Bearer abc"),
+        ("{'" + ("x" * 290) + "_token': 'TopSecretSingle123'}", "TopSecretSingle123"),
+    ):
+        redacted_long_q = bridge_mod._redact_secrets(long_quoted_case)
+        assert forbidden_secret not in redacted_long_q, (long_quoted_case[:40], redacted_long_q[:80])
+        assert "[REDACTED]" in redacted_long_q
+
+    # R5-S1: Truncated/unclosed quoted values ending with a trailing backslash before \r/\n/EOF.
+    for backslash_case, expected_out in (
+        ('Authorization: "Basic dXNlcjpwYXNz\\\nnext', "Authorization:[REDACTED]\nnext"),
+        ('Authorization: "Token supersecret123\\\nnext', "Authorization:[REDACTED]\nnext"),
+        ('Authorization: "Basic dXNlcjpwYXNz\\', "Authorization:[REDACTED]"),
+        ('password="first SecretTail\\\nnext', "password=[REDACTED]\nnext"),
+        ('password="first SecretEOF\\', "password=[REDACTED]"),
+    ):
+        assert bridge_mod._redact_secrets(backslash_case) == expected_out
+
     for pathological, expected in (
         ("😀Authorization: Token a" + ("]" * 64000), "😀Authorization:[REDACTED]"),
         ("😀Authorization: a" + ("]" * 64000), None),
         ('"' * 64000, None),
+        ('"' + ("a" * 64000), None),
         ('"a' * 32000, None),
         ("a-" * 32768, None),
         ("password" * 8192, None),
         ("-password" * 4000, None),
-        ("Cookie: " * 8000, None),
+        ("Cookie: " * 32000, None),
+        ("Cookie:'a' " * 32000, "redacted"),
         ("Authorization: " + ("a " * 32000), None),
         ("password:\n  " * 5000, "redacted"),
+        ('password="' + ("\\" * 64000) + "\n", "password=[REDACTED]\n"),
+        ('password="' + ("\\" * 64001) + "\n", "password=[REDACTED]\n"),
     ):
         t0 = time.perf_counter()
         out = bridge_mod._redact_secrets(pathological)

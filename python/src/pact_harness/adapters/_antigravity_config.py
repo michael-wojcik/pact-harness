@@ -376,18 +376,18 @@ _SECRET_REDACTION_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 
 _ASSIGNMENT_REDACTION_RE = re.compile(
-    r"""(?<![=A-Za-z0-9_-])(?P<q>['"])(?P<qkey>[^'"\r\n=]{1,256})(?P=q)[ \t]*:|(?<![A-Za-z0-9_-])(?P<ukey>[A-Za-z0-9_-]+)[ \t]*(?P<usep>[=:])"""
+    r"""(?<![=A-Za-z0-9_-])(?P<q>['"])(?P<qkey>[^'"\r\n=]+)(?P=q)[ \t]*:|(?<![A-Za-z0-9_-])(?P<ukey>[A-Za-z0-9_-]+)[ \t]*(?P<usep>[=:])"""
 )
 
 _ASSIGNMENT_PREFIX_RE = re.compile(r"[ \t]*(?:\r?\n[ \t]+)?")
 
 _QUOTED_VALUE_RE = re.compile(
-    r"""'(?:\\[^\r\n]|[^'\\\r\n])*(?:'|(?=\r|$))|"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|(?=\r|$))""",
+    r"""'(?:\\[^\r\n]|[^'\\\r\n])*(?:'|\\?(?=\r|$))|"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|\\?(?=\r|$))""",
     re.MULTILINE,
 )
 
 _ASSIGNMENT_VALUE_RE = re.compile(
-    r"""(?:\[REDACTED\]|'(?:\\[^\r\n]|[^'\\\r\n])*(?:'|(?=\r|$))|"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|(?=\r|$))|[^\s,;\]})]+)""",
+    r"""(?:\[REDACTED\]|'(?:\\[^\r\n]|[^'\\\r\n])*(?:'|\\?(?=\r|$))|"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|\\?(?=\r|$))|[^\s,;\]})]+)""",
     re.MULTILINE,
 )
 
@@ -763,7 +763,15 @@ def _redact_assignment_secrets(text: str) -> str:
     cursor = 0
     pos = 0
     length = len(text)
+    cached_line_end = -1
     no_cookie_pair_until = -1
+
+    def _line_end_for(idx: int) -> int:
+        nonlocal cached_line_end
+        if idx > cached_line_end:
+            cached_line_end = _find_line_end(text, idx)
+        return cached_line_end
+
     while pos < length:
         key_match = _ASSIGNMENT_REDACTION_RE.search(text, pos)
         if key_match is None:
@@ -810,7 +818,7 @@ def _redact_assignment_secrets(text: str) -> str:
                 _AUTH_HEADER_SCHEME_RE.match(text, val_start) is not None
                 or text.startswith("[REDACTED]", val_start)
             ):
-                val_end = _find_line_end(text, val_start)
+                val_end = _line_end_for(val_start)
                 if (
                     key_match.start() > 0
                     and text[key_match.start() - 1] == "["
@@ -823,13 +831,12 @@ def _redact_assignment_secrets(text: str) -> str:
             quote_match = _QUOTED_VALUE_RE.match(text, val_start)
             if quote_match is not None:
                 q_end = quote_match.end()
-                line_end = _find_line_end(text, val_start)
-                if not is_quoted_key and q_end < line_end and text[q_end] in ("=", ";"):
-                    val_end = line_end
+                if not is_quoted_key and q_end < length and text[q_end] in ("=", ";"):
+                    val_end = _line_end_for(val_start)
                 else:
                     val_end = q_end
             else:
-                line_end = _find_line_end(text, val_start)
+                line_end = _line_end_for(val_start)
                 if text.startswith("[REDACTED]", val_start):
                     val_end = line_end
                 elif val_start >= no_cookie_pair_until:
@@ -847,15 +854,15 @@ def _redact_assignment_secrets(text: str) -> str:
                         val_end = line_end
                     else:
                         no_cookie_pair_until = line_end
-                if (
-                    val_end is not None
-                    and key_match.start() > 0
-                    and text[key_match.start() - 1] == "["
-                    and val_end > val_start
-                    and text[val_end - 1] == "]"
-                    and not text.endswith("[REDACTED]", 0, val_end)
-                ):
-                    val_end -= 1
+            if (
+                val_end is not None
+                and key_match.start() > 0
+                and text[key_match.start() - 1] == "["
+                and val_end > val_start
+                and text[val_end - 1] == "]"
+                and not text.endswith("[REDACTED]", 0, val_end)
+            ):
+                val_end -= 1
 
         if val_end is None:
             pos = key_match.end()
