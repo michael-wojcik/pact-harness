@@ -12683,6 +12683,87 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         assert out_r10 == expected_r10, (raw_r10, out_r10, expected_r10)
         assert bridge_mod._redact_secrets(out_r10) == out_r10, (raw_r10, out_r10)
 
+    # R11-S1, R11-S2, R11-S3, R11-S5, R11-N1: Shell-concatenated/method-call tails,
+    # Python-prefixed Authorization:/Cookie:, Authorization=<Scheme> = token boundary,
+    # multiline closed triple-quoted secret values, and mixed triple-quoted escaped JSON.
+    r11_exact_cases = (
+        # R11-S1: Adjacent non-delimiter tails and balanced method calls
+        ('password="part1"SecretPart2 next=ok', "password=[REDACTED] next=ok"),
+        ("password='part1''SecretPart2' next=ok", "password=[REDACTED] next=ok"),
+        ('Authorization="Basic "dXNlcjpwYXNz next=ok', "Authorization=[REDACTED] next=ok"),
+        ('Authorization: "Basic "dXNlcjpwYXNz next=ok', "Authorization:[REDACTED] next=ok"),
+        ('Cookie="sid="SuperSecret999 next=ok', "Cookie=[REDACTED] next=ok"),
+        ('Cookie: "sid="SuperSecret999 next=ok', "Cookie:[REDACTED] next=ok"),
+        ('{"db.password": "part1""part2", "ok": 1}', '{"db.password":[REDACTED], "ok": 1}'),
+        ('password="SuperSecret".strip() next=ok', "password=[REDACTED] next=ok"),
+        ('func(password="SuperSecret".strip()) next=ok', "func(password=[REDACTED]) next=ok"),
+        (
+            'func(password="SuperSecret".replace(")", "(")) next=ok',
+            "func(password=[REDACTED]) next=ok",
+        ),
+        ('password="SuperSecret") next=ok', "password=[REDACTED]) next=ok"),
+        ('password="x"(unclosed next=ok', "password=[REDACTED](unclosed next=ok"),
+        # R11-S2: Unquoted Authorization:/Cookie: with Python string/bytes prefixes (prose-safe)
+        ("Authorization: b'Basic dXNlcjpwYXNz'", "Authorization:[REDACTED]"),
+        ('Authorization: b"Token my_secret_token"', "Authorization:[REDACTED]"),
+        ('Authorization: r"Basic dXNlcjpwYXNz"', "Authorization:[REDACTED]"),
+        ('Authorization: br"Basic dXNlcjpwYXNz"', "Authorization:[REDACTED]"),
+        ('Authorization: b"missing header"', 'Authorization: b"missing header"'),
+        ("Cookie: b'sid=TopSecret999'", "Cookie:[REDACTED]"),
+        ("Cookie: b'click accept'", "Cookie: b'click accept'"),
+        # R11-S3: Unquoted Authorization=<Scheme> <cred> stops cleanly after credential token
+        (
+            "Blocked: env Authorization=Basic dXNlcjpwYXNz next=ok — run pact_wait.py instead",
+            "Blocked: env Authorization=[REDACTED] next=ok — run pact_wait.py instead",
+        ),
+        ("Authorization=Token supersecret_tok_12345; realm=admin", "Authorization=[REDACTED]"),
+        ("Authorization: Basic dXNlcjpwYXNz extra_secret_part", "Authorization:[REDACTED]"),
+        # R11-S5: Multiline closed Python triple-quoted secret values (unclosed still stops at EOL)
+        ('password = """\nTopSecretLine1\nTopSecretLine2\n"""', "password=[REDACTED]"),
+        ("api_key = '''\nSuperSecretKey\n'''\nnext=ok", "api_key=[REDACTED]\nnext=ok"),
+        (
+            'Authorization = """\nBasic dXNlcjpwYXNz\n"""\nnext=ok',
+            "Authorization=[REDACTED]\nnext=ok",
+        ),
+        (
+            'Authorization: """\nBasic dXNlcjpwYXNz\n"""\nnext=ok',
+            "Authorization:[REDACTED]\nnext=ok",
+        ),
+        (
+            'Authorization: """\nmissing header\n"""\nnext=ok',
+            'Authorization: """\nmissing header\n"""\nnext=ok',
+        ),
+        (
+            'Cookie: """\nsid=TopSecret999\n"""\nnext=ok',
+            "Cookie:[REDACTED]\nnext=ok",
+        ),
+        (
+            'Cookie: """\nclear browser cache\n"""\nnext=ok',
+            'Cookie: """\nclear browser cache\n"""\nnext=ok',
+        ),
+        (
+            'password = """\nTopSecretLine1\nnext_diag=keep',
+            "password=[REDACTED]\nTopSecretLine1\nnext_diag=keep",
+        ),
+        # R11-N1: Triple-quoted string mixing ordinary quotes and escaped JSON
+        (
+            r'payload = """"hi" and \"password\": \"TopSecret999\""""',
+            r'payload = """"hi" and \"password\":[REDACTED]"""',
+        ),
+        (
+            r'payload = """\"api_key\": \"Secret1\" and "hi" and \"token\": \"Secret2\""""',
+            r'payload = """\"api_key\":[REDACTED] and "hi" and \"token\":[REDACTED]"""',
+        ),
+        (
+            r'payload = """unclosed " and \"password\": \"TopSecret999\""""',
+            r'payload = """unclosed " and \"password\":[REDACTED]"""',
+        ),
+    )
+    for raw_r11, expected_r11 in r11_exact_cases:
+        out_r11 = bridge_mod._redact_secrets(raw_r11)
+        assert out_r11 == expected_r11, (raw_r11, out_r11, expected_r11)
+        assert bridge_mod._redact_secrets(out_r11) == out_r11, (raw_r11, out_r11)
+
     # Live double-redaction paths (R8-B1): handle_hook_payload (deny + turn_stop) and CLI _print_message -> _stderr_log.
     enforced_cfg = BridgeConfig(
         mode="shadow",
@@ -12808,6 +12889,7 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
     from pact_harness.adapters import _antigravity_config as ag_cfg_mod
 
     assert bridge_mod._ASSIGNMENT_REDACTION_RE is ag_cfg_mod._ASSIGNMENT_REDACTION_RE
+    # R11-S4 / R11-SEC-01: Secret-only 2-group (\1=key, \2=sep) contract + strict O(N) safety
     for aligned_key_sample in (
         '{"a=password": "secret"}',
         '"""password""": "secret"',
@@ -12815,7 +12897,24 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         'b"""password""": b"secret"',
     ):
         assert bridge_mod._ASSIGNMENT_REDACTION_RE.search(aligned_key_sample) is not None, aligned_key_sample
-    assert bridge_mod._ASSIGNMENT_REDACTION_RE.search('"password" == "secret"') is None
+    for non_secret_sample in ('{"ok": 1}', "timeout=30", '"password" == "secret"', 'password == "secret"'):
+        assert bridge_mod._ASSIGNMENT_REDACTION_RE.search(non_secret_sample) is None, non_secret_sample
+    assert (
+        bridge_mod._ASSIGNMENT_REDACTION_RE.sub(r"\1\2[REDACTED]", 'password="secret" timeout=30')
+        == "password=[REDACTED] timeout=30"
+    )
+    for rx_pathological in (
+        r'\"' * 32000,
+        '"' * 64000,
+        '"a' * 32000,
+        "password" * 8192,
+        '"' + ("a" * 64000),
+        '"' + ("password" * 4000),
+        '"""' + ("a" * 64000),
+    ):
+        t0_rx = time.perf_counter()
+        assert bridge_mod._ASSIGNMENT_REDACTION_RE.search(rx_pathological) is None
+        assert time.perf_counter() - t0_rx < 0.2
 
     for pathological, expected in (
         ("😀Authorization: Token a" + ("]" * 64000), "😀Authorization:[REDACTED]"),
@@ -12850,6 +12949,8 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         ("[Cookie: x " * 5000, None),
         (("[Cookie: x " * 5000) + "]", None),
         ('{"' + ("a=" * 32000) + '": 1}', None),
+        ('password="""\n' * 5000, "redacted"),
+        ('password="x"' + ("(" * 64000), "password=[REDACTED]" + ("(" * 64000)),
     ):
         t0 = time.perf_counter()
         out = bridge_mod._redact_secrets(pathological)

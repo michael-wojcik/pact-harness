@@ -377,17 +377,26 @@ _SECRET_REDACTION_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 _PY_STRING_PREFIX_PATTERN = r"(?:[bB][rR]|[rR][bB]|[fF][rR]|[rR][fF]|[bBrRfFuU])"
 
-# Kept aligned with the unified key grammar for antigravity_bridge facade
-# compatibility; _redact_assignment_secrets drives full O(N) scanning via
+# Kept aligned with the secret-only 2-group (\1=key, \2=sep) facade contract
+# for antigravity_bridge compatibility with atomic/possessive groups for strict
+# O(N) safety; _redact_assignment_secrets drives full O(N) scanning via
 # _ASSIGNMENT_SCAN_RE and _scan_closed_quote.
+_SECRET_KEY_WORD = (
+    r"(?:password|passwd|secret|token|api[_-]?key|account[_-]?key|bearer|private[_-]?key)"
+)
+
 _ASSIGNMENT_REDACTION_PATTERN = (
-    rf"(?<![=A-Za-z0-9_-])(?P<qpfx>{_PY_STRING_PREFIX_PATTERN})?(?:"
-    r"""'''(?P<tsqkey>(?:\\[^\r\n]|(?!''')[^\\\r\n])+)'''"""
-    r'''|"""(?P<tdqkey>(?:\\[^\r\n]|(?!""")[^\\\r\n])+)"""'''
-    r"""|'(?P<sqkey>(?:\\[^\r\n]|[^'\\\r\n])+)'"""
-    r'''|"(?P<dqkey>(?:\\[^\r\n]|[^"\\\r\n])+)"'''
-    r""")[ \t]*(?P<qsep>:|=(?!=))"""
-    r"""|(?<![A-Za-z0-9_-])(?P<ukey>[A-Za-z0-9_-]+)[ \t]*(?P<usep>:|=(?!=))"""
+    rf"(?im)(?<![\\=A-Za-z0-9_-])("
+    rf"(?:{_PY_STRING_PREFIX_PATTERN})?(?:"
+    rf"""(?>'''(?>[^'\r\n]*?{_SECRET_KEY_WORD}[^'\r\n]*+)''')"""
+    rf'''|(?>"""(?>[^"\r\n]*?{_SECRET_KEY_WORD}[^"\r\n]*+)""")'''
+    rf"""|(?>'(?>[^'\r\n]*?{_SECRET_KEY_WORD}[^'\r\n]*+)')"""
+    rf'''|(?>"(?>[^"\r\n]*?{_SECRET_KEY_WORD}[^"\r\n]*+)")'''
+    rf""")|(?>[A-Za-z0-9_-]*?{_SECRET_KEY_WORD}[A-Za-z0-9_-]*+))"""
+    rf"""[ \t]*+(:|=(?!=))[ \t]*+(?:(?:{_PY_STRING_PREFIX_PATTERN})?"""
+    r"""(?:'''[^'\r\n]*+(?:'''|$)|"""
+    r'''"""[^"\r\n]*+(?:"""|$)|'''
+    r"""'[^'\r\n]*+(?:'|$)|"[^"\r\n]*+(?:"|$))|[^\s,;\]})]++)"""
 )
 
 _ASSIGNMENT_REDACTION_RE = re.compile(_ASSIGNMENT_REDACTION_PATTERN)
@@ -412,7 +421,7 @@ _ASSIGNMENT_VALUE_RE = re.compile(
     r'''|"""(?:\\[^\r\n]|(?!""")[^\\\r\n])*(?:"""|\\?(?=\r|$))'''
     r"""|'(?:\\[^\r\n]|[^'\\\r\n])*(?:'|\\?(?=\r|$))"""
     r'''|"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|\\?(?=\r|$))'''
-    r""")|(?:[^\s,;\]})\[]+|\[REDACTED\]|\[)+)""",
+    r""")|(?:[^\s,;\]})(\['"]+|\[REDACTED\]|\[)+)""",
     re.MULTILINE,
 )
 
@@ -922,6 +931,76 @@ def _reescape_quote_layer(text: str, quote: str) -> str:
     return "".join(out)
 
 
+def _redact_triple_quote_escaped_gaps(
+    text: str, quote: str, *, _depth: int
+) -> tuple[str, bool]:
+    """Redact escaped-quote assignments in outside-of-quote gaps inside a mixed triple-quoted string."""
+    escaped_q = f"\\{quote}"
+    n = len(text)
+    out: list[str] = []
+    gap_start = 0
+    i = 0
+    no_close_until = -1
+    cached_line_end = -1
+    matched = False
+    mutated = False
+
+    def _emit_gap(start: int, end: int) -> None:
+        nonlocal matched, mutated
+        if start >= end:
+            return
+        gap = text[start:end]
+        if escaped_q in gap and (":" in gap or "=" in gap):
+            decoded = _unescape_quote_layer(gap, quote)
+            redacted_decoded, gap_matched = _redact_assignment_secrets_with_flag(
+                decoded, _depth=_depth
+            )
+            if gap_matched:
+                matched = True
+            if redacted_decoded != decoded:
+                out.append(_reescape_quote_layer(redacted_decoded, quote))
+                mutated = True
+                return
+        out.append(gap)
+
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == quote:
+            q_close = -1
+            if i >= no_close_until:
+                if i > cached_line_end:
+                    cached_line_end = _find_line_end(text, i)
+                k = i + 1
+                while k < cached_line_end:
+                    c2 = text[k]
+                    if c2 == "\\":
+                        k += 2
+                        continue
+                    if c2 == quote:
+                        q_close = k
+                        break
+                    k += 1
+                if q_close == -1:
+                    no_close_until = cached_line_end
+            _emit_gap(gap_start, i)
+            if q_close != -1:
+                out.append(text[i : q_close + 1])
+                i = q_close + 1
+            else:
+                out.append(ch)
+                i += 1
+            gap_start = i
+            continue
+        i += 1
+    _emit_gap(gap_start, n)
+    if not mutated:
+        return text, matched
+    return "".join(out), matched
+
+
 def _redact_assignment_secrets_with_flag(text: str, *, _depth: int = 0) -> tuple[str, bool]:
     """Single-pass string-boundary-aware O(N) assignment/header redactor returning ``(redacted, matched_any)``."""
     out: list[str] = []
@@ -936,6 +1015,9 @@ def _redact_assignment_secrets_with_flag(text: str, *, _depth: int = 0) -> tuple
     no_close_squote_until = -1
     no_close_tdquote_until = -1
     no_close_tsquote_until = -1
+    no_close_ml_tdquote_until = -1
+    no_close_ml_tsquote_until = -1
+    no_close_paren_until = -1
 
     def _line_end_for(idx: int) -> int:
         nonlocal cached_line_end
@@ -1032,6 +1114,12 @@ def _redact_assignment_secrets_with_flag(text: str, *, _depth: int = 0) -> tuple
         redacted_inner, inner_matched = _redact_assignment_secrets_with_flag(
             inner, _depth=_depth + 1
         )
+        if delim_len == 3 and escaped_q in redacted_inner and _has_unescaped_quote(redacted_inner, quote):
+            redacted_inner, gap_matched = _redact_triple_quote_escaped_gaps(
+                redacted_inner, quote, _depth=_depth + 1
+            )
+            if gap_matched:
+                inner_matched = True
         if inner_matched:
             matched_any = True
         if redacted_inner != inner:
@@ -1041,6 +1129,145 @@ def _redact_assignment_secrets_with_flag(text: str, *, _depth: int = 0) -> tuple
             cursor = q_close + delim_len
             return True
         return inner_matched
+
+    def _match_closed_multiline_triple_quote(q_pos: int) -> tuple[int, int] | None:
+        nonlocal no_close_ml_tdquote_until, no_close_ml_tsquote_until
+        if text.startswith('"""', q_pos):
+            quote = '"'
+            if q_pos < no_close_ml_tdquote_until:
+                return None
+        elif text.startswith("'''", q_pos):
+            quote = "'"
+            if q_pos < no_close_ml_tsquote_until:
+                return None
+        else:
+            return None
+        k = q_pos + 3
+        while k < length:
+            ch = text[k]
+            if ch == "\\":
+                k += 2
+                continue
+            if ch == quote and k + 2 < length and text[k + 1] == quote and text[k + 2] == quote:
+                return q_pos + 3, k
+            k += 1
+        if quote == '"':
+            no_close_ml_tdquote_until = length
+        else:
+            no_close_ml_tsquote_until = length
+        return None
+
+    def _match_quoted_value(q_pos: int) -> tuple[int, int, int, bool] | None:
+        ml_match = _match_closed_multiline_triple_quote(q_pos)
+        if ml_match is not None:
+            inner_start, q_close = ml_match
+            return inner_start, q_close, q_close + 3, True
+        quote_match = _QUOTED_VALUE_RE.match(text, q_pos)
+        if quote_match is None:
+            return None
+        q_end = quote_match.end()
+        d_len = (
+            3
+            if (
+                quote_match.group("tsq_open") is not None
+                or quote_match.group("tdq_open") is not None
+            )
+            else 1
+        )
+        is_closed = (
+            quote_match.group("tsq_close") is not None
+            or quote_match.group("tdq_close") is not None
+            or quote_match.group("sq_close") is not None
+            or quote_match.group("dq_close") is not None
+        )
+        inner_start = q_pos + d_len
+        inner_end = q_end - d_len if is_closed else q_end
+        return inner_start, inner_end, q_end, is_closed
+
+    def _consume_adjacent_value_tail(end_pos: int) -> int:
+        nonlocal no_close_paren_until
+        line_end = _line_end_for(end_pos)
+        while end_pos < line_end and text[end_pos] not in (
+            " ",
+            "\t",
+            "\r",
+            "\n",
+            ",",
+            ";",
+            "]",
+            "}",
+            ")",
+        ):
+            if text[end_pos] == "(":
+                if end_pos < no_close_paren_until:
+                    break
+                depth = 1
+                k = end_pos + 1
+                while k < line_end and depth > 0:
+                    ch = text[k]
+                    if ch in ("'", '"'):
+                        q_c, d_len = _scan_closed_quote(k, ch)
+                        if q_c != -1:
+                            k = q_c + d_len
+                            continue
+                        k += d_len
+                        continue
+                    if ch == "(":
+                        depth += 1
+                    elif ch == ")":
+                        depth -= 1
+                    k += 1
+                if depth == 0:
+                    end_pos = k
+                    continue
+                no_close_paren_until = line_end
+                break
+            q_pos = _prefixed_quote_pos(text, end_pos)
+            if q_pos != -1:
+                ml_match = _match_closed_multiline_triple_quote(q_pos)
+                if ml_match is not None:
+                    end_pos = ml_match[1] + 3
+                    line_end = _line_end_for(end_pos)
+                    continue
+                q_c, d_len = _scan_closed_quote(q_pos, text[q_pos])
+                if q_c != -1:
+                    end_pos = q_c + d_len
+                    continue
+            if text.startswith("[REDACTED]", end_pos, line_end):
+                end_pos += len("[REDACTED]")
+                continue
+            end_pos += 1
+        return end_pos
+
+    def _match_value_end(start: int) -> int | None:
+        q_pos = _prefixed_quote_pos(text, start)
+        if q_pos != -1:
+            q_val = _match_quoted_value(q_pos)
+            if q_val is not None:
+                return _consume_adjacent_value_tail(q_val[2])
+        val_match = _ASSIGNMENT_VALUE_RE.match(text, start)
+        if val_match is None:
+            return None
+        return _consume_adjacent_value_tail(val_match.end())
+
+    def _consume_auth_scheme_eq(key_span_start: int, val_start: int) -> int | None:
+        val_match = _ASSIGNMENT_VALUE_RE.match(text, val_start)
+        if val_match is None:
+            return None
+        scheme_lower = text[val_start : val_match.end()].lower()
+        if scheme_lower in ("digest", "aws4-hmac-sha256"):
+            return _header_line_end(key_span_start, val_start)
+        after_scheme = val_match.end()
+        while after_scheme < length and text[after_scheme] in (" ", "\t"):
+            after_scheme += 1
+        cred_end = _match_value_end(after_scheme)
+        tok_end = cred_end if cred_end is not None else val_match.end()
+        after_v = tok_end
+        while after_v < length and text[after_v] in (" ", "\t"):
+            after_v += 1
+        if after_v < length and text[after_v] == ";":
+            return _header_line_end(key_span_start, val_start)
+        return tok_end
 
     def _redact_closed_string_body(q_start: int, q_close: int, delim_len: int, quote: str) -> int:
         _redact_inner_span(q_start + delim_len, q_close, delim_len, quote)
@@ -1151,94 +1378,59 @@ def _redact_assignment_secrets_with_flag(text: str, *, _depth: int = 0) -> tuple
                 elif sep == ":":
                     val_end = _header_line_end(key_span_start, val_start)
                 else:
-                    val_match = _ASSIGNMENT_VALUE_RE.match(text, val_start)
-                    if val_match is not None:
-                        scheme_lower = text[val_start : val_match.end()].lower()
-                        if scheme_lower in ("digest", "aws4-hmac-sha256"):
-                            val_end = _header_line_end(key_span_start, val_start)
-                        else:
-                            after_scheme = val_match.end()
-                            while after_scheme < length and text[after_scheme] in (" ", "\t"):
-                                after_scheme += 1
-                            cred_match = _ASSIGNMENT_VALUE_RE.match(text, after_scheme)
-                            tok_end = cred_match.end() if cred_match is not None else val_match.end()
-                            after_v = tok_end
-                            while after_v < length and text[after_v] in (" ", "\t"):
-                                after_v += 1
-                            if after_v < length and text[after_v] == ";":
-                                val_end = _header_line_end(key_span_start, val_start)
-                            else:
-                                val_end = tok_end
+                    val_end = _consume_auth_scheme_eq(key_span_start, val_start)
             else:
-                val_match = _ASSIGNMENT_VALUE_RE.match(text, val_start)
-                if val_match is not None:
-                    val_end = val_match.end()
+                val_end = _match_value_end(val_start)
         elif is_auth_header:
-            q_pos = _prefixed_quote_pos(text, val_start) if (is_quoted_key or sep == "=") else val_start
-            quote_match = _QUOTED_VALUE_RE.match(text, q_pos) if q_pos != -1 else None
-            if quote_match is not None:
-                q_end = quote_match.end()
-                delim_len = (
-                    3
-                    if (
-                        quote_match.group("tsq_open") is not None
-                        or quote_match.group("tdq_open") is not None
-                    )
-                    else 1
-                )
-                is_closed = (
-                    quote_match.group("tsq_close") is not None
-                    or quote_match.group("tdq_close") is not None
-                    or quote_match.group("sq_close") is not None
-                    or quote_match.group("dq_close") is not None
-                )
-                inner_start = q_pos + delim_len
-                inner_end = q_end - delim_len if is_closed else q_end
+            q_pos = _prefixed_quote_pos(text, val_start)
+            q_val = _match_quoted_value(q_pos) if q_pos != -1 else None
+            if q_val is not None:
+                inner_start, inner_end, q_end, is_closed = q_val
+                tail_end = _consume_adjacent_value_tail(q_end)
+                scheme_start = inner_start
+                while scheme_start < inner_end and text[scheme_start] in (" ", "\t", "\r", "\n"):
+                    scheme_start += 1
                 if (
                     is_quoted_key
                     or sep == "="
-                    or _AUTH_HEADER_SCHEME_RE.match(text, inner_start, inner_end) is not None
-                    or text.startswith("[REDACTED]", inner_start, inner_end)
+                    or _AUTH_HEADER_SCHEME_RE.match(text, scheme_start, inner_end) is not None
+                    or text.startswith("[REDACTED]", scheme_start, inner_end)
+                    or (
+                        is_closed
+                        and tail_end > q_end
+                        and _AUTH_HEADER_SCHEME_RE.match(
+                            text[scheme_start:inner_end] + text[q_end:tail_end]
+                        )
+                        is not None
+                    )
                 ):
-                    val_end = q_end
+                    val_end = tail_end
             elif not is_quoted_key and _AUTH_HEADER_SCHEME_RE.match(text, val_start) is not None:
-                val_end = _header_line_end(key_span_start, val_start)
+                val_end = (
+                    _header_line_end(key_span_start, val_start)
+                    if sep == ":"
+                    else _consume_auth_scheme_eq(key_span_start, val_start)
+                )
             elif is_quoted_key and _AUTH_HEADER_SCHEME_RE.match(text, val_start) is not None:
                 val_end = _scan_delimited_unquoted_end(text, val_start, _line_end_for(val_start))
             elif text.startswith("[REDACTED]", val_start):
-                val_match = _ASSIGNMENT_VALUE_RE.match(text, val_start)
-                val_end = val_match.end() if val_match is not None else val_start + len("[REDACTED]")
+                val_end = _match_value_end(val_start) or (val_start + len("[REDACTED]"))
             elif is_quoted_key or sep == "=":
-                val_match = _ASSIGNMENT_VALUE_RE.match(text, val_start)
-                if val_match is not None:
-                    val_end = val_match.end()
+                val_end = _match_value_end(val_start)
         else:
-            q_pos = _prefixed_quote_pos(text, val_start) if (is_quoted_key or sep == "=") else val_start
-            quote_match = _QUOTED_VALUE_RE.match(text, q_pos) if q_pos != -1 else None
-            if quote_match is not None:
-                q_end = quote_match.end()
-                delim_len = (
-                    3
-                    if (
-                        quote_match.group("tsq_open") is not None
-                        or quote_match.group("tdq_open") is not None
-                    )
-                    else 1
-                )
-                is_closed = (
-                    quote_match.group("tsq_close") is not None
-                    or quote_match.group("tdq_close") is not None
-                    or quote_match.group("sq_close") is not None
-                    or quote_match.group("dq_close") is not None
-                )
-                inner_start = q_pos + delim_len
-                inner_end = q_end - delim_len if is_closed else q_end
-                after_q = q_end
+            q_pos = _prefixed_quote_pos(text, val_start)
+            q_val = _match_quoted_value(q_pos) if q_pos != -1 else None
+            if q_val is not None:
+                inner_start, inner_end, q_end, _ = q_val
+                tail_end = _consume_adjacent_value_tail(q_end)
+                after_q = tail_end
                 while after_q < length and text[after_q] in (" ", "\t"):
                     after_q += 1
-                if after_q < length and text[after_q] in ("=", ";"):
+                if (after_q < length and text[after_q] in ("=", ";")) or (
+                    tail_end > q_end and text[q_end] == "="
+                ):
                     val_end = (
-                        _scan_delimited_unquoted_end(text, val_start, _line_end_for(val_start))
+                        _scan_delimited_unquoted_end(text, val_start, _line_end_for(tail_end))
                         if is_quoted_key
                         else _header_line_end(key_span_start, val_start)
                     )
@@ -1248,10 +1440,9 @@ def _redact_assignment_secrets_with_flag(text: str, *, _depth: int = 0) -> tuple
                     or text.startswith("[REDACTED]", inner_start, inner_end)
                     or _has_cookie_pair(text, inner_start, inner_end)
                 ):
-                    val_end = q_end
+                    val_end = tail_end
             elif not is_quoted_key and text.startswith("[REDACTED]", val_start):
-                val_match = _ASSIGNMENT_VALUE_RE.match(text, val_start)
-                red_end = val_match.end() if val_match is not None else val_start + len("[REDACTED]")
+                red_end = _match_value_end(val_start) or (val_start + len("[REDACTED]"))
                 after_r = red_end
                 while after_r < length and text[after_r] in (" ", "\t"):
                     after_r += 1
@@ -1260,22 +1451,21 @@ def _redact_assignment_secrets_with_flag(text: str, *, _depth: int = 0) -> tuple
                 else:
                     val_end = red_end
             elif is_quoted_key or sep == "=":
-                val_match = _ASSIGNMENT_VALUE_RE.match(text, val_start)
-                if val_match is not None:
-                    tok_end = val_match.end()
+                tok_end = _match_value_end(val_start)
+                if tok_end is not None:
                     if _AUTH_HEADER_SCHEME_RE.match(text, val_start) is not None:
                         after_scheme = tok_end
                         while after_scheme < length and text[after_scheme] in (" ", "\t"):
                             after_scheme += 1
-                        cred_match = _ASSIGNMENT_VALUE_RE.match(text, after_scheme)
-                        if cred_match is not None:
-                            tok_end = cred_match.end()
+                        cred_end = _match_value_end(after_scheme)
+                        if cred_end is not None:
+                            tok_end = cred_end
                     after_v = tok_end
                     while after_v < length and text[after_v] in (" ", "\t"):
                         after_v += 1
                     if after_v < length and text[after_v] in ("=", ";"):
                         val_end = (
-                            _scan_delimited_unquoted_end(text, val_start, _line_end_for(val_start))
+                            _scan_delimited_unquoted_end(text, val_start, _line_end_for(tok_end))
                             if is_quoted_key
                             else _header_line_end(key_span_start, val_start)
                         )
