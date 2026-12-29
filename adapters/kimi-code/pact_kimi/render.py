@@ -8,11 +8,10 @@ from typing import Any, Mapping
 # Parity with runtime/decode.py::DENY_REASON_MAX_CHARS (v4.9.12 wait_filler_gate Tier-3 lead max: 4,806 chars).
 MAX_REFUSAL_CHARS = 8000
 TRUNCATION_MARKER = f"\n[text truncated; showing first {MAX_REFUSAL_CHARS} characters]"
+UNTERMINATED_CONTROL_MARKER = "[unterminated control sequence dropped]"
 _TRUNCATION_MARKER_RE = re.compile(
     r"\n\[text truncated; showing first (0|[1-9][0-9]{0,5}) characters\]\Z"
 )
-_ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-_ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 # Align with runtime/decode.py G-63 targeted bidi/zero-width set: preserve
 # ZWNJ (U+200C) and ZWJ (U+200D) for Arabic/Indic shaping and ZWJ emoji.
 _TARGETED_FORMAT_CONTROLS = frozenset(
@@ -200,22 +199,89 @@ def _format_truncation_marker(count: int) -> str:
     return f"\n[text truncated; showing first {count} characters]"
 
 
-def _sanitize(value: str) -> str:
-    cleaned = _ANSI_CSI_RE.sub("", _ANSI_OSC_RE.sub("", _native_skill_routes(value)))
+def _consume_csi(text: str, start: int) -> int | None:
+    """Consume a CSI body after ESC[; return the index after it, or None if unterminated."""
+    index = start
+    length = len(text)
+    while index < length and 0x20 <= ord(text[index]) <= 0x3F:
+        index += 1
+    if index < length and 0x40 <= ord(text[index]) <= 0x7E:
+        return index + 1
+    return None
+
+
+def _consume_to_terminator(text: str, start: int, *, bel_terminates: bool) -> int | None:
+    """Consume an OSC/DCS/SOS/PM/APC payload; return the index after BEL/ST, or None if unterminated."""
+    index = start
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if bel_terminates and char == "\x07":
+            return index + 1
+        if char == "\x1b" and index + 1 < length and text[index + 1] == "\\":
+            return index + 2
+        index += 1
+    return None
+
+
+def strip_format_controls(text: str) -> str:
+    """Single-pass O(N) G-63 terminal escape, C0/DEL/C1, surrogate, and targeted bidi stripper."""
     out: list[str] = []
-    for character in cleaned:
-        code = ord(character)
-        if character in ("\n", "\t"):
-            out.append(character)
-        elif code < 0x20 or 0x7F <= code <= 0x9F:
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        code = ord(char)
+        if char == "\x1b":
+            if index + 1 >= length:
+                out.append(UNTERMINATED_CONTROL_MARKER)
+                break
+            introducer = text[index + 1]
+            if introducer == "[":
+                next_index = _consume_csi(text, index + 2)
+                if next_index is None:
+                    out.append(UNTERMINATED_CONTROL_MARKER)
+                    break
+                index = next_index
+                continue
+            if introducer == "]":
+                next_index = _consume_to_terminator(text, index + 2, bel_terminates=True)
+                if next_index is None:
+                    out.append(UNTERMINATED_CONTROL_MARKER)
+                    break
+                index = next_index
+                continue
+            if introducer in "PX^_":
+                next_index = _consume_to_terminator(text, index + 2, bel_terminates=False)
+                if next_index is None:
+                    out.append(UNTERMINATED_CONTROL_MARKER)
+                    break
+                index = next_index
+                continue
+            # ESC + any other byte (other Fe included) is dropped as two bytes.
+            index += 2
             continue
-        elif 0xD800 <= code <= 0xDFFF:
+        if char in ("\n", "\t"):
+            out.append(char)
+            index += 1
+            continue
+        if code < 0x20 or 0x7F <= code <= 0x9F:
+            index += 1
+            continue
+        if 0xD800 <= code <= 0xDFFF:
             out.append("\ufffd")
-        elif character in _TARGETED_FORMAT_CONTROLS:
+            index += 1
             continue
-        else:
-            out.append(character)
+        if char in _TARGETED_FORMAT_CONTROLS:
+            index += 1
+            continue
+        out.append(char)
+        index += 1
     return "".join(out)
+
+
+def _sanitize(value: str) -> str:
+    return strip_format_controls(_native_skill_routes(value))
 
 
 def _bounded(value: str) -> str:

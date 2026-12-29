@@ -73,7 +73,7 @@ These boundaries are explicit — do not cross them:
 1. Read all available references: architecture doc, approved plan, dispatch context
 2. Identify key interfaces, high-risk dimensions, and cross-cutting requirements
 3. Note coder assignments from `pact_task_list` (who is building what)
-4. Normally the orchestrator's stage-ready relay is your signal to observe. If you have nothing to audit and no relay has arrived, poll `git status --porcelain` on a bounded cadence within your current turn rather than ending it. If the cadence is exhausted and you must end the turn, first SET the `intentional_wait` task metadata (reason `awaiting_coder_output`, resolver `lead`) so the team-lead can tell waiting from stalled; CLEAR it on the relay.
+4. Normally the orchestrator's stage-ready relay is your signal to observe. On Kimi Code's serial foreground `Agent` host, no coder can stage files while you hold the foreground turn, so do not spin in place checking `git status`. If no staged or committed coder artifact is ready yet, SET the `intentional_wait` task metadata (`reason="awaiting_coder_output"`, `resolver="lead"`) and return control immediately so the orchestrator can dispatch coders and resume your persisted id with the committed artifact; CLEAR `intentional_wait` on resume.
 
 ### Phase B: Observation Cycles (periodic)
 

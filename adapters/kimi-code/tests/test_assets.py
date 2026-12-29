@@ -397,6 +397,24 @@ class ManagedAssetsTest(unittest.TestCase):
             ):
                 self.assertIn(phrase, audit, f"{protocol_rel}: {phrase}")
 
+        for auditor_rel in (
+            "agents/pact-auditor.md",
+            "protocols/pact-audit.md",
+            "protocols/pact-protocols.md",
+        ):
+            text = (PLUGIN_ROOT / auditor_rel).read_text()
+            self.assertNotIn("poll `git status --porcelain`", text, auditor_rel)
+            for phrase in ("intentional_wait", "awaiting_coder_output", "return control immediately"):
+                self.assertIn(phrase, text, f"{auditor_rel}: {phrase}")
+
+        for directory in ("commands", "skills"):
+            orch = (PLUGIN_ROOT / directory / "orchestrate.md").read_text()
+            self.assertIn(
+                "before dispatching TEST (unless you output the **Auditor skipped** line and its reason is still valid)",
+                orch,
+                f"{directory}/orchestrate.md",
+            )
+
     def test_review_scratch_cli_help_and_sweep_dry_run_smoke(self) -> None:
         script = PLUGIN_ROOT / "scripts" / "review_scratch.py"
         help_res = subprocess.run(

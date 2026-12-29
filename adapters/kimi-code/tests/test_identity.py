@@ -602,6 +602,42 @@ class IdentityTest(unittest.TestCase):
         self.assertEqual(adv_reloaded[3], ("b" * MAX_DEFERRED_REASON_CHARS) + expected_marker)
         self.assertEqual(adv_reloaded[4], short_quoted)
 
+        # 6. Full G-63 escape-parser parity: unterminated OSC/CSI/DCS/bare ESC drop remainder with marker;
+        #    terminated DCS/APC/PM/SOS drop escape payloads cleanly.
+        esc_root = self.root / "g63-escapes"
+        esc_root.mkdir(mode=0o700)
+        marker_unterm = "[unterminated control sequence dropped]"
+        escape_inputs = [
+            "pre\x1b]0;spoofed title",
+            "pre2\x1b[31",
+            "\x1bP1$rpayload\x1b\\ok_dcs",
+            "\x1b_apc_payload\x1b\\ok_apc",
+            "\x1b^pm_payload\x1b\\ok_pm",
+            "\x1bXsos_payload\x1b\\ok_sos",
+            "tail\x1bP1$rpayload",
+            "bare\x1b",
+        ]
+        with IdentityStore(esc_root) as store:
+            store.defer(self.basic[0], escape_inputs)
+        with IdentityStore(esc_root) as store:
+            esc_reloaded = store.deferred(self.basic[0])
+        self.assertEqual(
+            esc_reloaded,
+            [
+                f"pre{marker_unterm}",
+                f"pre2{marker_unterm}",
+                "ok_dcs",
+                "ok_apc",
+                "ok_pm",
+                "ok_sos",
+                f"tail{marker_unterm}",
+                f"bare{marker_unterm}",
+            ],
+        )
+        joined = "\n".join(esc_reloaded)
+        for leaked in ("]0;spoofed title", "[31", "P1$rpayload", "apc_payload", "pm_payload", "sos_payload", "\x1b"):
+            self.assertNotIn(leaked, joined)
+
     def test_deferred_refusal_json_byte_budget_survives_escaped_ascii_unicode_emoji_and_full_agents(self) -> None:
         self.assertEqual(MAX_STATE_BYTES, 256 * 1024)
         self.assertEqual(MAX_DEFERRED_JSON_BYTES, 64 * 1024)

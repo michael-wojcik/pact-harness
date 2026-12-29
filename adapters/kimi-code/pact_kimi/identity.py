@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .jsonutil import JsonError, dumps, loads, object_value, string
+from .render import strip_format_controls
 
 
 # Parity with runtime/decode.py::DENY_REASON_MAX_CHARS and render.MAX_REFUSAL_CHARS
@@ -26,13 +27,6 @@ MAX_DEFERRED_JSON_BYTES = 64 * 1024
 
 _TRUNCATION_MARKER_RE = re.compile(
     r"\n\[text truncated; showing first (0|[1-9][0-9]{0,5}) characters\]\Z"
-)
-_ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-_ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
-# Align with runtime/decode.py G-63 targeted bidi/zero-width set: preserve
-# ZWNJ (U+200C) and ZWJ (U+200D) for Arabic/Indic shaping and ZWJ emoji.
-_TARGETED_FORMAT_CONTROLS = frozenset(
-    "\u200b\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067\u2068\u2069\ufeff"
 )
 
 
@@ -652,21 +646,7 @@ def _valid_deferred_item(value: Any) -> bool:
 
 
 def _sanitize_deferred_text(value: str) -> str:
-    cleaned = _ANSI_CSI_RE.sub("", _ANSI_OSC_RE.sub("", value))
-    out: list[str] = []
-    for character in cleaned:
-        code = ord(character)
-        if character in ("\n", "\t"):
-            out.append(character)
-        elif code < 0x20 or 0x7F <= code <= 0x9F:
-            continue
-        elif 0xD800 <= code <= 0xDFFF:
-            out.append("\ufffd")
-        elif character in _TARGETED_FORMAT_CONTROLS:
-            continue
-        else:
-            out.append(character)
-    return "".join(out)
+    return strip_format_controls(value)
 
 
 def _bound_deferred_reason(reason: str) -> str:

@@ -16,6 +16,7 @@ from pact_kimi.identity import IdentityStore, MAX_DEFERRED_REASON_CHARS
 from pact_kimi.render import (
     MAX_REFUSAL_CHARS,
     TRUNCATION_MARKER,
+    UNTERMINATED_CONTROL_MARKER,
     failure_result,
     observation_blocks,
     render_success,
@@ -140,6 +141,31 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(local_res.stderr, "PACT identity refusal: host err")
         fail_res = failure_result(self.pre, mode="enforce", reason="\x1b[1;31mboom\x1b[0m\x1b]2;x\x1b\\")
         self.assertEqual(fail_res.stderr, "PACT host failure: boom")
+
+        # Full G-63 state-machine escape stripping parity with runtime/decode.py.
+        g63_cases = (
+            ("pre\x1b]0;spoofed title", f"pre{UNTERMINATED_CONTROL_MARKER}", ("]0;spoofed title", "\x1b")),
+            ("pre\x1b[31", f"pre{UNTERMINATED_CONTROL_MARKER}", ("[31", "\x1b")),
+            ("\x1bP1$rpayload\x1b\\ok", "ok", ("P1$rpayload", "\x1b")),
+            ("\x1b_apc\x1b\\ok", "ok", ("apc", "\x1b")),
+            ("\x1b^pm\x1b\\ok", "ok", ("pm", "\x1b")),
+            ("\x1bXsos\x1b\\ok", "ok", ("sos", "\x1b")),
+            ("pre\x1bP1$rpayload", f"pre{UNTERMINATED_CONTROL_MARKER}", ("P1$rpayload", "\x1b")),
+            ("bare\x1b", f"bare{UNTERMINATED_CONTROL_MARKER}", ("\x1b",)),
+        )
+        for raw, expected, forbidden in g63_cases:
+            with self.subTest(raw=raw):
+                res = render_success(
+                    self.pre,
+                    evaluation_response([{"kind": "deny", "reason": raw, "rule": "test_gate"}]),
+                    mode="enforce",
+                )
+                self.assertEqual(res.stderr, expected)
+                for leaked in forbidden:
+                    self.assertNotIn(leaked, res.stderr)
+        unterm_local = render_success(self.pre, evaluation_response(), mode="enforce", local_issue="err \x1b]0;spoofed title")
+        self.assertEqual(unterm_local.stderr, f"PACT identity refusal: err {UNTERMINATED_CONTROL_MARKER}")
+        self.assertNotIn("spoofed title", unterm_local.stderr)
 
     def test_dynamic_truncation_markers_pass_through_and_remark_accurately(self) -> None:
         # 1. Dynamic marker from IdentityStore (e.g., 5,456 astral emoji) passes through verbatim.
