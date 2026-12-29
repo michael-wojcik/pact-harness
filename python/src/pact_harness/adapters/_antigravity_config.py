@@ -377,8 +377,16 @@ _SECRET_REDACTION_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 _PY_STRING_PREFIX_PATTERN = r"(?:[bB][rR]|[rR][bB]|[fF][rR]|[rR][fF]|[bBrRfFuU])"
 
+# Kept aligned with the unified key grammar for antigravity_bridge facade
+# compatibility; _redact_assignment_secrets drives full O(N) scanning via
+# _ASSIGNMENT_SCAN_RE and _scan_closed_quote.
 _ASSIGNMENT_REDACTION_PATTERN = (
-    rf"""(?<![=A-Za-z0-9_-])(?P<qpfx>{_PY_STRING_PREFIX_PATTERN})?(?P<q>['"])(?P<qkey>[^'"\r\n=]+)(?P=q)[ \t]*(?P<qsep>:|=(?!=))"""
+    rf"(?<![=A-Za-z0-9_-])(?P<qpfx>{_PY_STRING_PREFIX_PATTERN})?(?:"
+    r"""'''(?P<tsqkey>(?:\\[^\r\n]|(?!''')[^\\\r\n])+)'''"""
+    r'''|"""(?P<tdqkey>(?:\\[^\r\n]|(?!""")[^\\\r\n])+)"""'''
+    r"""|'(?P<sqkey>(?:\\[^\r\n]|[^'\\\r\n])+)'"""
+    r'''|"(?P<dqkey>(?:\\[^\r\n]|[^"\\\r\n])+)"'''
+    r""")[ \t]*(?P<qsep>:|=(?!=))"""
     r"""|(?<![A-Za-z0-9_-])(?P<ukey>[A-Za-z0-9_-]+)[ \t]*(?P<usep>:|=(?!=))"""
 )
 
@@ -914,13 +922,15 @@ def _reescape_quote_layer(text: str, quote: str) -> str:
     return "".join(out)
 
 
-def _redact_assignment_secrets(text: str, *, _depth: int = 0) -> str:
-    """Single-pass string-boundary-aware O(N) assignment and header redactor."""
+def _redact_assignment_secrets_with_flag(text: str, *, _depth: int = 0) -> tuple[str, bool]:
+    """Single-pass string-boundary-aware O(N) assignment/header redactor returning ``(redacted, matched_any)``."""
     out: list[str] = []
     cursor = 0
     pos = 0
     length = len(text)
+    matched_any = False
     cached_line_end = -1
+    cached_bracket_until = -1
     no_cookie_pair_until = -1
     no_close_dquote_until = -1
     no_close_squote_until = -1
@@ -993,32 +1003,47 @@ def _redact_assignment_secrets(text: str, *, _depth: int = 0) -> str:
             no_close_squote_until = line_end
         return -1, 1
 
-    def _redact_closed_string_body(q_start: int, q_close: int, delim_len: int, quote: str) -> int:
-        nonlocal cursor
-        inner_start = q_start + delim_len
-        if _depth < 3 and (
-            text.find(":", inner_start, q_close) != -1
-            or text.find("=", inner_start, q_close) != -1
+    def _redact_inner_span(inner_start: int, q_close: int, delim_len: int, quote: str) -> bool:
+        """Redact secrets inside ``text[inner_start:q_close]``; return True iff any secret matched."""
+        nonlocal cursor, matched_any
+        if _depth >= 3 or (
+            text.find(":", inner_start, q_close) == -1
+            and text.find("=", inner_start, q_close) == -1
         ):
-            inner = text[inner_start:q_close]
-            delim = quote * delim_len
-            escaped_q = f"\\{quote}"
-            if escaped_q in inner and (delim_len == 1 or not _has_unescaped_quote(inner, quote)):
-                decoded = _unescape_quote_layer(inner, quote)
-                redacted_decoded = _redact_assignment_secrets(decoded, _depth=_depth + 1)
-                if redacted_decoded != decoded:
-                    redacted_inner = _reescape_quote_layer(redacted_decoded, quote)
-                    out.append(text[cursor:inner_start])
-                    out.append(redacted_inner)
-                    out.append(delim)
-                    cursor = q_close + delim_len
-            else:
-                redacted_inner = _redact_assignment_secrets(inner, _depth=_depth + 1)
-                if redacted_inner != inner:
-                    out.append(text[cursor:inner_start])
-                    out.append(redacted_inner)
-                    out.append(delim)
-                    cursor = q_close + delim_len
+            return False
+        inner = text[inner_start:q_close]
+        delim = quote * delim_len
+        escaped_q = f"\\{quote}"
+        if escaped_q in inner and (delim_len == 1 or not _has_unescaped_quote(inner, quote)):
+            decoded = _unescape_quote_layer(inner, quote)
+            redacted_decoded, inner_matched = _redact_assignment_secrets_with_flag(
+                decoded, _depth=_depth + 1
+            )
+            if inner_matched:
+                matched_any = True
+            if redacted_decoded != decoded:
+                redacted_inner = _reescape_quote_layer(redacted_decoded, quote)
+                out.append(text[cursor:inner_start])
+                out.append(redacted_inner)
+                out.append(delim)
+                cursor = q_close + delim_len
+                return True
+            return inner_matched
+        redacted_inner, inner_matched = _redact_assignment_secrets_with_flag(
+            inner, _depth=_depth + 1
+        )
+        if inner_matched:
+            matched_any = True
+        if redacted_inner != inner:
+            out.append(text[cursor:inner_start])
+            out.append(redacted_inner)
+            out.append(delim)
+            cursor = q_close + delim_len
+            return True
+        return inner_matched
+
+    def _redact_closed_string_body(q_start: int, q_close: int, delim_len: int, quote: str) -> int:
+        _redact_inner_span(q_start + delim_len, q_close, delim_len, quote)
         return q_close + delim_len
 
     def _consume_closed_string(q_start: int, quote: str) -> int:
@@ -1028,9 +1053,13 @@ def _redact_assignment_secrets(text: str, *, _depth: int = 0) -> str:
         return _redact_closed_string_body(q_start, q_close, delim_len, quote)
 
     def _header_line_end(key_span_start: int, val_start: int) -> int:
+        nonlocal cached_bracket_until
         line_end = _line_end_for(val_start)
         if key_span_start > 0 and text[key_span_start - 1] == "[":
-            return _find_closing_bracket(text, val_start, line_end)
+            if val_start < cached_bracket_until:
+                return cached_bracket_until
+            cached_bracket_until = _find_closing_bracket(text, val_start, line_end)
+            return cached_bracket_until
         return line_end
 
     while pos < length:
@@ -1068,6 +1097,9 @@ def _redact_assignment_secrets(text: str, *, _depth: int = 0) -> str:
             )
             if not is_quoted_key_candidate:
                 pos = _redact_closed_string_body(q_start, q_close, delim_len, strq)
+                continue
+            if _redact_inner_span(q_start + delim_len, q_close, delim_len, strq):
+                pos = q_end
                 continue
             key = text[q_start + delim_len : q_close]
             sep = text[sep_pos]
@@ -1110,9 +1142,37 @@ def _redact_assignment_secrets(text: str, *, _depth: int = 0) -> str:
 
         val_end: int | None = None
         if is_concrete_secret:
-            val_match = _ASSIGNMENT_VALUE_RE.match(text, val_start)
-            if val_match is not None:
-                val_end = val_match.end()
+            if (
+                _prefixed_quote_pos(text, val_start) == -1
+                and _AUTH_HEADER_SCHEME_RE.match(text, val_start) is not None
+            ):
+                if is_quoted_key:
+                    val_end = _scan_delimited_unquoted_end(text, val_start, _line_end_for(val_start))
+                elif sep == ":":
+                    val_end = _header_line_end(key_span_start, val_start)
+                else:
+                    val_match = _ASSIGNMENT_VALUE_RE.match(text, val_start)
+                    if val_match is not None:
+                        scheme_lower = text[val_start : val_match.end()].lower()
+                        if scheme_lower in ("digest", "aws4-hmac-sha256"):
+                            val_end = _header_line_end(key_span_start, val_start)
+                        else:
+                            after_scheme = val_match.end()
+                            while after_scheme < length and text[after_scheme] in (" ", "\t"):
+                                after_scheme += 1
+                            cred_match = _ASSIGNMENT_VALUE_RE.match(text, after_scheme)
+                            tok_end = cred_match.end() if cred_match is not None else val_match.end()
+                            after_v = tok_end
+                            while after_v < length and text[after_v] in (" ", "\t"):
+                                after_v += 1
+                            if after_v < length and text[after_v] == ";":
+                                val_end = _header_line_end(key_span_start, val_start)
+                            else:
+                                val_end = tok_end
+            else:
+                val_match = _ASSIGNMENT_VALUE_RE.match(text, val_start)
+                if val_match is not None:
+                    val_end = val_match.end()
         elif is_auth_header:
             q_pos = _prefixed_quote_pos(text, val_start) if (is_quoted_key or sep == "=") else val_start
             quote_match = _QUOTED_VALUE_RE.match(text, q_pos) if q_pos != -1 else None
@@ -1222,25 +1282,31 @@ def _redact_assignment_secrets(text: str, *, _depth: int = 0) -> str:
                     else:
                         val_end = tok_end
             else:
-                line_end = _line_end_for(val_start)
-                if val_start >= no_cookie_pair_until:
-                    if _has_cookie_pair(text, val_start, line_end):
-                        val_end = _header_line_end(key_span_start, val_start)
+                scope_end = _header_line_end(key_span_start, val_start)
+                if scope_end > no_cookie_pair_until:
+                    if _has_cookie_pair(text, val_start, scope_end):
+                        val_end = scope_end
                     else:
-                        no_cookie_pair_until = line_end
+                        no_cookie_pair_until = max(no_cookie_pair_until, scope_end)
 
         if val_end is None:
             pos = key_span_end
             continue
 
+        matched_any = True
         out.append(text[cursor:key_span_start])
         out.append(f"{rendered_prefix}[REDACTED]")
         cursor = val_end
         pos = cursor
     if cursor == 0:
-        return text
+        return text, matched_any
     out.append(text[cursor:])
-    return "".join(out)
+    return "".join(out), matched_any
+
+
+def _redact_assignment_secrets(text: str, *, _depth: int = 0) -> str:
+    """Single-pass string-boundary-aware O(N) assignment and header redactor."""
+    return _redact_assignment_secrets_with_flag(text, _depth=_depth)[0]
 
 
 def _redact_secrets(text: str) -> str:

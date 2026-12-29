@@ -12557,6 +12557,132 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         assert out_r9 == expected_r9, (raw_r9, out_r9, expected_r9)
         assert bridge_mod._redact_secrets(out_r9) == out_r9, (raw_r9, out_r9)
 
+    # R10-SEC-01, R10-B1, R10-B2/R10-SEC-02, R10-N1: Bracket-scoped Cookie prose safety,
+    # unquoted auth-scheme values on concrete secret keys, quoted embedded secret phrases
+    # followed by ':', and aligned _ASSIGNMENT_REDACTION_RE grammar.
+    r10_exact_cases = (
+        # R10-SEC-01: Bracket-scoped Cookie prose safety (no cross-bracket over-redaction)
+        ("[Cookie: clear cache] user=alice", "[Cookie: clear cache] user=alice"),
+        (
+            "[Cookie: sid=secret1; csrf=secret2] user=alice",
+            "[Cookie:[REDACTED]] user=alice",
+        ),
+        (
+            "[Cookie: x] [Cookie: y] [Cookie: a=b] user=alice",
+            "[Cookie: x] [Cookie: y] [Cookie:[REDACTED]] user=alice",
+        ),
+        # R10-B1: Unquoted auth-scheme values on concrete secret keys
+        (
+            '{"token": Bearer my_super_secret_token_12345, "ok": 1}',
+            '{"token":[REDACTED], "ok": 1}',
+        ),
+        (
+            "token: Bearer my_super_secret_token_12345",
+            "token:[REDACTED]",
+        ),
+        (
+            "X-Auth-Token: Bearer my_super_secret_token_12345; realm=TopSecret",
+            "X-Auth-Token:[REDACTED]",
+        ),
+        (
+            "X-Authorization-Token: Basic dXNlcjpwYXNz",
+            "X-Authorization-Token:[REDACTED]",
+        ),
+        (
+            "access_token: Bearer my_super_secret_token_12345",
+            "access_token:[REDACTED]",
+        ),
+        (
+            "bearer_token: Bearer my_super_secret_token_12345",
+            "bearer_token:[REDACTED]",
+        ),
+        (
+            "[token: Bearer my_super_secret_token_12345] next=ok",
+            "[token:[REDACTED]] next=ok",
+        ),
+        (
+            "api_token=Bearer my_super_secret_token_12345",
+            "api_token=[REDACTED]",
+        ),
+        (
+            "api_token=Bearer my_super_secret_token_12345 next=ok",
+            "api_token=[REDACTED] next=ok",
+        ),
+        (
+            "api_token=Basic dXNlcjpwYXNz",
+            "api_token=[REDACTED]",
+        ),
+        (
+            "api_token=Bearer shorttok; realm=TopSecret",
+            "api_token=[REDACTED]",
+        ),
+        (
+            'api_token=Digest username="admin", response="deadbeef"',
+            "api_token=[REDACTED]",
+        ),
+        (
+            "api_token=AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261229/us-east-1/s3/aws4_request, Signature=deadbeef",
+            "api_token=[REDACTED]",
+        ),
+        # R10-B2 / R10-SEC-02: Quoted strings containing embedded secret assignments/headers followed by ':'
+        (
+            'failed to parse "password=SuperSecret123": invalid syntax',
+            'failed to parse "password=[REDACTED]": invalid syntax',
+        ),
+        (
+            'error: "api_key=TopSecret999": invalid',
+            'error: "api_key=[REDACTED]": invalid',
+        ),
+        (
+            'error: "password: SuperSecret123": invalid',
+            'error: "password:[REDACTED]": invalid',
+        ),
+        (
+            'error: "Authorization: Basic dXNlcjpwYXNz": rejected',
+            'error: "Authorization:[REDACTED]": rejected',
+        ),
+        (
+            'error: "Cookie: sid=TopSecretSid999": rejected',
+            'error: "Cookie:[REDACTED]": rejected',
+        ),
+        (
+            'error: "token: Bearer my_super_secret_token_12345": rejected',
+            'error: "token:[REDACTED]": rejected',
+        ),
+        (
+            'msg "api_key=TopSecret999":',
+            'msg "api_key=[REDACTED]":',
+        ),
+        (
+            'msg "api_key=TopSecret999":\nnext line',
+            'msg "api_key=[REDACTED]":\nnext line',
+        ),
+        (
+            'Error "failed with password=TopSecret123": retrying',
+            'Error "failed with password=[REDACTED]": retrying',
+        ),
+        (
+            '{"Authorization: Basic dXNlcjpwYXNz": 1}',
+            '{"Authorization:[REDACTED]": 1}',
+        ),
+        (
+            r'error: "password=\"SuperSecret123\"": invalid',
+            'error: "password=[REDACTED]": invalid',
+        ),
+        (
+            'error: "a=b password=SuperSecret123": invalid',
+            'error: "a=b password=[REDACTED]": invalid',
+        ),
+        (
+            '{"db:password": "SuperSecret123"}',
+            '{"db:password":[REDACTED]}',
+        ),
+    )
+    for raw_r10, expected_r10 in r10_exact_cases:
+        out_r10 = bridge_mod._redact_secrets(raw_r10)
+        assert out_r10 == expected_r10, (raw_r10, out_r10, expected_r10)
+        assert bridge_mod._redact_secrets(out_r10) == out_r10, (raw_r10, out_r10)
+
     # Live double-redaction paths (R8-B1): handle_hook_payload (deny + turn_stop) and CLI _print_message -> _stderr_log.
     enforced_cfg = BridgeConfig(
         mode="shadow",
@@ -12682,6 +12808,14 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
     from pact_harness.adapters import _antigravity_config as ag_cfg_mod
 
     assert bridge_mod._ASSIGNMENT_REDACTION_RE is ag_cfg_mod._ASSIGNMENT_REDACTION_RE
+    for aligned_key_sample in (
+        '{"a=password": "secret"}',
+        '"""password""": "secret"',
+        '{"user\'s password": "secret"}',
+        'b"""password""": b"secret"',
+    ):
+        assert bridge_mod._ASSIGNMENT_REDACTION_RE.search(aligned_key_sample) is not None, aligned_key_sample
+    assert bridge_mod._ASSIGNMENT_REDACTION_RE.search('"password" == "secret"') is None
 
     for pathological, expected in (
         ("😀Authorization: Token a" + ("]" * 64000), "😀Authorization:[REDACTED]"),
@@ -12711,6 +12845,11 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         ('b"' * 32000, None),
         ('{"' + ("a" * 64000), None),
         ("[Authorization: Token " + ("a" * 64000), "[Authorization:[REDACTED]"),
+        (("[Cookie: x] =" * 4500) + "a=b", None),
+        (("[Cookie: x] " * 5000) + "a=b", None),
+        ("[Cookie: x " * 5000, None),
+        (("[Cookie: x " * 5000) + "]", None),
+        ('{"' + ("a=" * 32000) + '": 1}', None),
     ):
         t0 = time.perf_counter()
         out = bridge_mod._redact_secrets(pathological)
