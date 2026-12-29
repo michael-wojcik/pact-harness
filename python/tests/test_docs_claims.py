@@ -5350,9 +5350,10 @@ def test_pr65_part_b_release_automation_documentation_is_accepted_truth_with_lim
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
     assert "CHANGELOG.md:3" not in plan
     changelog_lines = _page("CHANGELOG.md").splitlines()
-    assert changelog_lines[2].startswith("## v0.13.0") and not changelog_lines[2].startswith("## v0.12.4")
+    assert changelog_lines[2].startswith("## v0.13.1") and not changelog_lines[2].startswith("## v0.12.4")
+    v0130_idx = next(i for i, line in enumerate(changelog_lines) if line.startswith("## v0.13.0"))
     v0124_idx = next(i for i, line in enumerate(changelog_lines) if line.startswith("## v0.12.4"))
-    v0130_section = _plain("\n".join(changelog_lines[2:v0124_idx])).lower()
+    v0130_section = _plain("\n".join(changelog_lines[v0130_idx:v0124_idx])).lower()
     for token in (
         "http.client.httpresponse.begin()",
         "16 mib (16,777,216 bytes, max_http_response_bytes)",
