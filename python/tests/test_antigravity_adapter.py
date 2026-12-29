@@ -12220,8 +12220,8 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
     assert "timeout=30" in bridge_mod._redact_secrets(long_cases[1])
     assert bridge_mod._redact_secrets("normal_key=keep_me timeout=30") == "normal_key=keep_me timeout=30"
 
-    # R4-B1 & R6-S1/N1: Non-secret English prose, equality comparisons, and unquoted
-    # authorization:/cookie: prose quotes stay 100% unaltered.
+    # R4-B1, R6-S1/N1, R7-S1/S3: Non-secret English prose, equality comparisons ('=='),
+    # Python prefixed non-secret values, and unquoted authorization:/cookie: prose quotes stay unaltered.
     for prose_case in (
         "Basic validation failed: run basic verification before committing.",
         "Denied: missing authorization: run pact_task_update before proceeding.",
@@ -12230,7 +12230,10 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         'Note: cookie: "click accept" to continue',
         'error="missing token": foo=bar',
         'error = "missing token": foo=bar',
+        "stderr=rb'missing token': foo=bar",
         '"password" == "SuperSecret999"',
+        'password == "SuperSecret999"',
+        "if password == expected_val: return True",
         "password:\nnormal_line",
     ):
         assert bridge_mod._redact_secrets(prose_case) == prose_case
@@ -12299,13 +12302,61 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
     for raw_r6, expected_r6 in r6_exact_cases:
         assert bridge_mod._redact_secrets(raw_r6) == expected_r6
 
-    for escaped_str_case in (
-        '{"error": "missing password: \\"", "api_key": "SuperSecret999"}',
-        '{"error": "missing password:\\\\", "api_key": "SuperSecret999"}',
-    ):
-        redacted_esc = bridge_mod._redact_secrets(escaped_str_case)
-        assert "SuperSecret999" not in redacted_esc, (escaped_str_case, redacted_esc)
-        assert '"api_key":[REDACTED]' in redacted_esc, (escaped_str_case, redacted_esc)
+    # R7-S1 & R7-S2: Python prefixed string literals (b'/r'/f'/u'/rb'/br'/fr'/rf'), contractions,
+    # and exact 1-level escaped-quote peeling for nested escaped JSON (\"...\" / \'...\').
+    r7_exact_cases = (
+        ("stderr=b'missing password:', token='SuperSecret999'", "stderr=b'missing password:', token=[REDACTED]"),
+        (
+            "{'err': b'missing password:', 'api_key': 'SuperSecret999'}",
+            "{'err': b'missing password:', 'api_key':[REDACTED]}",
+        ),
+        ("password=b'my secret pass'", "password=[REDACTED]"),
+        ("{'authorization': b'Basic dXNlcjpwYXNz'}", "{'authorization':[REDACTED]}"),
+        ("{'cookie': b'my_raw_cookie'}", "{'cookie':[REDACTED]}"),
+        ("users' token=SuperSecret999", "users' token=[REDACTED]"),
+        (
+            json.dumps({"raw": json.dumps({"a": 'missing password:"', "password": "SuperSecret"})}),
+            '{"raw": "{\\"a\\": \\"missing password:[REDACTED]\\", \\"password\\":[REDACTED]}"}',
+        ),
+        (
+            json.dumps({"raw": json.dumps({"a": 'hello "world"', "password": "SuperSecret"})}),
+            '{"raw": "{\\"a\\": \\"hello \\\\\\"world\\\\\\"\\", \\"password\\":[REDACTED]}"}',
+        ),
+        (
+            '{"raw": "{\\"authorization\\": \\"Basic dXNlcjpwYXNz\\", \\"keep\\": true}"}',
+            '{"raw": "{\\"authorization\\":[REDACTED], \\"keep\\": true}"}',
+        ),
+        (
+            '{"raw": "{\\"password\\": \\"my secret pass\\", \\"ok\\": 1}"}',
+            '{"raw": "{\\"password\\":[REDACTED], \\"ok\\": 1}"}',
+        ),
+        (
+            '{"raw": "{\\"cookie\\": \\"sid=SuperSecret999; theme=dark\\", \\"keep\\": true}"}',
+            '{"raw": "{\\"cookie\\":[REDACTED], \\"keep\\": true}"}',
+        ),
+        (
+            '{"raw": "{\\"error\\": \\"missing password:\\", \\"api_key\\": \\"SuperSecret999\\"}"}',
+            '{"raw": "{\\"error\\": \\"missing password:\\", \\"api_key\\":[REDACTED]}"}',
+        ),
+        (
+            "{'raw': '{\\'password\\': \\'my secret pass\\', \\'ok\\': 1}'}",
+            "{'raw': '{\\'password\\':[REDACTED], \\'ok\\': 1}'}",
+        ),
+        (
+            '{"raw": "{\\"password\\": \\"s\\", \\"keep\\": \\"a\\\\b\\"}"}',
+            '{"raw": "{\\"password\\":[REDACTED], \\"keep\\": \\"a\\\\b\\"}"}',
+        ),
+        (
+            '{"error": "missing password: \\"", "api_key": "SuperSecret999"}',
+            '{"error": "missing password:[REDACTED]", "api_key":[REDACTED]}',
+        ),
+        (
+            '{"error": "missing password:\\\\", "api_key": "SuperSecret999"}',
+            '{"error": "missing password:[REDACTED]", "api_key":[REDACTED]}',
+        ),
+    )
+    for raw_r7, expected_r7 in r7_exact_cases:
+        assert bridge_mod._redact_secrets(raw_r7) == expected_r7
 
     for standalone_esc_case in (
         'Error: \\" "db.password": "SuperSecret999"',
@@ -12317,12 +12368,6 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
             standalone_esc_case,
             redacted_standalone,
         )
-
-    nested_escaped_json = bridge_mod._redact_secrets(
-        '{"raw": "{\\"error\\": \\"missing password:\\", \\"api_key\\": \\"SuperSecret999\\"}"}'
-    )
-    assert "SuperSecret999" not in nested_escaped_json, nested_escaped_json
-    assert "[REDACTED]" in nested_escaped_json
 
     # R3-S1 & R4-B1/S1: Scheme-validated Authorization headers (including '}' and leading ']'),
     # name=value Cookie headers (including JSON braces), compound keys, private_key, and indented YAML.
@@ -12408,6 +12453,8 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         ("Cookie:'a=b' " * 32000, "redacted"),
         ("Cookie:'a' ; " * 32000, "Cookie:[REDACTED]"),
         ('{"a": "missing password:", ' * 2400, None),
+        (r'{"raw": "' + (r'\"password\": \"x\", ' * 3200) + '"}', "redacted"),
+        ("b'missing password:', " * 3000, None),
         ("Authorization: " + ("a " * 32000), None),
         ("password:\n  " * 5000, "redacted"),
         ('password="' + ("\\" * 64000) + "\n", "password=[REDACTED]\n"),
