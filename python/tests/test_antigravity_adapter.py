@@ -32934,46 +32934,27 @@ def test_roles_state_rejects_nonfinite_and_bool_until_updated_at_and_pinned_at(
 
 
 def test_v4912_wait_filler_gate_tier3_deny_and_turn_stop_untruncated(tmp_path: Path) -> None:
-    """C1 / D-01: Antigravity bridge inherits DENY_REASON_MAX_CHARS=8000 for Tier-3 deny and deny+turn_stop."""
-    import importlib.util
-
+    """C1 / D-01: Antigravity bridge inherits DENY_REASON_MAX_CHARS=8000 for live Tier-3 deny and deny+turn_stop."""
     assert DENY_REASON_MAX_CHARS == 8000
 
     harness_root = paths.find_harness_root()
     assert harness_root is not None, "must run inside the harness checkout"
     plugin_dir = paths.resolve_plugin_root(env={}, harness_root=harness_root)
     assert plugin_dir is not None and plugin_dir.is_dir(), "vendored submodule must be checked out"
+    assert (plugin_dir / "hooks" / "wait_filler_gate.py").is_file()
 
-    hook_path = plugin_dir / "hooks" / "wait_filler_gate.py"
-    assert hook_path.is_file(), f"missing vendored hook: {hook_path}"
-    spec = importlib.util.spec_from_file_location("_pact_v4912_wait_filler_gate_agy", hook_path)
-    assert spec is not None and spec.loader is not None
-    hook_mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(hook_mod)
-
-    # Use a realistic long checkout path so rendered length clears 4,800 chars.
-    arm_cmd = (
-        f'python3 "{plugin_dir / "hooks" / "pact_wait.py"}" '
-        "--team session-v4912-antigravity-long-workspace-id "
-        "--task TASK_ID --predicate handoff --deadline 900"
-    )
-    rendered = hook_mod._TIER3_REASON.format(count=3, total=3, command=arm_cmd)
-    assert len(rendered) > 4800, f"expected rendered Tier-3 denial > 4800 chars, got {len(rendered)}"
-
+    conv_id = "49120001-1111-4111-8111-000000000001"
+    team = f"session-{conv_id[:8]}"
+    proj_dir = tmp_path / "proj-v4912-tier3"
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    state_root = tmp_path / "state-v4912-tier3"
     cfg = BridgeConfig(
         mode="enforce",
         default_role="lead",
         plugin_root=plugin_dir,
-        state_root=tmp_path / "state-v4912-tier3",
+        state_root=state_root,
         python=sys.executable,
         warm_worker=False,
-    )
-    conv_id = "49120001-1111-4111-8111-000000000001"
-    frame = _base_frame(
-        "PreToolUse",
-        conversationId=conv_id,
-        rootConversationId=conv_id,
-        toolCall={"id": "tc-v4912", "name": "run_command", "args": {"CommandLine": "sleep 5"}},
     )
 
     tail_clauses = (
@@ -32985,20 +32966,58 @@ def test_v4912_wait_filler_gate_tier3_deny_and_turn_stop_untruncated(tmp_path: P
         "a reply or message arrives as its own turn",
     )
 
-    # 1. Plain enforced PreToolUse deny preserves full >4,800-char Tier-3 reason untruncated.
-    err_plain = io.StringIO()
-    res_plain = handle_hook_payload(
-        frame,
-        cfg,
-        evaluator=lambda _ev: (Directive.deny(rendered, rule="wait_filler_gate"),),
-        stderr=err_plain,
+    # 1. Unmocked real-seam pass: SessionStart + 3x PreToolUse(run_command, sleep 5)
+    #    through real handle_hook_payload -> evaluate_event -> vendored wait_filler_gate.py
+    #    -> decode_hook_output -> antigravity_bridge (NO evaluator stub).
+    ss_frame = _base_frame(
+        "SessionStart",
+        conversationId=conv_id,
+        rootConversationId=conv_id,
+        workspacePaths=[str(proj_dir)],
+        transcriptPath=str(proj_dir / "transcript.jsonl"),
+        cwd=str(proj_dir),
     )
-    assert set(res_plain) == {"decision", "reason"}
-    assert res_plain["decision"] == "deny"
-    assert res_plain["reason"] == rendered
-    assert "[text truncated;" not in res_plain["reason"]
+    handle_hook_payload(ss_frame, cfg, stderr=io.StringIO())
+    # wait_identity requires the team's live task directory to emit the lead PACT-WAIT-OUTLET arm command.
+    (state_root / "tasks" / team).mkdir(parents=True, exist_ok=True)
+
+    res_live: dict[str, Any] = {}
+    for attempt in range(1, 4):
+        live_frame = _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            rootConversationId=conv_id,
+            workspacePaths=[str(proj_dir)],
+            transcriptPath=str(proj_dir / "transcript.jsonl"),
+            cwd=str(proj_dir),
+            toolCall={
+                "id": f"tc-v4912-{attempt}",
+                "name": "run_command",
+                "args": {"CommandLine": "sleep 5"},
+            },
+        )
+        res_live = handle_hook_payload(live_frame, cfg, stderr=io.StringIO())
+
+    assert set(res_live) == {"decision", "reason"}
+    assert res_live["decision"] == "deny"
+    rendered = res_live["reason"]
+    assert len(rendered) > 4000, f"expected live Tier-3 denial > 4000 chars, got {len(rendered)}"
+    assert len(rendered) < DENY_REASON_MAX_CHARS
+    assert "[text truncated;" not in rendered
+    assert "FILLER-LOCK:" in rendered
+    assert "PACT-WAIT-OUTLET:" in rendered
     for clause in tail_clauses:
-        assert clause in res_plain["reason"], f"missing tail clause {clause!r} in plain deny"
+        assert clause in rendered, f"missing tail clause {clause!r} in live unmocked deny"
+
+    frame = _base_frame(
+        "PreToolUse",
+        conversationId=conv_id,
+        rootConversationId=conv_id,
+        workspacePaths=[str(proj_dir)],
+        transcriptPath=str(proj_dir / "transcript.jsonl"),
+        cwd=str(proj_dir),
+        toolCall={"id": "tc-v4912-synth", "name": "run_command", "args": {"CommandLine": "sleep 5"}},
+    )
 
     # 2. Combined enforced deny + enforced turn_stop appends guidance without truncating Tier-3 tail.
     err_combo = io.StringIO()
@@ -33020,7 +33039,18 @@ def test_v4912_wait_filler_gate_tier3_deny_and_turn_stop_untruncated(tmp_path: P
     for clause in tail_clauses:
         assert clause in res_combo["reason"], f"missing tail clause {clause!r} in deny+turn_stop"
 
-    # 3. Over-cap boundary (>8,000 chars) still enforces head truncation cleanly.
+    # 3. Exact cap boundary (8,000 chars) passes untruncated; over-cap (8,001 chars) head-truncates cleanly.
+    exact_reason = "E" * DENY_REASON_MAX_CHARS
+    res_exact = handle_hook_payload(
+        frame,
+        cfg,
+        evaluator=lambda _ev: (Directive.deny(exact_reason, rule="wait_filler_gate"),),
+        stderr=io.StringIO(),
+    )
+    assert res_exact["decision"] == "deny"
+    assert res_exact["reason"] == exact_reason
+    assert "[text truncated;" not in res_exact["reason"]
+
     over_reason = "T" * (DENY_REASON_MAX_CHARS + 1)
     res_over = handle_hook_payload(
         frame,

@@ -499,6 +499,22 @@ export async function registerPactAgent(ctx, settings, logger, deps = {}) {
     isConcurrencySafe: () => false,
     timeoutMs: settings.timeoutMs,
     execute: async (args, exec) => {
+      if (args !== undefined && args !== null && (typeof args !== 'object' || Array.isArray(args))) {
+        throw new Error('pact_agent: arguments must be a plain object');
+      }
+      if (args) {
+        const allowedKeys = new Set(['subagent_type', 'prompt', 'name', 'description']);
+        const disallowed = Object.keys(args)
+          .filter((key) => !allowedKeys.has(key))
+          .sort();
+        if (disallowed.length > 0) {
+          throw new Error(
+            'pact_agent does not accept unknown parameter(s): ' +
+            disallowed.join(', ') +
+            '; omit run_in_background on DSH',
+          );
+        }
+      }
       const persona = String(args && args.subagent_type ? args.subagent_type : '').trim();
       if (!persona) throw new Error('pact_agent: subagent_type is required');
       if (!exec || !exec.agent) throw new Error('pact_agent: no calling agent to parent the child');

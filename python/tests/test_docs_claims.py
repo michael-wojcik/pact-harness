@@ -4690,13 +4690,13 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
     assert _current_p8_collected() >= 2436
     assert "P8_COLLECTED = 1849" not in _page("python/tests/test_docs_evidence_ledger.py")
 
-    # Current measured identities: the landed evidence version-label derivation fix changed receipts.py, boundaries.py and test_parity_evidence.py; test_parity_boundaries.py is a refreshed current-tree pin after the real-installed-host evidence lane split; the other four retain their prior pinned identities.
+    # Current measured identities: the landed evidence version-label derivation fix changed receipts.py, boundaries.py and test_parity_evidence.py; test_parity_boundaries.py is a refreshed current-tree pin after the real-installed-host evidence lane split; the v4.9.12 absorption refreshed adapters/dsh/index.js (DSH_NAMING_NOTES + pact_agent runtime unknown-key allowlist) and python/tests/test_parity_evidence.py; the remaining files retain their prior pinned identities.
     expected_sources = {
         "tools/parity_evidence/archive.py": (27486, 549, "0dc65b68288854d800d3e9d13ca0c3e7a421e1a3da56cf55a1a11f86d75da6ce"),
         "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "tools/parity_evidence/boundaries.py": (153733, 1816, "f80f8428690f022ffdff168ce8d457be49f3ceba2eac7306391600250a6c8146"),
-        "adapters/dsh/index.js": (158017, 3562, "e1453dab57184001ea4390b43b9b11b194b61238e02215bf810fea40f131e8d7"),
+        "adapters/dsh/index.js": (158665, 3578, "8ee58604f6a683ba1d82017e452fc41085ad3fa25ab984abcb464f05ce9fec4d"),
         "adapters/dsh/lib/state_paths.js": (31449, 693, "17d4ed6e26fe04bd112f1e7f0cc38c1a22fd764e051b76646e79c6be25ce941b"),
         "python/tests/test_parity_evidence.py": (314253, 5445, "693ff46f6cbce00b81d283fdc1c7ad6ff8c99c641e08ed969a228da0b10a384d"),
         "python/tests/test_parity_boundaries.py": (39878, 603, "7537a5be0bacebea7d207d1fb3006004814abd6ab8a31853c1e8493def323619"),
@@ -4804,12 +4804,12 @@ def test_round37_probe_fork_portability_truth_is_bounded():
         assert _missing(surface, living_facts) == [], label
     assert _current_p8_collected() >= 2436
     assert "P8_COLLECTED = 1852" not in _page("python/tests/test_docs_evidence_ledger.py")
-    # Actual candidate file identities: probe_fork.py retains its accepted Round-37 identity, test_parity_boundaries.py is a refreshed current-tree pin after the real-installed-host evidence lane split, receipts.py reflects the later accepted evidence version-label derivation fix, and index.js retains its current landed identity.
+    # Actual candidate file identities: probe_fork.py retains its accepted Round-37 identity, test_parity_boundaries.py is a refreshed current-tree pin after the real-installed-host evidence lane split, receipts.py reflects the later accepted evidence version-label derivation fix, and adapters/dsh/index.js is a refreshed current-tree pin after the v4.9.12 absorption (DSH_NAMING_NOTES + pact_agent runtime unknown-key allowlist).
     expected_sources = {
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "python/tests/test_parity_boundaries.py": (39878, 603, "7537a5be0bacebea7d207d1fb3006004814abd6ab8a31853c1e8493def323619"),
         "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
-        "adapters/dsh/index.js": (158017, 3562, "e1453dab57184001ea4390b43b9b11b194b61238e02215bf810fea40f131e8d7"),
+        "adapters/dsh/index.js": (158665, 3578, "8ee58604f6a683ba1d82017e452fc41085ad3fa25ab984abcb464f05ce9fec4d"),
     }
     for path, (size, lines, digest) in expected_sources.items():
         source = _page(path)
@@ -4937,11 +4937,11 @@ def test_round38_native_tmp_fixture_portability_truth_is_bounded():
         assert _missing(surface, living_facts) == [], label
     assert _current_p8_collected() >= 2436
     assert "P8_COLLECTED = 1852" not in _page("python/tests/test_docs_evidence_ledger.py")
-    # Only the accepted test fixture changed in Round-38; the later accepted evidence version-label derivation fix updated receipts.py, while the production adapters/guard and probe_fork.py retain their measured identities.
+    # Only the accepted test fixture changed in Round-38; the later accepted evidence version-label derivation fix updated receipts.py, the v4.9.12 absorption refreshed adapters/dsh/index.js (DSH_NAMING_NOTES + pact_agent runtime unknown-key allowlist), and the guard module/test fixture and probe_fork.py retain their measured identities.
     expected_sources = {
         "adapters/dsh/test/project_memory_guard.test.js": (192773, 2980, "2377bcbac9dfb8196589d8278f3a04e709e1da2f978afe2e6c90ae1cf6bde659"),
         "adapters/dsh/lib/project-memory-guard.js": (103699, 2012, "b542d84d4f0929be42b31abc69b43fc10c75e3d0e7050a231714b88abe7ee6a2"),
-        "adapters/dsh/index.js": (158017, 3562, "e1453dab57184001ea4390b43b9b11b194b61238e02215bf810fea40f131e8d7"),
+        "adapters/dsh/index.js": (158665, 3578, "8ee58604f6a683ba1d82017e452fc41085ad3fa25ab984abcb464f05ce9fec4d"),
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
     }

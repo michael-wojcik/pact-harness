@@ -78,13 +78,15 @@ function scrubbedEnv(extra = {}) {
   return { ...env, ...extra };
 }
 
-function makeWorker(stateRoot) {
+function makeWorker(stateRoot, homeDir) {
   return new HarnessWorker({
     python: TEST_PYTHON,
     pluginRoot,
     stateRoot,
     env: scrubbedEnv({
+      HOME: homeDir,
       PYTHONPATH: pythonRoot,
+      PYTHONDONTWRITEBYTECODE: '1',
       PACT_DISPATCH_VARIETY_MODE: 'deny',
     }),
     timeoutMs: 60000,
@@ -106,14 +108,18 @@ function shortTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-function makeFixture(t, prefix = 'pact-v4912') {
+function makeFixture(t, prefix = 'pact-v4912', { autoCleanup = true } = {}) {
   const stateRoot = shortTempDir(prefix + '-');
   const projectDir = shortTempDir(prefix + '-p-');
-  t.after(() => {
+  const homeDir = shortTempDir(prefix + '-h-');
+  fs.chmodSync(homeDir, 0o700);
+  const cleanup = () => {
     fs.rmSync(stateRoot, { recursive: true, force: true });
     fs.rmSync(projectDir, { recursive: true, force: true });
-  });
-  return { stateRoot, projectDir };
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  };
+  if (autoCleanup) t.after(cleanup);
+  return { stateRoot, projectDir, homeDir, cleanup };
 }
 
 function seedTeamConfig(stateRoot, { teamName = TEAM, leadSessionId = LEAD_UUID } = {}) {
@@ -210,9 +216,16 @@ function leadAgentFor(projectDir) {
 }
 
 function wireWithWorker(t, prefix, configOverrides = {}) {
-  const fx = makeFixture(t, prefix);
-  const worker = makeWorker(fx.stateRoot);
-  t.after(() => worker.stop());
+  const fx = makeFixture(t, prefix, { autoCleanup: false });
+  const worker = makeWorker(fx.stateRoot, fx.homeDir);
+  // node:test executes t.after hooks FIFO; stop the live worker before removing stateRoot.
+  t.after(async () => {
+    try {
+      await worker.stop();
+    } finally {
+      fx.cleanup();
+    }
+  });
 
   seedTeamConfig(fx.stateRoot);
   writePersistedContext(fx.stateRoot, fx.projectDir);
@@ -298,6 +311,33 @@ test('D-06: pact_agent stays fail-closed without run_in_background and DSH_NAMIN
   );
   assert.deepEqual(spawned, { name: 'architect', child_id: 'child-v4912' });
   assert.equal(activations.length, 1);
+
+  // Runtime defense-in-depth (SEC-03): direct execute() with run_in_background or
+  // any unknown key rejects fail-closed before touching subagents.startActivation.
+  await assert.rejects(
+    () => definition.execute(
+      {
+        subagent_type: 'pact-preparer',
+        prompt: 'hi',
+        name: 'p1',
+        run_in_background: false,
+      },
+      { agent: leadAgentFor(fx.projectDir), signal: 'sig' },
+    ),
+    /pact_agent does not accept unknown parameter\(s\): run_in_background; omit run_in_background on DSH/,
+  );
+  await assert.rejects(
+    () => definition.execute(
+      {
+        subagent_type: 'pact-preparer',
+        prompt: 'hi',
+        extra_flag: true,
+      },
+      { agent: leadAgentFor(fx.projectDir), signal: 'sig' },
+    ),
+    /pact_agent does not accept unknown parameter\(s\): extra_flag; omit run_in_background on DSH/,
+  );
+  assert.equal(activations.length, 1, 'rejected execute() calls must not start subagent activations');
 
   // DSH_NAMING_NOTES appended to the orchestrator persona explicitly documents
   // omitting run_in_background per upstream PACT v4.9.12's schema rule.
@@ -439,7 +479,93 @@ test(
   },
 );
 
-test('D-13: vendored v4.9.12 review_scratch.py --help and sweep --dry-run honor parent permissions', (t) => {
+test(
+  'D-10 (fan-out): 2-task completion fan-out in task_lifecycle_gate cleanly hits CONTEXT_MAX_CHARS=8000 with truncation marker',
+  { skip: !engineAvailable() },
+  async (t) => {
+    const { fx, ctx, envelopes, lead } = wireWithWorker(t, 'pact-v4912-d10-fan');
+    const tasksDir = path.join(fx.stateRoot, 'tasks', TEAM);
+    fs.mkdirSync(tasksDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tasksDir, 'task-blocker.json'),
+      JSON.stringify({
+        id: 'task-blocker',
+        subject: 'ARCH: unblock two code tasks',
+        description: 'Blocker task',
+        status: 'in_progress',
+        owner: OWNER,
+        blockedBy: [],
+        blocks: ['task-fan-1', 'task-fan-2'],
+        metadata: {},
+      }),
+    );
+    for (const id of ['task-fan-1', 'task-fan-2']) {
+      fs.writeFileSync(
+        path.join(tasksDir, `${id}.json`),
+        JSON.stringify({
+          id,
+          subject: `CODE: fan-out leg ${id}`,
+          description: `Dependent task ${id}`,
+          status: 'pending',
+          owner: OWNER,
+          blockedBy: ['task-blocker'],
+          blocks: [],
+          metadata: {},
+        }),
+      );
+    }
+
+    const exec = {
+      callId: 'call-fanout-complete-1',
+      name: 'team_task_update',
+      arguments: {
+        task_id: 'task-blocker',
+        expected_revision: 1,
+        action: 'complete',
+      },
+      agent: lead,
+    };
+    const result = {
+      isError: false,
+      value: {
+        id: 'task-blocker',
+        revision: 2,
+        subject: 'ARCH: unblock two code tasks',
+        description: 'Blocker task',
+        status: 'completed',
+        owner: OWNER,
+        blockedBy: [],
+        blocks: ['task-fan-1', 'task-fan-2'],
+        writeScopes: [],
+        ready: false,
+        writeScopeWarnings: [],
+      },
+    };
+
+    const [outcome] = await ctx.emit('tools/post-execute', exec, result, async () => ALLOW);
+    // Completing a task emits both mirrored task.completed and tool.post envelopes.
+    assert.equal(envelopes.length, 2);
+    assert.equal(outcome?.kind, 'accept');
+    assert.ok(Array.isArray(outcome.additionalContexts));
+    assert.ok(outcome.additionalContexts.length >= 1);
+
+    const texts = outcome.additionalContexts.map((msg) => msg.content[0].text);
+    const advisory = texts.find((text) => text.includes('PACT task_lifecycle_gate: blocker completed'));
+    assert.ok(
+      advisory,
+      'expected task_lifecycle_gate E3 fan-out advisory in tools/post-execute additionalContexts',
+    );
+    assert.match(advisory, /--task task-fan-1/);
+    assert.match(advisory, /--task task-fan-2/);
+    assert.match(advisory, /--predicate handoff/);
+    assert.ok(
+      advisory.includes('[text truncated; showing first 8000 characters]'),
+      `expected 2-task fan-out (~8,300 chars) to hit CONTEXT_MAX_CHARS=8000 cleanly, got length ${advisory.length}`,
+    );
+  },
+);
+
+test('D-13: vendored v4.9.12 review_scratch.py --help and sweep --dry-run honor parent permissions and session tags', (t) => {
   assert.ok(
     fs.existsSync(reviewScratchScript),
     `expected vendored review_scratch.py at ${reviewScratchScript}`,
@@ -451,7 +577,7 @@ test('D-13: vendored v4.9.12 review_scratch.py --help and sweep --dry-run honor 
 
   const homeDir = path.join(outerDir, 'home');
   fs.mkdirSync(homeDir, { mode: 0o700 });
-  const env = scrubbedEnv({ HOME: homeDir });
+  const env = scrubbedEnv({ HOME: homeDir, PYTHONDONTWRITEBYTECODE: '1' });
 
   // 1. --help exits 0 and documents the v4.9.12 subcommand surface including sweep.
   const help = runReviewScratch(['--help'], env);
@@ -476,6 +602,46 @@ test('D-13: vendored v4.9.12 review_scratch.py --help and sweep --dry-run honor 
     failed: [],
     dry_run: true,
   });
+
+  // 2b. Invalid --session tags are refused with exit 1 (strict 8 lowercase hex rule).
+  for (const badSession of ['test-s1', '', '../bad', 'UPPER', 'bad/tag']) {
+    const bad = runReviewScratch(
+      ['sweep', '--dry-run', '--session', badSession, '--parent', privateParent],
+      env,
+    );
+    assert.equal(
+      bad.status,
+      1,
+      `expected exit 1 for invalid sweep --session ${JSON.stringify(badSession)}, got ${bad.status}: ${bad.stderr}`,
+    );
+    assert.match(bad.stderr, /sweep --session must be exactly 8 lowercase hex characters/);
+  }
+
+  // 2c. Seeded pact-review-<8hex> fixtures in private 0700 parent: own session and
+  //     live foreign session are inspected, reported in JSON, and left untouched under --dry-run.
+  const ownRoot = path.join(privateParent, 'pact-review-3f2a9c1e');
+  fs.mkdirSync(ownRoot, { mode: 0o700 });
+  fs.writeFileSync(path.join(ownRoot, '.pact-review-session'), '3f2a9c1e\n');
+  const foreignRoot = path.join(privateParent, 'pact-review-deadbeef');
+  fs.mkdirSync(foreignRoot, { mode: 0o700 });
+  fs.writeFileSync(path.join(foreignRoot, '.pact-review-session'), 'deadbeef\n');
+
+  const seededDryRun = runReviewScratch(
+    ['sweep', '--dry-run', '--session', '3f2a9c1e', '--parent', privateParent],
+    env,
+  );
+  assert.equal(seededDryRun.status, 0, `seeded sweep --dry-run failed: ${seededDryRun.stderr}`);
+  const seededPayload = JSON.parse(seededDryRun.stdout.trim());
+  assert.equal(seededPayload.dry_run, true);
+  assert.deepEqual(seededPayload.swept, []);
+  assert.deepEqual(seededPayload.failed, []);
+  const skippedByBase = new Map(
+    seededPayload.skipped.map((entry) => [path.basename(entry.path), entry.reason]),
+  );
+  assert.equal(skippedByBase.get('pact-review-3f2a9c1e'), 'own session');
+  assert.match(skippedByBase.get('pact-review-deadbeef') ?? '', /^live:/);
+  assert.equal(fs.existsSync(ownRoot), true, 'dry-run must preserve own session dir');
+  assert.equal(fs.existsSync(foreignRoot), true, 'dry-run must preserve foreign session dir');
 
   // 3. A group/world-writable non-sticky parent is refused (exit 2), while adding
   //    the sticky bit (01777, matching /tmp) passes safely.

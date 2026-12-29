@@ -19463,4 +19463,4 @@ def test_v4912_review_scratch_unbundled_and_skill_split_invariants(tmp_path: Pat
             if scope_label == "workspace":
                 assert "Portable workspace note" in skill_text, cmd
             if cmd == "pact-wrap-up":
-                assert "sweep" in active_body, scope_label
+                assert f'{expected_script_ref}" sweep' in active_body, scope_label
