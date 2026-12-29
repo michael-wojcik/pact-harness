@@ -24,9 +24,13 @@ MAX_DEFERRED_REASON_CHARS = 8000
 MAX_STATE_BYTES = 256 * 1024
 MAX_DEFERRED_JSON_BYTES = 64 * 1024
 
-_G66_TRUNCATION_MARKER = f"\n[text truncated; showing first {MAX_DEFERRED_REASON_CHARS} characters]"
+_TRUNCATION_MARKER_RE = re.compile(r"\n\[text truncated; showing first (\d+) characters\]\Z")
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+# Align with runtime/decode.py G-63 targeted bidi/zero-width set: preserve
+# ZWNJ (U+200C) and ZWJ (U+200D) for Arabic/Indic shaping and ZWJ emoji.
 _TARGETED_FORMAT_CONTROLS = frozenset(
-    "\u200b\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067\u2068\u2069\ufeff"
+    "\u200b\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067\u2068\u2069\ufeff"
 )
 
 
@@ -582,7 +586,7 @@ def _validate_state(value: dict[str, Any]) -> None:
     if (
         not isinstance(value["deferred"], list)
         or len(value["deferred"]) > 16
-        or any(not isinstance(item, str) or len(item) > MAX_DEFERRED_REASON_CHARS for item in value["deferred"])
+        or any(not _valid_deferred_item(item) for item in value["deferred"])
     ):
         raise ValueError("deferred refusal list is invalid")
 
@@ -625,9 +629,30 @@ def _agent_id_from_result(output: Any) -> str | None:
     return match.group(1) if match else None
 
 
+def _format_truncation_marker(count: int) -> str:
+    return f"\n[text truncated; showing first {count} characters]"
+
+
+def _split_truncation_marker(value: str) -> tuple[str, int | None]:
+    match = _TRUNCATION_MARKER_RE.search(value)
+    if match is None:
+        return value, None
+    return value[: match.start()], int(match.group(1))
+
+
+def _valid_deferred_item(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    head, marker_count = _split_truncation_marker(value)
+    if marker_count is not None:
+        return len(head) <= MAX_DEFERRED_REASON_CHARS and marker_count == len(head)
+    return len(value) <= MAX_DEFERRED_REASON_CHARS
+
+
 def _sanitize_deferred_text(value: str) -> str:
+    cleaned = _ANSI_CSI_RE.sub("", _ANSI_OSC_RE.sub("", value))
     out: list[str] = []
-    for character in value:
+    for character in cleaned:
         code = ord(character)
         if character in ("\n", "\t"):
             out.append(character)
@@ -646,12 +671,18 @@ def _bound_deferred_reason(reason: str) -> str:
     clean = _sanitize_deferred_text(reason).strip()
     if not clean:
         return ""
+    head, marker_count = _split_truncation_marker(clean)
+    if marker_count is not None:
+        if len(head) <= MAX_DEFERRED_REASON_CHARS:
+            if marker_count == len(head):
+                return clean
+            return f"{head}{_format_truncation_marker(len(head))}"
+        trimmed = head[:MAX_DEFERRED_REASON_CHARS]
+        return f"{trimmed}{_format_truncation_marker(len(trimmed))}"
     if len(clean) <= MAX_DEFERRED_REASON_CHARS:
         return clean
-    if clean.endswith(_G66_TRUNCATION_MARKER):
-        head_budget = MAX_DEFERRED_REASON_CHARS - len(_G66_TRUNCATION_MARKER)
-        return f"{clean[:head_budget]}{_G66_TRUNCATION_MARKER}"
-    return clean[:MAX_DEFERRED_REASON_CHARS]
+    trimmed = clean[:MAX_DEFERRED_REASON_CHARS]
+    return f"{trimmed}{_format_truncation_marker(len(trimmed))}"
 
 
 def _json_byte_length(value: Any) -> int:
@@ -664,21 +695,28 @@ def _json_byte_length(value: Any) -> int:
 def _fit_deferred_item(value: str, max_json_bytes: int) -> str:
     if _json_byte_length([value]) <= max_json_bytes:
         return value
-    marker = _G66_TRUNCATION_MARKER if value.endswith(_G66_TRUNCATION_MARKER) else ""
-    body = value[: -len(marker)] if marker else value
-    if marker and _json_byte_length([marker]) > max_json_bytes:
-        marker = ""
-        body = value
+    body, _ = _split_truncation_marker(value)
+    if _json_byte_length([_format_truncation_marker(0)]) > max_json_bytes:
+        # Artificially tiny byte budget: fall back to bare head without marker.
+        low = 0
+        high = len(body)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if _json_byte_length([body[:mid]]) <= max_json_bytes:
+                low = mid
+            else:
+                high = mid - 1
+        return body[:low]
     low = 0
     high = len(body)
     while low < high:
         mid = (low + high + 1) // 2
-        candidate = f"{body[:mid]}{marker}"
+        candidate = f"{body[:mid]}{_format_truncation_marker(mid)}"
         if _json_byte_length([candidate]) <= max_json_bytes:
             low = mid
         else:
             high = mid - 1
-    return f"{body[:low]}{marker}"
+    return f"{body[:low]}{_format_truncation_marker(low)}"
 
 
 def _digest(value: str) -> str:

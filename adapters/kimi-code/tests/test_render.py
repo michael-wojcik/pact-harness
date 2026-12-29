@@ -1,12 +1,18 @@
 from __future__ import annotations
 
-import importlib.util
 import json
+import os
 import re
+import subprocess
+import sys
+import tempfile
+import time
 import unittest
+from pathlib import Path
 
 from support import PLUGIN_ROOT, evaluation_response, fixture_payloads
 
+from pact_kimi.identity import IdentityStore, MAX_DEFERRED_REASON_CHARS
 from pact_kimi.render import (
     MAX_REFUSAL_CHARS,
     TRUNCATION_MARKER,
@@ -112,51 +118,253 @@ class RenderTest(unittest.TestCase):
         shadow = render_success(self.pre, response, mode="shadow")
         self.assertEqual(shadow.output["systemMessage"], f"PACT would refuse (shadow): {marked}")
 
-        dirty = "head\x00\x07\x1b\x7f\x80\x9f\u200b\u200c\u200d\u200e\u200f\u202a\u202e\u2060\u2066\u2069\ufeff\ud800\udfff\n\ttail"
+        dirty = (
+            "\x1b]0;window title\x07\x1b[31mhead\x1b[0m"
+            "\x00\x07\x1b\x7f\x80\x9f\u200b\u200e\u200f\u202a\u202e\u2060\u2066\u2069\ufeff"
+            "\ud800\udfff\n\t👨\u200d👩\u200d👧 می\u200cخواهم \x1b]8;;https://example.test\x1b\\tail\x1b]8;;\x1b\\"
+        )
+        expected_clean = "head\ufffd\ufffd\n\t👨\u200d👩\u200d👧 می\u200cخواهم tail"
         dirty_res = render_success(
             self.pre,
             evaluation_response([{"kind": "deny", "reason": dirty, "rule": "test_gate"}]),
             mode="enforce",
         )
-        self.assertEqual(dirty_res.stderr, "head\ufffd\ufffd\n\ttail")
-        self.assertEqual(dirty_res.output["hookSpecificOutput"]["permissionDecisionReason"], "head\ufffd\ufffd\n\ttail")
+        self.assertEqual(dirty_res.stderr, expected_clean)
+        self.assertEqual(dirty_res.output["hookSpecificOutput"]["permissionDecisionReason"], expected_clean)
+        self.assertNotIn("[31m", dirty_res.stderr)
+        self.assertNotIn("window title", dirty_res.stderr)
         dirty_res.stderr.encode("utf-8")
 
-    def test_real_vendored_wait_filler_gate_tier3_reason_renders_untruncated(self) -> None:
-        plugin_root = PLUGIN_ROOT.parents[1] / "vendor" / "pact-plugin" / "pact-plugin"
-        hook_path = plugin_root / "hooks" / "wait_filler_gate.py"
-        self.assertTrue(hook_path.is_file(), hook_path)
-        spec = importlib.util.spec_from_file_location("_pact_kimi_v4912_wait_filler_gate", hook_path)
-        self.assertIsNotNone(spec)
-        self.assertIsNotNone(spec.loader)
-        hook_mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(hook_mod)
+        # ANSI CSI/OSC stripping also protects host-local local_issue and failure_result surfaces.
+        local_res = render_success(self.pre, evaluation_response(), mode="enforce", local_issue="\x1b[31mhost err\x1b[0m\x1b]0;t\x07")
+        self.assertEqual(local_res.stderr, "PACT identity refusal: host err")
+        fail_res = failure_result(self.pre, mode="enforce", reason="\x1b[1;31mboom\x1b[0m\x1b]2;x\x1b\\")
+        self.assertEqual(fail_res.stderr, "PACT host failure: boom")
 
-        arm_cmd = (
-            f'python3 "{plugin_root / "hooks" / "pact_wait.py"}" '
-            "--team session-kimi-v4912 --task TASK_ID --predicate handoff --deadline 900"
-        )
-        rendered = hook_mod._TIER3_REASON.format(count=3, total=3, command=arm_cmd)
-        self.assertGreater(len(rendered), 4000)
-        self.assertLess(len(rendered), MAX_REFUSAL_CHARS)
+    def test_dynamic_truncation_markers_pass_through_and_remark_accurately(self) -> None:
+        # 1. Dynamic marker from IdentityStore (e.g., 5,456 astral emoji) passes through verbatim.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "s"
+            state.mkdir(mode=0o700)
+            state.chmod(0o700)
+            with IdentityStore(state) as store:
+                store.defer(self.pre, ["😀" * MAX_DEFERRED_REASON_CHARS])
+                stored = store.deferred(self.pre)
+        self.assertEqual(len(stored), 1)
+        stored_item = stored[0]
+        self.assertRegex(stored_item, r"\n\[text truncated; showing first \d+ characters\]\Z")
+        self.assertNotIn(TRUNCATION_MARKER, stored_item)
 
-        response = evaluation_response([{"kind": "deny", "reason": rendered, "rule": "wait_filler_gate"}])
-        enforced = render_success(self.pre, response, mode="enforce")
+        enforced = render_success(self.pre, evaluation_response(), mode="enforce", deferred=[stored_item])
         self.assertEqual(enforced.exit_code, 2)
-        self.assertEqual(enforced.stderr, rendered)
-        self.assertNotIn("[text truncated;", enforced.stderr)
-        shadow = render_success(self.pre, response, mode="shadow")
+        self.assertEqual(enforced.stderr, f"PACT deferred refusal: {stored_item}")
+        self.assertEqual(enforced.stderr.count("[text truncated;"), 1)
+        shadow = render_success(self.pre, evaluation_response(), mode="shadow", deferred=[stored_item])
         self.assertEqual(shadow.exit_code, 0)
-        self.assertEqual(shadow.output["systemMessage"], f"PACT would refuse (shadow): {rendered}")
-        for clause in (
-            "schedule_wakeup",
-            "never delivery evidence",
-            "CronCreate",
-            "something only YOU can write",
-            "anything else (a user reply, a message)",
-        ):
-            self.assertIn(clause, enforced.stderr)
-            self.assertIn(clause, shadow.output["systemMessage"])
+        self.assertEqual(shadow.output["systemMessage"], f"PACT deferred refusal (shadow): {stored_item}")
+
+        # 2. Pre-marked over-cap refusal strips prior marker and re-marks accurately at 8,000.
+        over_marked = ("q" * 9000) + "\n[text truncated; showing first 9000 characters]"
+        re_marked = render_success(
+            self.pre,
+            evaluation_response([{"kind": "deny", "reason": over_marked, "rule": "test_gate"}]),
+            mode="enforce",
+        )
+        self.assertEqual(re_marked.stderr, ("q" * MAX_REFUSAL_CHARS) + TRUNCATION_MARKER)
+        self.assertEqual(re_marked.stderr.count("[text truncated;"), 1)
+
+        # 3. Unmarked 10,000 ASCII emits accurate 8,000-char marker.
+        unmarked = render_success(
+            self.pre,
+            evaluation_response([{"kind": "deny", "reason": "x" * 10000, "rule": "test_gate"}]),
+            mode="enforce",
+        )
+        self.assertEqual(unmarked.stderr, ("x" * MAX_REFUSAL_CHARS) + TRUNCATION_MARKER)
+
+    def test_real_vendored_wait_filler_gate_tier3_reason_renders_untruncated(self) -> None:
+        repo_root = PLUGIN_ROOT.parents[1]
+        plugin_root = repo_root / "vendor" / "pact-plugin" / "pact-plugin"
+        python_src = repo_root / "python" / "src"
+        entrypoint = PLUGIN_ROOT / "hooks" / "pact_kimi_hook.py"
+        self.assertTrue((plugin_root / "hooks" / "wait_filler_gate.py").is_file())
+        self.assertTrue(entrypoint.is_file())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            root.chmod(0o700)
+            state = root / "s"
+            state.mkdir(mode=0o700)
+            state.chmod(0o700)
+            work = root / "w"
+            work.mkdir(mode=0o700)
+            sock = state / "w.sock"
+            session_id = "session_451ca365-499c-4cc3-924d-862209213d3a"
+
+            env = os.environ.copy()
+            env.update(
+                {
+                    "HOME": str(root),
+                    "PACT_PYTHON": sys.executable,
+                    "PACT_PLUGIN_ROOT": str(plugin_root),
+                    "PACT_HOME": str(state),
+                    "CLAUDE_CONFIG_DIR": str(state),
+                    "PACT_KIMI_SOCKET": str(sock),
+                    "PACT_KIMI_MODE": "enforce",
+                    "PACT_KIMI_MAIN_AGENT": "pact-orchestrator",
+                    "PACT_KIMI_TIMEOUT_S": "15",
+                    "PACT_KIMI_START_TIMEOUT_S": "10",
+                    "PYTHONPATH": str(python_src),
+                    "PYTHONDONTWRITEBYTECODE": "1",
+                }
+            )
+
+            worker = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-P",
+                    "-S",
+                    "-m",
+                    "pact_harness",
+                    "serve",
+                    "--socket",
+                    str(sock),
+                    "--plugin-root",
+                    str(plugin_root),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=env,
+            )
+            try:
+                deadline = time.monotonic() + 10.0
+                while not sock.exists():
+                    self.assertIsNone(worker.poll(), "real pact_harness serve exited prematurely")
+                    self.assertLess(time.monotonic(), deadline, "timed out waiting for warm worker socket")
+                    time.sleep(0.05)
+
+                health = subprocess.run(
+                    [sys.executable, "-P", "-S", str(entrypoint), "--health"],
+                    capture_output=True,
+                    env=env,
+                    timeout=20,
+                    check=False,
+                )
+                self.assertEqual(health.returncode, 0, health.stderr.decode("utf-8", errors="replace"))
+                health_payload = json.loads(health.stdout)
+                self.assertEqual(health_payload["status"], "ok")
+                self.assertEqual(health_payload["worker"]["pin"]["pactVersion"], "4.9.12")
+
+                def run_hook(payload: dict, *, mode: str = "enforce") -> subprocess.CompletedProcess[bytes]:
+                    call_env = dict(env)
+                    call_env["PACT_KIMI_MODE"] = mode
+                    return subprocess.run(
+                        [sys.executable, "-P", "-S", str(entrypoint)],
+                        input=json.dumps(payload).encode("utf-8"),
+                        capture_output=True,
+                        env=call_env,
+                        timeout=20,
+                        check=False,
+                    )
+
+                start = run_hook(
+                    {
+                        "hook_event_name": "SessionStart",
+                        "session_id": session_id,
+                        "cwd": str(work),
+                        "profile": "pact-orchestrator",
+                    }
+                )
+                self.assertEqual(start.returncode, 0, start.stderr.decode("utf-8", errors="replace"))
+
+                ctx_path = state / "pact-sessions" / "w" / session_id / "pact-session-context.json"
+                self.assertTrue(ctx_path.is_file(), ctx_path)
+                team_name = json.loads(ctx_path.read_text(encoding="utf-8"))["team_name"]
+                self.assertEqual(team_name, "session-e")
+
+                team_dir = state / "teams" / team_name
+                team_dir.mkdir(parents=True, exist_ok=True)
+                (team_dir / "config.json").write_text(
+                    json.dumps(
+                        {
+                            "name": team_name,
+                            "leadSessionId": session_id,
+                            "leadAgentId": "team-lead",
+                            "members": [
+                                {"name": "team-lead", "agentId": "team-lead", "agentType": "pact-orchestrator"},
+                                {
+                                    "name": "backend-coder",
+                                    "agentId": "coder-1",
+                                    "agentType": "pact-backend-coder",
+                                    "isActive": True,
+                                },
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                (state / "tasks" / team_name).mkdir(parents=True, exist_ok=True)
+
+                tier3: subprocess.CompletedProcess[bytes] | None = None
+                for call_index in range(1, 4):
+                    result = run_hook(
+                        {
+                            "hook_event_name": "PreToolUse",
+                            "session_id": session_id,
+                            "cwd": str(work),
+                            "tool_name": "Bash",
+                            "tool_call_id": f"call_sleep_{call_index}",
+                            "tool_input": {"command": "sleep 5"},
+                        }
+                    )
+                    self.assertEqual(result.returncode, 2, result.stderr.decode("utf-8", errors="replace"))
+                    tier3 = result
+
+                assert tier3 is not None
+                enforced_stderr = tier3.stderr.decode("utf-8").rstrip("\n")
+                enforced_out = json.loads(tier3.stdout)
+                specific = enforced_out["hookSpecificOutput"]
+                self.assertEqual(specific["permissionDecision"], "deny")
+                self.assertEqual(specific["permissionDecisionReason"], enforced_stderr)
+                self.assertGreater(len(enforced_stderr), 4000)
+                self.assertLess(len(enforced_stderr), MAX_REFUSAL_CHARS)
+                self.assertNotIn("[text truncated;", enforced_stderr)
+
+                shadow_res = run_hook(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "session_id": session_id,
+                        "cwd": str(work),
+                        "tool_name": "Bash",
+                        "tool_call_id": "call_sleep_4",
+                        "tool_input": {"command": "sleep 5"},
+                    },
+                    mode="shadow",
+                )
+                self.assertEqual(shadow_res.returncode, 0, shadow_res.stderr.decode("utf-8", errors="replace"))
+                shadow_msg = json.loads(shadow_res.stdout)["systemMessage"]
+                self.assertTrue(shadow_msg.startswith("PACT would refuse (shadow): "))
+                self.assertNotIn("[text truncated;", shadow_msg)
+
+                for clause in (
+                    "FILLER-LOCK:",
+                    "PACT-WAIT-OUTLET:",
+                    "schedule_wakeup",
+                    "never delivery evidence",
+                    "CronCreate",
+                    "something only YOU can write",
+                    "anything else (a user reply, a message)",
+                ):
+                    self.assertIn(clause, enforced_stderr)
+                    self.assertIn(clause, shadow_msg)
+            finally:
+                if worker.poll() is None:
+                    worker.terminate()
+                    try:
+                        worker.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        worker.kill()
+                        worker.wait(timeout=5)
 
     def test_full_input_and_output_rewrites(self) -> None:
         replacement = {"command": "printf safe", "timeout": 1000}

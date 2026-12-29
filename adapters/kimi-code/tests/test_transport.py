@@ -13,7 +13,8 @@ from support import FakeWorker, evaluation_response, fixture_payloads
 
 from pact_kimi.config import HostConfig, scrubbed_env
 from pact_kimi.events import normalize
-from pact_kimi.transport import TransportError, WorkerClient
+from pact_kimi.jsonutil import JsonError
+from pact_kimi.transport import TransportError, WorkerClient, validate_evaluation_response
 
 
 class TransportTest(unittest.TestCase):
@@ -213,6 +214,52 @@ class TransportTest(unittest.TestCase):
                 }
             )
         self.assertFalse(outside.exists())
+
+    def test_validate_evaluation_response_protocol_and_error_code(self) -> None:
+        valid = evaluation_response()
+        valid["protocol"] = {"envelopeVersions": [1, 2], "directives": ["turn_stop"]}
+        validated = validate_evaluation_response(valid)
+        self.assertEqual(validated["protocol"], valid["protocol"])
+
+        with self.assertRaisesRegex(TransportError, "envelope v2 requires capability"):
+            validate_evaluation_response(
+                {
+                    "type": "evaluate",
+                    "status": "error",
+                    "code": "envelope_capability_required",
+                    "error": "envelope v2 requires capability 'turn_stop'",
+                }
+            )
+
+        bad_protocols = (
+            "not-an-object",
+            {"envelopeVersions": [1]},
+            {"envelopeVersions": [1], "directives": [], "extra": 1},
+            {"envelopeVersions": [], "directives": ["turn_stop"]},
+            {"envelopeVersions": [True], "directives": ["turn_stop"]},
+            {"envelopeVersions": [0], "directives": ["turn_stop"]},
+            {"envelopeVersions": ["1"], "directives": ["turn_stop"]},
+            {"envelopeVersions": [1], "directives": "turn_stop"},
+            {"envelopeVersions": [1], "directives": [""]},
+        )
+        for bad in bad_protocols:
+            with self.subTest(bad_protocol=bad):
+                payload = evaluation_response()
+                payload["protocol"] = bad
+                with self.assertRaises((TransportError, JsonError)):
+                    validate_evaluation_response(payload)
+
+        for bad_code in (123, "", None):
+            with self.subTest(bad_code=bad_code):
+                with self.assertRaises(JsonError):
+                    validate_evaluation_response(
+                        {
+                            "type": "evaluate",
+                            "status": "error",
+                            "code": bad_code,
+                            "error": "worker crashed",
+                        }
+                    )
 
 
 if __name__ == "__main__":

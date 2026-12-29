@@ -8,8 +8,13 @@ from typing import Any, Mapping
 # Parity with runtime/decode.py::DENY_REASON_MAX_CHARS (v4.9.12 wait_filler_gate Tier-3 lead max: 4,806 chars).
 MAX_REFUSAL_CHARS = 8000
 TRUNCATION_MARKER = f"\n[text truncated; showing first {MAX_REFUSAL_CHARS} characters]"
+_TRUNCATION_MARKER_RE = re.compile(r"\n\[text truncated; showing first (\d+) characters\]\Z")
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+# Align with runtime/decode.py G-63 targeted bidi/zero-width set: preserve
+# ZWNJ (U+200C) and ZWJ (U+200D) for Arabic/Indic shaping and ZWJ emoji.
 _TARGETED_FORMAT_CONTROLS = frozenset(
-    "\u200b\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067\u2068\u2069\ufeff"
+    "\u200b\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067\u2068\u2069\ufeff"
 )
 
 
@@ -189,9 +194,14 @@ def _native_skill_routes(value: str) -> str:
     return re.sub(r'(Skill\(\s*["\'])PACT:([A-Za-z0-9_-]+)', r'\1pact-harness:\2', value)
 
 
+def _format_truncation_marker(count: int) -> str:
+    return f"\n[text truncated; showing first {count} characters]"
+
+
 def _sanitize(value: str) -> str:
+    cleaned = _ANSI_CSI_RE.sub("", _ANSI_OSC_RE.sub("", _native_skill_routes(value)))
     out: list[str] = []
-    for character in _native_skill_routes(value):
+    for character in cleaned:
         code = ord(character)
         if character in ("\n", "\t"):
             out.append(character)
@@ -208,11 +218,16 @@ def _sanitize(value: str) -> str:
 
 def _bounded(value: str) -> str:
     clean = _sanitize(value)
+    match = _TRUNCATION_MARKER_RE.search(clean)
+    if match is not None:
+        head = clean[: match.start()]
+        if len(head) <= MAX_REFUSAL_CHARS:
+            if int(match.group(1)) == len(head) or len(clean) <= MAX_REFUSAL_CHARS:
+                return clean
+            return f"{head}{_format_truncation_marker(len(head))}"
+        trimmed = head[:MAX_REFUSAL_CHARS]
+        return f"{trimmed}{_format_truncation_marker(len(trimmed))}"
     if len(clean) <= MAX_REFUSAL_CHARS:
         return clean
-    if clean.endswith(TRUNCATION_MARKER):
-        body = clean[: -len(TRUNCATION_MARKER)]
-        if len(body) <= MAX_REFUSAL_CHARS:
-            return clean
-        return f"{body[:MAX_REFUSAL_CHARS]}{TRUNCATION_MARKER}"
-    return f"{clean[:MAX_REFUSAL_CHARS]}{TRUNCATION_MARKER}"
+    trimmed = clean[:MAX_REFUSAL_CHARS]
+    return f"{trimmed}{_format_truncation_marker(len(trimmed))}"

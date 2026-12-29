@@ -335,13 +335,24 @@ class ManagedAssetsTest(unittest.TestCase):
         self.assertEqual(kimi_script.read_bytes(), vendor_script.read_bytes())
 
     def test_v4912_review_scratch_and_kimi_safe_updates_present(self) -> None:
+        for command in ("pause", "refresh", "peer-review", "wrap-up"):
+            for directory in ("commands", "skills"):
+                text = (PLUGIN_ROOT / directory / f"{command}.md").read_text()
+                self.assertIn("8 lowercase hex characters", text, f"{directory}/{command}.md")
+                self.assertIn("session-e", text, f"{directory}/{command}.md")
+                self.assertIn("^[0-9a-f]{8}$", text, f"{directory}/{command}.md")
+                self.assertNotIn(
+                    "when the team name carries no `session-` prefix",
+                    text,
+                    f"{directory}/{command}.md",
+                )
+
         for command in ("pause", "refresh"):
             text = (PLUGIN_ROOT / "commands" / f"{command}.md").read_text()
             self.assertIn("shell timeout of at least 10 minutes", text, command)
             self.assertIn("another review-scratch command is working in root", text, command)
             self.assertIn("PACT_REVIEW_ORPHAN_HOURS", text, command)
             self.assertIn("kept=", text, command)
-            self.assertIn("^[0-9a-f]{8}$", text, command)
 
         wrap_up = (PLUGIN_ROOT / "commands" / "wrap-up.md").read_text()
         self.assertIn("--keep 99", wrap_up)
@@ -350,7 +361,6 @@ class ManagedAssetsTest(unittest.TestCase):
         self.assertIn("Deactivate it LAST", wrap_up)
         self.assertIn("BEFORE deactivation below", wrap_up)
         self.assertIn("The secretary is already inactive in `pact_team_get`:", wrap_up)
-        self.assertIn("^[0-9a-f]{8}$", wrap_up)
 
         peer_review = (PLUGIN_ROOT / "commands" / "peer-review.md").read_text()
         for phrase in (
@@ -358,7 +368,6 @@ class ManagedAssetsTest(unittest.TestCase):
             "Dispatch: re-run limits",
             "Review scratch: round recreated",
             "Never set the sticky bit on {scratch_dir} itself",
-            "^[0-9a-f]{8}$",
         ):
             self.assertIn(phrase, peer_review)
         self.assertNotIn("run_in_background", peer_review)
@@ -378,6 +387,14 @@ class ManagedAssetsTest(unittest.TestCase):
             self.assertIn(phrase, compact)
         self.assertNotIn("run_in_background", compact)
         self.assertNotIn("Concurrent-audit", compact)
+
+        audit = (PLUGIN_ROOT / "protocols" / "pact-audit.md").read_text()
+        for phrase in (
+            "before you close a comPACT in which coders worked and their work was committed",
+            "Auditor skipped",
+            "audit_summary_authored",
+        ):
+            self.assertIn(phrase, audit)
 
     def test_review_scratch_cli_help_and_sweep_dry_run_smoke(self) -> None:
         script = PLUGIN_ROOT / "scripts" / "review_scratch.py"

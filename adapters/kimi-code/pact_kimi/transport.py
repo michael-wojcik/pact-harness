@@ -323,18 +323,22 @@ def validate_evaluation_response(value: Mapping[str, Any]) -> dict[str, Any]:
             response,
             "worker error",
             required={"type", "status"},
-            optional={"error", "started_digest", "current_digest", "pin", "current_pin", "reason"},
+            optional={"error", "code", "started_digest", "current_digest", "pin", "current_pin", "reason"},
         )
+        if "code" in response:
+            string(response["code"], "worker error code")
         reason = response.get("error") or response.get("reason") or status
         raise TransportError(f"warm worker evaluation failed: {string(reason, 'worker error')[:1000]}")
     exact_keys(
         response,
         "worker response",
         required={"type", "status", "envelope"},
-        optional={"host"},
+        optional={"host", "protocol"},
     )
     if response["type"] != "evaluate" or status != "ok":
         raise TransportError("warm worker response has an invalid type or status")
+    if "protocol" in response:
+        _validate_protocol(object_value(response["protocol"], "worker protocol"))
     envelope = object_value(response["envelope"], "envelope")
     exact_keys(envelope, "envelope", required={"v", "directives", "meta"})
     if envelope["v"] != 1 or not isinstance(envelope["directives"], list):
@@ -360,6 +364,26 @@ def _validate_applicability(response: Mapping[str, Any], event_kind: str) -> Non
             raise TransportError("update_input is only valid for Kimi PreToolUse")
         if directive["kind"] == "update_tool_output" and event_kind != "tool.post":
             raise TransportError("update_tool_output is only valid for Kimi PostToolUse")
+
+
+def _validate_protocol(protocol: dict[str, Any]) -> None:
+    exact_keys(
+        protocol,
+        "worker protocol",
+        required={"envelopeVersions", "directives"},
+    )
+    versions = protocol["envelopeVersions"]
+    if (
+        not isinstance(versions, list)
+        or not versions
+        or any(not isinstance(version, int) or isinstance(version, bool) or version < 1 for version in versions)
+    ):
+        raise TransportError("worker protocol envelopeVersions must be a non-empty list of positive integers")
+    directives = protocol["directives"]
+    if not isinstance(directives, list):
+        raise TransportError("worker protocol directives must be an array")
+    for index, directive in enumerate(directives):
+        string(directive, f"worker protocol directives[{index}]")
 
 
 def _validate_meta(meta: dict[str, Any]) -> None:
