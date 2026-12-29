@@ -759,6 +759,86 @@ class IdentityTest(unittest.TestCase):
         self.assertLessEqual(len(dumps(reloaded_emoji, maximum=MAX_STATE_BYTES)), MAX_DEFERRED_JSON_BYTES)
         reloaded_emoji[0].encode("utf-8")
 
+    def test_pre_upgrade_oversized_deferred_state_is_trimmed_on_load_and_resolve(self) -> None:
+        from pact_kimi.identity import _json_byte_length, _validate_state
+
+        # 1. Valid pre-upgrade state file holding 16 legacy CJK entries (>90 KiB JSON > 64 KiB budget,
+        #    total file < 256 KiB) is FIFO-trimmed on load/resolve without calling defer().
+        legacy_root = self.root / "legacy-cjk-budget"
+        legacy_root.mkdir(mode=0o700)
+        start = copy.deepcopy(self.parallel[0])
+        start["profile"] = "pact-orchestrator"
+        with IdentityStore(legacy_root) as store:
+            store.resolve(start)
+        sessions = legacy_root / "pact-harness" / "kimi-code" / "sessions"
+        state_files = list(sessions.glob("*.json"))
+        self.assertEqual(len(state_files), 1)
+        state_path = state_files[0]
+
+        legacy_entries = [f"{idx:02d}:" + ("\u4e2d" * 1000) for idx in range(16)]
+        self.assertGreater(_json_byte_length(legacy_entries), 90 * 1024)
+        raw = json.loads(state_path.read_text())
+        raw["deferred"] = legacy_entries
+        raw_bytes = dumps(raw, maximum=MAX_STATE_BYTES)
+        self.assertLessEqual(len(raw_bytes), MAX_STATE_BYTES)
+        state_path.write_bytes(raw_bytes)
+        state_path.chmod(0o600)
+
+        spawn = copy.deepcopy(self.parallel[3])
+        spawn["tool_call_id"] = "call_legacy_resolve_1"
+        with IdentityStore(legacy_root) as store:
+            decision = store.resolve(spawn)
+            self.assertIsNone(decision.issue)
+            self.assertEqual(decision.actor["role"], "lead")
+            trimmed = store.deferred(start)
+
+        self.assertGreaterEqual(len(trimmed), 1)
+        self.assertLess(len(trimmed), len(legacy_entries))
+        self.assertEqual(trimmed[-1], legacy_entries[-1])
+        self.assertEqual(trimmed, legacy_entries[-len(trimmed) :])
+        self.assertLessEqual(_json_byte_length(trimmed), MAX_DEFERRED_JSON_BYTES)
+
+        persisted = json.loads(state_path.read_text())
+        _validate_state(persisted)
+        self.assertEqual(persisted["deferred"], trimmed)
+        self.assertLessEqual(_json_byte_length(persisted["deferred"]), MAX_DEFERRED_JSON_BYTES)
+
+        # 2. Single oversized pre-upgrade astral-emoji entry (6,000 chars <= 8,000, ~72 KiB JSON > 64 KiB)
+        #    is shrunk via _fit_deferred_item with an accurate dynamic marker on load/resolve.
+        emoji_legacy_root = self.root / "legacy-single-emoji-budget"
+        emoji_legacy_root.mkdir(mode=0o700)
+        with IdentityStore(emoji_legacy_root) as store:
+            store.resolve(start)
+        emoji_state_path = next((emoji_legacy_root / "pact-harness" / "kimi-code" / "sessions").glob("*.json"))
+        oversized_single = "\U0001f600" * 6000
+        self.assertGreater(_json_byte_length([oversized_single]), MAX_DEFERRED_JSON_BYTES)
+        raw_single = json.loads(emoji_state_path.read_text())
+        raw_single["deferred"] = [oversized_single]
+        raw_single_bytes = dumps(raw_single, maximum=MAX_STATE_BYTES)
+        self.assertLessEqual(len(raw_single_bytes), MAX_STATE_BYTES)
+        emoji_state_path.write_bytes(raw_single_bytes)
+        emoji_state_path.chmod(0o600)
+
+        spawn_single = copy.deepcopy(self.parallel[3])
+        spawn_single["tool_call_id"] = "call_legacy_resolve_2"
+        with IdentityStore(emoji_legacy_root) as store:
+            decision_single = store.resolve(spawn_single)
+            self.assertIsNone(decision_single.issue)
+            trimmed_single = store.deferred(start)
+
+        self.assertEqual(len(trimmed_single), 1)
+        self.assertLessEqual(_json_byte_length(trimmed_single), MAX_DEFERRED_JSON_BYTES)
+        head, sep, tail = trimmed_single[0].partition("\n[text truncated; showing first ")
+        self.assertEqual(sep, "\n[text truncated; showing first ")
+        self.assertEqual(tail, f"{len(head)} characters]")
+        self.assertEqual(head, "\U0001f600" * len(head))
+        self.assertLess(len(head), 6000)
+
+        persisted_single = json.loads(emoji_state_path.read_text())
+        _validate_state(persisted_single)
+        self.assertEqual(persisted_single["deferred"], trimmed_single)
+        self.assertLessEqual(_json_byte_length(persisted_single["deferred"]), MAX_DEFERRED_JSON_BYTES)
+
     def test_state_root_and_ancestor_symlinks_are_refused(self) -> None:
         outside = Path(self.temporary.name) / "outside"
         outside.mkdir()

@@ -85,14 +85,8 @@ class IdentityStore:
                 if not bounded or bounded in deferred:
                     continue
                 deferred.append(bounded)
-                deferred = deferred[-16:]
-                while len(deferred) > 1 and _json_byte_length(deferred) > MAX_DEFERRED_JSON_BYTES:
-                    deferred.pop(0)
-            while len(deferred) > 1 and _json_byte_length(deferred) > MAX_DEFERRED_JSON_BYTES:
-                deferred.pop(0)
-            if len(deferred) == 1 and _json_byte_length(deferred) > MAX_DEFERRED_JSON_BYTES:
-                deferred[0] = _fit_deferred_item(deferred[0], MAX_DEFERRED_JSON_BYTES)
-            state["deferred"] = deferred
+                deferred = _trim_deferred_to_budget(deferred)
+            state["deferred"] = _trim_deferred_to_budget(deferred)
 
     def deferred(self, native: Mapping[str, Any], *, deadline: float | None = None) -> list[str]:
         key = self._key(
@@ -503,12 +497,15 @@ class _LockedState:
         try:
             value = object_value(loads(data, maximum=MAX_STATE_BYTES), "identity state")
             _validate_state(value)
+            value["deferred"] = _trim_deferred_to_budget(value["deferred"])
             return value
         except (JsonError, ValueError) as exc:
             raise IdentityError(f"invalid identity state: {exc}") from exc
 
     def _write(self, state: Mapping[str, Any]) -> None:
-        data = dumps(state, maximum=MAX_STATE_BYTES)
+        payload = dict(state)
+        payload["deferred"] = _trim_deferred_to_budget(list(state["deferred"]))
+        data = dumps(payload, maximum=MAX_STATE_BYTES)
         temporary = f"{self.key}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         fd = os.open(temporary, flags, 0o600, dir_fd=self.directory_fd)
@@ -691,6 +688,16 @@ def _fit_deferred_item(value: str, max_json_bytes: int) -> str:
         else:
             high = mid - 1
     return f"{body[:low]}{_format_truncation_marker(low)}"
+
+
+def _trim_deferred_to_budget(items: list[str]) -> list[str]:
+    deferred = [item for item in items if item][-16:]
+    while len(deferred) > 1 and _json_byte_length(deferred) > MAX_DEFERRED_JSON_BYTES:
+        deferred.pop(0)
+    if len(deferred) == 1 and _json_byte_length(deferred) > MAX_DEFERRED_JSON_BYTES:
+        fitted = _fit_deferred_item(deferred[0], MAX_DEFERRED_JSON_BYTES)
+        deferred = [fitted] if fitted else []
+    return deferred
 
 
 def _digest(value: str) -> str:
