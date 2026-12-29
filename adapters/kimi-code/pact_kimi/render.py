@@ -281,18 +281,22 @@ def strip_format_controls(text: str) -> str:
 
 
 def _sanitize(value: str) -> str:
-    return strip_format_controls(_native_skill_routes(value))
+    return _native_skill_routes(strip_format_controls(value))
 
 
 def _bounded(value: str) -> str:
-    clean = _sanitize(value)
+    stripped = strip_format_controls(value)
+    pre_match = _TRUNCATION_MARKER_RE.search(stripped)
+    if pre_match is not None and int(pre_match.group(1)) == pre_match.start():
+        head = _native_skill_routes(stripped[: pre_match.start()])
+        trimmed = head[:MAX_REFUSAL_CHARS]
+        return f"{trimmed}{_format_truncation_marker(len(trimmed))}"
+    clean = _native_skill_routes(stripped)
     if len(clean) <= MAX_REFUSAL_CHARS:
         return clean
     match = _TRUNCATION_MARKER_RE.search(clean)
     if match is not None:
         head = clean[: match.start()]
-        if len(head) <= MAX_REFUSAL_CHARS and int(match.group(1)) == len(head):
-            return clean
         trimmed = head[:MAX_REFUSAL_CHARS]
         return f"{trimmed}{_format_truncation_marker(len(trimmed))}"
     trimmed = clean[:MAX_REFUSAL_CHARS]

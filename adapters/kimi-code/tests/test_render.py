@@ -249,6 +249,56 @@ class RenderTest(unittest.TestCase):
         )
         self.assertEqual(quoted_res.stderr, short_quoted)
 
+        # 5. Skill-route expansion (PACT: -> pact-harness:, +8 chars) keeps genuine dynamic truncation
+        #    marker counts accurate while leaving mismatched short quoted markers untouched verbatim.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "s2"
+            state.mkdir(mode=0o700)
+            state.chmod(0o700)
+            with IdentityStore(state) as store:
+                store.defer(self.pre, ['Skill("PACT:bootstrap") ' + ("😀" * 7976)])
+                stored_route = store.deferred(self.pre)
+        self.assertEqual(len(stored_route), 1)
+        route_item = stored_route[0]
+        self.assertTrue(route_item.endswith("\n[text truncated; showing first 5478 characters]"))
+        route_res = render_success(self.pre, evaluation_response(), mode="enforce", deferred=[route_item])
+        self.assertEqual(route_res.exit_code, 2)
+        prefix = "PACT deferred refusal: "
+        self.assertTrue(route_res.stderr.startswith(prefix))
+        rendered_body = route_res.stderr[len(prefix) :]
+        head_part, sep_part, tail_part = rendered_body.partition("\n[text truncated; showing first ")
+        self.assertEqual(sep_part, "\n[text truncated; showing first ")
+        self.assertEqual(len(head_part), 5486)
+        self.assertEqual(tail_part, "5486 characters]")
+        self.assertIn("pact-harness:bootstrap", head_part)
+        self.assertNotIn("PACT:bootstrap", head_part)
+
+        # Genuine 8,000-char pre-truncated refusal with PACT:bootstrap trims cleanly to 8,000 + marker.
+        pre_8000 = 'Skill("PACT:bootstrap") ' + ("a" * (MAX_REFUSAL_CHARS - 24)) + TRUNCATION_MARKER
+        pre_8000_res = render_success(
+            self.pre,
+            evaluation_response([{"kind": "deny", "reason": pre_8000, "rule": "test_gate"}]),
+            mode="enforce",
+        )
+        head_8000, sep_8000, tail_8000 = pre_8000_res.stderr.partition("\n[text truncated; showing first ")
+        self.assertEqual(sep_8000, "\n[text truncated; showing first ")
+        self.assertEqual(len(head_8000), MAX_REFUSAL_CHARS)
+        self.assertEqual(tail_8000, f"{MAX_REFUSAL_CHARS} characters]")
+        self.assertIn("pact-harness:bootstrap", head_8000)
+        self.assertNotIn("PACT:bootstrap", head_8000)
+
+        # Short verbatim hook-quoted marker with PACT:bootstrap expands route but preserves quoted count.
+        quoted_route = 'Run Skill("PACT:bootstrap") after:\n[text truncated; showing first 500 characters]'
+        quoted_route_res = render_success(
+            self.pre,
+            evaluation_response([{"kind": "deny", "reason": quoted_route, "rule": "test_gate"}]),
+            mode="enforce",
+        )
+        self.assertEqual(
+            quoted_route_res.stderr,
+            'Run Skill("pact-harness:bootstrap") after:\n[text truncated; showing first 500 characters]',
+        )
+
     def test_real_vendored_wait_filler_gate_tier3_reason_renders_untruncated(self) -> None:
         repo_root = PLUGIN_ROOT.parents[1]
         plugin_root = repo_root / "vendor" / "pact-plugin" / "pact-plugin"
