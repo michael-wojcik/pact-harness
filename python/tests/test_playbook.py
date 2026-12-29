@@ -174,6 +174,12 @@ def test_antigravity_platform_notes_publish_v495_guidance(pin) -> None:
     # R7-N2: TaskStop maps solely to granted manage_task (never ungranted swarm)
     assert 'TaskStop -> manage_task with Action="kill",' in notes
     assert "swarm" not in notes
+    # C5 / D-09 (PACT v4.9.12): invoke_subagent omits run_in_background
+    expected_spawn_flag_note = (
+        "Antigravity's `invoke_subagent` schema has no `run_in_background` parameter; per "
+        "upstream PACT v4.9.12's spawn-flag schema rule, omit `run_in_background` on Antigravity."
+    )
+    assert expected_spawn_flag_note in notes
 
     # R69-Cold-N1: antigravity_platform_notes(include_mcp=True) matches _PLATFORM_NOTES["antigravity"]
     # byte-for-byte, while include_mcp=False omits all call_mcp_tool / pact_pact / MCP PACT Board guidance.
@@ -188,6 +194,7 @@ def test_antigravity_platform_notes_publish_v495_guidance(pin) -> None:
 
     no_mcp_notes = antigravity_platform_notes(include_mcp=False)
     assert "--no-mcp" in no_mcp_notes
+    assert expected_spawn_flag_note in no_mcp_notes
     assert "all agents set `inheritMcp: false`" in no_mcp_notes
     assert "send_message` and session journals" in no_mcp_notes
     for forbidden in (
@@ -207,6 +214,7 @@ def test_antigravity_platform_notes_publish_v495_guidance(pin) -> None:
     for inc_mcp in (True, False):
         no_skills_notes = antigravity_platform_notes(include_mcp=inc_mcp, include_skills=False)
         assert "--no-skills" in no_skills_notes
+        assert expected_spawn_flag_note in no_skills_notes
         assert "read bundled `protocols/` directly" in no_skills_notes
         assert "protocol/agent" in no_skills_notes
         assert "protocol/skill/agent" not in no_skills_notes

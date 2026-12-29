@@ -103,12 +103,12 @@ DECLARATIONS: tuple[ProseDeclaration, ...] = (
     ProseDeclaration(
         platform="dsh",
         pattern="ToolSearch",
-        expected_count=15,
+        expected_count=16,
         disposition="declare",
         rationale=(
             "The DSH platform notes state that ToolSearch does not exist here and that all "
             "tools are already loaded, so the sentences are true once the note is read. "
-            "Fifteen paragraph edits would risk changing meaning for no behavioural gain."
+            "Sixteen paragraph edits would risk changing meaning for no behavioural gain."
         ),
     ),
     ProseDeclaration(
@@ -128,12 +128,12 @@ DECLARATIONS: tuple[ProseDeclaration, ...] = (
     ProseDeclaration(
         platform="antigravity",
         pattern="ToolSearch",
-        expected_count=15,
+        expected_count=16,
         disposition="declare",
         rationale=(
             "The Antigravity platform notes state that ToolSearch does not exist here and that "
             "all tools are already loaded, so the prose remains accurate once the platform notes "
-            "are read. Rewriting fifteen prose sites would risk altering meaning for no "
+            "are read. Rewriting sixteen prose sites would risk altering meaning for no "
             "behavioural gain."
         ),
     ),
@@ -151,7 +151,7 @@ DECLARATIONS: tuple[ProseDeclaration, ...] = (
             'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}" (or CLAUDE_CONFIG_DIR=<shell-quoted '
             "stateRoot> on --state-root-pinned installs) so they share the active PACT state "
             "root. The pinned count covers every emitted body (135 = 2 persona occurrences + 133 "
-            "non-excluded command occurrences at PACT 4.9.9)."
+            "non-excluded command occurrences at PACT 4.9.12)."
         ),
     ),
 )

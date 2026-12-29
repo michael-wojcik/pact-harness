@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
 from pathlib import Path
 
+from pact_harness import paths
 from pact_harness.contract import Directive
 from pact_harness.runtime import decode as decode_module
 from pact_harness.runtime.decode import (
@@ -898,3 +900,70 @@ def test_a_nested_additional_context_that_sanitizes_to_empty_falls_back() -> Non
         }
     )
     assert [(d.kind, d.text) for d in decoded.directives] == [("inject", "legitimate advisory")]
+
+
+def test_v4912_wait_filler_gate_tier3_lead_reason_is_not_truncated() -> None:
+    """C1 / D-01: real v4.9.12 wait_filler_gate Tier-3 lead denial (>4,000 chars) passes untruncated."""
+    assert DENY_REASON_MAX_CHARS == 8000
+    assert BLOCK_REASON_MAX_CHARS == 4000
+
+    harness_root = paths.find_harness_root()
+    assert harness_root is not None, "must run inside the harness checkout"
+    plugin_root = paths.resolve_plugin_root(env={}, harness_root=harness_root)
+    assert plugin_root is not None and plugin_root.is_dir(), "vendored submodule must be checked out"
+
+    hook_path = plugin_root / "hooks" / "wait_filler_gate.py"
+    assert hook_path.is_file(), f"missing vendored hook: {hook_path}"
+    spec = importlib.util.spec_from_file_location("_pact_v4912_wait_filler_gate_decode", hook_path)
+    assert spec is not None and spec.loader is not None
+    hook_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook_mod)
+
+    arm_cmd = (
+        f'python3 "{plugin_root / "hooks" / "pact_wait.py"}" '
+        "--team session-v4912-decode --task TASK_ID --predicate handoff --deadline 900"
+    )
+    rendered = hook_mod._TIER3_REASON.format(count=3, total=3, command=arm_cmd)
+    assert len(rendered) > 4000, f"expected v4.9.12 Tier-3 lead denial > 4000 chars, got {len(rendered)}"
+    assert len(rendered) < DENY_REASON_MAX_CHARS
+
+    for decision, exit_code in (("deny", 2), ("ask", 0)):
+        decoded = run(
+            exit_code=exit_code,
+            stdout={
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": decision,
+                    "permissionDecisionReason": rendered,
+                }
+            },
+        )
+        assert decoded.directives[0].kind == decision
+        reason = decoded.directives[0].reason or ""
+        assert reason == rendered
+        assert "[text truncated;" not in reason
+        for tail_clause in (
+            "schedule_wakeup",
+            "never delivery evidence",
+            "CronCreate",
+            "something only YOU can write",
+            "do NOT arm and do not wait: write it now",
+            "anything else (a user reply, a message)",
+            "a reply or message arrives as its own turn",
+        ):
+            assert tail_clause in reason, f"missing tail clause {tail_clause!r} in {decision} reason"
+
+    over = "W" * (DENY_REASON_MAX_CHARS + 1)
+    decoded_over = run(
+        exit_code=2,
+        stdout={
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": over,
+            }
+        },
+    )
+    over_reason = decoded_over.directives[0].reason or ""
+    assert over_reason.startswith("W" * DENY_REASON_MAX_CHARS)
+    assert DIRECTIVE_TRUNCATION_MARKER.format(bound=DENY_REASON_MAX_CHARS) in over_reason
