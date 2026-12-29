@@ -312,15 +312,15 @@ test('D-06: pact_agent stays fail-closed without run_in_background and DSH_NAMIN
   assert.deepEqual(spawned, { name: 'architect', child_id: 'child-v4912' });
   assert.equal(activations.length, 1);
 
-  // Runtime defense-in-depth (SEC-03): direct execute() with run_in_background or
-  // any unknown key rejects fail-closed before touching subagents.startActivation.
+  // Runtime defense-in-depth (SEC-03 / R2-N2): direct execute() with run_in_background
+  // includes the DSH omission guidance, while unrelated unknown keys omit that suffix.
   await assert.rejects(
     () => definition.execute(
       {
         subagent_type: 'pact-preparer',
         prompt: 'hi',
         name: 'p1',
-        run_in_background: false,
+        run_in_background: true,
       },
       { agent: leadAgentFor(fx.projectDir), signal: 'sig' },
     ),
@@ -335,7 +335,11 @@ test('D-06: pact_agent stays fail-closed without run_in_background and DSH_NAMIN
       },
       { agent: leadAgentFor(fx.projectDir), signal: 'sig' },
     ),
-    /pact_agent does not accept unknown parameter\(s\): extra_flag; omit run_in_background on DSH/,
+    (err) => {
+      assert.match(err.message, /pact_agent does not accept unknown parameter\(s\): extra_flag$/);
+      assert.doesNotMatch(err.message, /omit run_in_background on DSH/);
+      return true;
+    },
   );
   assert.equal(activations.length, 1, 'rejected execute() calls must not start subagent activations');
 

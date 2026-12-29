@@ -12201,6 +12201,38 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         assert leaked not in err_text, f"secret leaked in stderr: {leaked}"
     assert "[REDACTED]" in err_text
 
+    # R2-S2: >64-char underscore-delimited secret keys and inner chained secrets are redacted
+    # without bypassing on key length, non-secret keys remain intact, and pathological 64 KiB
+    # inputs complete in linear time (< 1.0s).
+    long_prefix_key = ("x" * 65) + "_password"
+    long_suffix_key = "password_" + ("x" * 65)
+    long_cases = (
+        f"{long_prefix_key}=TopSecretValue123 normal_key=keep_me",
+        f"{long_suffix_key}=TopSecretValue123 timeout=30",
+        "url=https://api.example.com?api_key=TopSecretValue123 normal_key=keep_me",
+        "env=DB_PASSWORD=TopSecretValue123 normal_key=keep_me",
+    )
+    for case in long_cases:
+        redacted_case = bridge_mod._redact_secrets(case)
+        assert "TopSecretValue123" not in redacted_case, (case, redacted_case)
+        assert "[REDACTED]" in redacted_case, (case, redacted_case)
+    assert "normal_key=keep_me" in bridge_mod._redact_secrets(long_cases[0])
+    assert "timeout=30" in bridge_mod._redact_secrets(long_cases[1])
+    assert bridge_mod._redact_secrets("normal_key=keep_me timeout=30") == "normal_key=keep_me timeout=30"
+
+    for pathological in (
+        "a-" * 4000,
+        "a-" * 32768,
+        "password" * 4000,
+        "password" * 8192,
+        "-password" * 4000,
+    ):
+        t0 = time.perf_counter()
+        out = bridge_mod._redact_secrets(pathological)
+        elapsed_s = time.perf_counter() - t0
+        assert elapsed_s < 1.0, f"non-linear redaction ({elapsed_s:.3f}s) on len={len(pathological)}"
+        assert out == pathological
+
 
 def test_rem10_and_rem12_board_drain_payload_slug_terminate_unacked_and_shared_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

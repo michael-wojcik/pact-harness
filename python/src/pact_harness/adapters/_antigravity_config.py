@@ -376,8 +376,17 @@ _SECRET_REDACTION_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 
 _ASSIGNMENT_REDACTION_RE = re.compile(
-    r"(?im)\b([A-Za-z0-9_-]{0,64}(?:password|passwd|secret|token|api[_-]?key|account[_-]?key)"
-    r"[A-Za-z0-9_-]{0,64})\s*([=:])\s*(?:'[^'\r\n]*(?:'|$)|\"[^\"\r\n]*(?:\"|$)|[^\s,;\]})]+)"
+    r"(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)[ \t]*([=:])"
+)
+
+_ASSIGNMENT_VALUE_RE = re.compile(
+    r"[ \t]*(?:'[^'\r\n]*(?:'|(?=\r|$))|\"[^\"\r\n]*(?:\"|(?=\r|$))|[^\s,;\]})]+)",
+    re.MULTILINE,
+)
+
+_SECRET_KEY_KEYWORD_RE = re.compile(
+    r"password|passwd|secret|token|api[_-]?key|account[_-]?key|authorization|cookie|bearer|private[_-]?key",
+    re.IGNORECASE,
 )
 
 
@@ -721,12 +730,40 @@ def _optional_path(
     return expanded
 
 
+def _redact_assignment_secrets(text: str) -> str:
+    """Linear-time O(N) assignment redactor without key-length caps or ReDoS backtracking."""
+    out: list[str] = []
+    cursor = 0
+    pos = 0
+    length = len(text)
+    while pos < length:
+        key_match = _ASSIGNMENT_REDACTION_RE.search(text, pos)
+        if key_match is None:
+            break
+        key = key_match.group(1)
+        if not _SECRET_KEY_KEYWORD_RE.search(key):
+            pos = key_match.end()
+            continue
+        val_match = _ASSIGNMENT_VALUE_RE.match(text, key_match.end())
+        if val_match is None:
+            pos = key_match.end()
+            continue
+        out.append(text[cursor : key_match.start()])
+        out.append(f"{key}{key_match.group(2)}[REDACTED]")
+        cursor = val_match.end()
+        pos = cursor
+    if cursor == 0:
+        return text
+    out.append(text[cursor:])
+    return "".join(out)
+
+
 def _redact_secrets(text: str) -> str:
     """Replace common secret/credential patterns in ``text`` with ``[REDACTED]``."""
     redacted = text
     for pattern in _SECRET_REDACTION_PATTERNS:
         redacted = pattern.sub("[REDACTED]", redacted)
-    redacted = _ASSIGNMENT_REDACTION_RE.sub(r"\1\2[REDACTED]", redacted)
+    redacted = _redact_assignment_secrets(redacted)
     return redacted
 
 

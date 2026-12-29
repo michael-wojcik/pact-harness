@@ -508,10 +508,13 @@ export async function registerPactAgent(ctx, settings, logger, deps = {}) {
           .filter((key) => !allowedKeys.has(key))
           .sort();
         if (disallowed.length > 0) {
+          const suffix = disallowed.includes('run_in_background')
+            ? '; omit run_in_background on DSH'
+            : '';
           throw new Error(
             'pact_agent does not accept unknown parameter(s): ' +
             disallowed.join(', ') +
-            '; omit run_in_background on DSH',
+            suffix,
           );
         }
       }
