@@ -20,8 +20,8 @@ The machine-readable companions are the source for detailed claims:
 
 ## Certified host and evidence window
 
-The current integration pin is PACT 4.9.9 at submodule
-`c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9`. The Kimi CLI/Desktop empirical
+The current integration pin is PACT 4.9.12 at submodule
+`1e25abdf3539feffca098786836c11925591a6dc`. The Kimi CLI/Desktop empirical
 receipts in this section are historical and were captured against PACT 4.9.4 at
 `25030f89b95bc7575e80eb5fa68b39c1e29017db`:
 
@@ -31,7 +31,7 @@ receipts in this section are historical and were captured against PACT 4.9.4 at
 | Kimi Desktop | app/version build 1.7.0; embedded core `serverVersion` 2.10.0; Electron 45.1.0 observed | Record app version, embedded core and payload captures independently of the separate CLI binary. |
 | CLI runtime | Node single-executable application; Node 24.16.0 identified in the binary | This is an implementation detail, not a supported plugin runtime. The adapter uses Python 3.12 stdlib. |
 | PACT historical host evidence | 4.9.4; 13 events, 35 registrations, 29 registered modules, 13 agents, 14 commands, 21 skills, 22 protocols | Re-run registry and upstream-surface checks on every pin move. |
-| PACT current integration | 4.9.9; 13 events, 35 registrations, 29 registered modules, 13 agents, 14 commands, 21 skills, 22 protocols | Bound to `c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9` and the current-tree registry checks. |
+| PACT current integration | 4.9.12; 13 events, 35 registrations, 29 registered modules, 13 agents, 14 commands, 21 skills, 22 protocols | Bound to `1e25abdf3539feffca098786836c11925591a6dc` and the current-tree registry checks; checked-in `scripts/review_scratch.py` synced byte-identically (406,308 B), refusal/deferred caps raised to 8,000 chars (`MAX_REFUSAL_CHARS` / `MAX_DEFERRED_REASON_CHARS`), and selective #1760/#1775 command/secretary adaptations preserving the `serial-identity` contract. |
 
 M3 observed the CLI binary being replaced during a Desktop background-update
 window while `kimi --version` continued to report 2.10.0. Version text alone is
@@ -72,7 +72,7 @@ zero xfail. The immutable P7/P8 released ledgers were not rewritten.
 | Kimi stdlib host, historical PACT 4.9.4 receipt | 104/104 tests |
 | DSH Node with Python 3.12 pinned, historical PACT 4.9.4 receipt | 283/283 tests, zero skips |
 | Zero-PyYAML ABI/import/frame, historical PACT 4.9.4 receipt | 91/91 tests |
-| Vendor pin | Current PACT v4.9.9 pin OK at `c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9` |
+| Vendor pin | Current PACT v4.9.12 pin OK at `1e25abdf3539feffca098786836c11925591a6dc` (`check-vendor-pin: OK PACT v4.9.12 v4.9.12 1e25abdf3539`) |
 | State contract, historical PACT 4.9.4 receipt | 34/34 checks, zero failed/not-run, at most four declared compat writes |
 | Shadow and enforce install/doctor, historical PACT 4.9.4 receipt | Both errors=[]; 19 real MCP tools, real `pact_status`, warm health, CLI 2.10.0 and Desktop 1.7.0 |
 | Live isolation, historical PACT 4.9.4 receipt | No closeout-owned workers or crash handlers remained; live Desktop was not forwarded and live config metadata was unchanged |

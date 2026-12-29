@@ -4,7 +4,7 @@ The Antigravity integration ships as a self-contained native Antigravity plugin
 verified against **`agy 1.6.1`** that works across the Antigravity App, the
 `agy` CLI, Antigravity IDE, and IDE extensions. It maps Antigravity's lifecycle
 hooks onto `pact.event.v1`, evaluates every event against the **vendored,
-unmodified** PACT `v4.9.9` (`c56c722b`) Python hooks (via a lazy detached warm worker or cold
+unmodified** PACT `v4.9.12` (`1e25abdf`) Python hooks (via a lazy detached warm worker or cold
 engine), pairs hooks with a generalized executable **MCP PACT Board**
 (`PACT_HOME/antigravity/board/`), and renders directives back into strict
 Antigravity protojson. All PACT policy remains in the vendored core; the bridge
@@ -199,7 +199,7 @@ The Antigravity adapter declares **T2**. Tiers are derived directly from
   enumerated verbatim in [Unsupported capability declarations](#unsupported-capability-declarations)
   below.
 
-Across the vendored PACT `v4.9.9` (`c56c722b`) hook registry (**35 registrations, 13 manifest
+Across the vendored PACT `v4.9.12` (`1e25abdf`) hook registry (**35 registrations, 13 manifest
 events, 29 registered hook modules**):
 
 ```text
@@ -559,7 +559,7 @@ all `rung: CP1`, `evidenceClass: A`, `status: declared-unsupported` in
 - `Capability.NATIVE_INSTRUCTION_FILE` (`native.instruction_file`) — Antigravity
   loads plugin `rules/AGENTS.md` and `GEMINI.md` rather than `.claude/CLAUDE.md`.
 
-### PACT v4.9.5–v4.9.9 playbook notes, coordination, and turn-stop limits
+### PACT v4.9.5–v4.9.12 playbook notes, coordination, and turn-stop limits
 
 - **`{config_dir}` authority (PACT v4.9.9):** `antigravity_platform_notes()`
   (`_PLATFORM_NOTES["antigravity"]`) defines `{config_dir}` as the bridge's
@@ -592,6 +592,19 @@ all `rung: CP1`, `evidenceClass: A`, `status: declared-unsupported` in
   `boundary-drain: unavailable — mirrored inbox is an existence witness only, not populated from native Antigravity messages`
   rather than `boundary-drain: inbox empty` unless using the MCP PACT Board
   (`pact_message_list` / `pact_message_ack`).
+- **PACT v4.9.12 absorption updates:** `runtime/decode.py` raises
+  `DENY_REASON_MAX_CHARS = 8000` (inherited automatically by
+  `_antigravity_config.py` and `antigravity_bridge.py`) so `v4.9.12`
+  `wait_filler_gate` Tier-3 lead denials (measured up to `4,806` chars) and
+  combined `deny + turn_stop` guidance survive untruncated.
+  `antigravity_platform_notes()` clarifies that Antigravity's `invoke_subagent`
+  schema has no `run_in_background` parameter; per upstream PACT v4.9.12's
+  spawn-flag schema rule, omit `run_in_background` on Antigravity. `scripts/review_scratch.py` (including `sweep` in `pact-wrap-up`) stays
+  unbundled under `{plugin_root}/scripts/review_scratch.py` (global) or
+  `${PACT_PLUGIN_ROOT}/scripts/review_scratch.py` (workspace), with the exact
+  same `11` wrapped skills under the 24,000-byte body cap. Upstream's `v4.9.12`
+  read-only `pact-auditor` Phase A guidance ends turn 1 without polling,
+  matching Antigravity's reactive subagent wake model.
 
 For cross-platform surface gaps and the formal harness ABI contract, see
 [unsupported.md](unsupported.md) and [abi.md](../architecture/abi.md).

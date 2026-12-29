@@ -433,7 +433,7 @@ Python shim itself cannot start or exceeds the host deadline, Kimi fails open.
   2026-12-03**, a single file edit ran five hooks (six since the v4.9.4 absorb
   added `acceptance_stall_launcher`). Those first-run, steady-state and warm
   figures (4.1–4.8 s; 201–380 ms; 28–31 ms) are historical: they have not been
-  re-measured on PACT v4.9.9 and are not DSH runtime latency. See
+  re-measured on PACT v4.9.12 and are not DSH runtime latency. See
   [docs/latency.md](docs/latency.md).
 - **Counts.** Measured in an isolated hermetic `pact doctor` run on 2026-12-17
   (harness 0.11.1): 35 registrations on **13** manifest event names (PACT's
@@ -463,13 +463,14 @@ availability, because release publication does not rewrite these dated notes.
 The manifests and [CHANGELOG.md](CHANGELOG.md) in this tree prepared **v0.12.0**
 as the first automatic release candidate; when this release-lane snapshot was
 recorded on 2026-12-23, it had not yet been tagged, released or published.
-**PACT v4.9.9** (pin `c56c722b`) is absorbed as the pinned plugin, but it is
+**PACT v4.9.12** (pin `1e25abdf`) is absorbed as the pinned plugin, but it is
 **not released and not verified as a release**: the absorption is not itself a
 PACT release and is not verified as a release, and v0.11.1's release evidence
 (or its upstream verification against the pinned tree) must never be read as
-PACT v4.9.9 release parity or as evidence that v4.9.9 was released. See
-[CHANGELOG.md](CHANGELOG.md) and
-[docs/architecture/absorb-upstream-v4.9.9.md](docs/architecture/absorb-upstream-v4.9.9.md).
+PACT v4.9.12 release parity or as evidence that v4.9.12 was released. The earlier
+PACT v4.9.9 absorption (PR #66, pin `c56c722b`) remains historical and likewise
+not a PACT release. See [CHANGELOG.md](CHANGELOG.md) and
+[docs/architecture/absorb-upstream-v4.9.12.md](docs/architecture/absorb-upstream-v4.9.12.md).
 
 Four lanes guard it: contract (push, PR and non-main branch workflow_dispatch:
 tests, pin invariant, early release-version and CHANGELOG-notes check on pull
