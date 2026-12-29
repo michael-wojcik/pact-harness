@@ -5,6 +5,10 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 
+# Parity with runtime/decode.py::DENY_REASON_MAX_CHARS (v4.9.12 wait_filler_gate Tier-3 lead max: 4,806 chars).
+MAX_REFUSAL_CHARS = 8000
+
+
 @dataclass(frozen=True, slots=True)
 class RenderResult:
     exit_code: int = 0
@@ -182,4 +186,4 @@ def _native_skill_routes(value: str) -> str:
 
 def _bounded(value: str) -> str:
     clean = "".join(character if character >= " " or character in "\n\t" else "?" for character in _native_skill_routes(value))
-    return clean[:4000]
+    return clean[:MAX_REFUSAL_CHARS]

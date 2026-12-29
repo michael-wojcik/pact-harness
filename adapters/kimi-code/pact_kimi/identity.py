@@ -14,6 +14,11 @@ from typing import Any, Mapping
 from .jsonutil import JsonError, dumps, loads, object_value, string
 
 
+# Parity with runtime/decode.py::DENY_REASON_MAX_CHARS and render.MAX_REFUSAL_CHARS
+# (v4.9.12 wait_filler_gate Tier-3 lead max: 4,806 chars).
+MAX_DEFERRED_REASON_CHARS = 8000
+
+
 class IdentityError(ValueError):
     pass
 
@@ -62,9 +67,9 @@ class IdentityStore:
         with self._locked(key, deadline) as state:
             deferred = state["deferred"]
             for reason in reasons:
-                clean = reason.strip()
-                if clean and clean not in deferred:
-                    deferred.append(clean[:4000])
+                bounded = reason.strip()[:MAX_DEFERRED_REASON_CHARS]
+                if bounded and bounded not in deferred:
+                    deferred.append(bounded)
             state["deferred"] = deferred[-16:]
 
     def deferred(self, native: Mapping[str, Any], *, deadline: float | None = None) -> list[str]:
@@ -555,7 +560,7 @@ def _validate_state(value: dict[str, Any]) -> None:
     if (
         not isinstance(value["deferred"], list)
         or len(value["deferred"]) > 16
-        or any(not isinstance(item, str) or len(item) > 4000 for item in value["deferred"])
+        or any(not isinstance(item, str) or len(item) > MAX_DEFERRED_REASON_CHARS for item in value["deferred"])
     ):
         raise ValueError("deferred refusal list is invalid")
 

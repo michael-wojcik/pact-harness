@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
 
 from support import fixture_payloads
 
-from pact_kimi.identity import IdentityError, IdentityStore
+from pact_kimi.identity import IdentityError, IdentityStore, MAX_DEFERRED_REASON_CHARS
 
 
 class IdentityTest(unittest.TestCase):
@@ -437,6 +436,41 @@ class IdentityTest(unittest.TestCase):
             self.assertEqual(store.deferred(self.basic[0]), ["finish HANDOFF"])
             store.consume_deferred(self.basic[0])
             self.assertEqual(store.deferred(self.basic[0]), [])
+
+    def test_deferred_refusal_preserves_tier3_length_and_truncates_over_8000(self) -> None:
+        self.assertEqual(MAX_DEFERRED_REASON_CHARS, 8000)
+        tail = " schedule_wakeup | never delivery evidence | CronCreate | own_write | other"
+        for length in (4806, 5000):
+            with self.subTest(length=length):
+                sub_root = self.root / f"deferred-{length}"
+                sub_root.mkdir(mode=0o700)
+                reason = ("d" * (length - len(tail))) + tail
+                with IdentityStore(sub_root) as store:
+                    store.defer(self.basic[0], [reason])
+                with IdentityStore(sub_root) as store:
+                    reloaded = store.deferred(self.basic[0])
+                    self.assertEqual(reloaded, [reason])
+                    self.assertEqual(len(reloaded[0]), length)
+
+        cap_root = self.root / "deferred-cap"
+        cap_root.mkdir(mode=0o700)
+        over_cap = "z" * (MAX_DEFERRED_REASON_CHARS + 1)
+        with IdentityStore(cap_root) as store:
+            store.defer(self.basic[0], [over_cap, over_cap])
+        with IdentityStore(cap_root) as store:
+            reloaded = store.deferred(self.basic[0])
+            self.assertEqual(len(reloaded), 1)
+            self.assertEqual(len(reloaded[0]), MAX_DEFERRED_REASON_CHARS)
+
+        state_files = list((cap_root / "pact-harness" / "kimi-code" / "sessions").glob("*.json"))
+        self.assertEqual(len(state_files), 1)
+        raw = json.loads(state_files[0].read_text())
+        raw["deferred"] = ["q" * (MAX_DEFERRED_REASON_CHARS + 1)]
+        state_files[0].write_text(json.dumps(raw))
+        state_files[0].chmod(0o600)
+        with self.assertRaises(IdentityError):
+            with IdentityStore(cap_root) as store:
+                store.deferred(self.basic[0])
 
     def test_state_root_and_ancestor_symlinks_are_refused(self) -> None:
         outside = Path(self.temporary.name) / "outside"

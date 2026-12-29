@@ -6,7 +6,7 @@ import unittest
 
 from support import PLUGIN_ROOT, evaluation_response, fixture_payloads
 
-from pact_kimi.render import failure_result, observation_blocks, render_success
+from pact_kimi.render import MAX_REFUSAL_CHARS, failure_result, observation_blocks, render_success
 from pact_kimi.transport import TransportError, validate_evaluation_response
 
 
@@ -34,6 +34,35 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(shadow.exit_code, 0)
         self.assertNotIn("hookSpecificOutput", shadow.output)
         self.assertIn("would refuse", shadow.output["systemMessage"])
+
+    def test_tier3_denial_survives_untruncated_and_over_cap_truncates_at_8000(self) -> None:
+        self.assertEqual(MAX_REFUSAL_CHARS, 8000)
+        tail = " schedule_wakeup | never delivery evidence | CronCreate | own_write | other"
+        for length in (4806, 5000):
+            with self.subTest(length=length):
+                reason = ("x" * (length - len(tail))) + tail
+                self.assertEqual(len(reason), length)
+                response = evaluation_response([{"kind": "deny", "reason": reason, "rule": "wait_filler_gate"}])
+                enforced = render_success(self.pre, response, mode="enforce")
+                self.assertEqual(enforced.exit_code, 2)
+                self.assertEqual(enforced.output["hookSpecificOutput"]["permissionDecisionReason"], reason)
+                self.assertEqual(enforced.stderr, reason)
+                shadow = render_success(self.pre, response, mode="shadow")
+                self.assertEqual(shadow.exit_code, 0)
+                self.assertIn(reason, shadow.output["systemMessage"])
+                for marker in ("schedule_wakeup", "never delivery evidence", "CronCreate", "own_write", "other"):
+                    self.assertIn(marker, enforced.stderr)
+                    self.assertIn(marker, shadow.output["systemMessage"])
+
+        over_cap = "y" * (MAX_REFUSAL_CHARS + 1)
+        response = evaluation_response([{"kind": "deny", "reason": over_cap, "rule": "wait_filler_gate"}])
+        enforced = render_success(self.pre, response, mode="enforce")
+        self.assertEqual(enforced.exit_code, 2)
+        self.assertEqual(len(enforced.output["hookSpecificOutput"]["permissionDecisionReason"]), MAX_REFUSAL_CHARS)
+        self.assertEqual(len(enforced.stderr), MAX_REFUSAL_CHARS)
+        shadow = render_success(self.pre, response, mode="shadow")
+        self.assertEqual(shadow.exit_code, 0)
+        self.assertEqual(len(shadow.output["systemMessage"]), MAX_REFUSAL_CHARS)
 
     def test_full_input_and_output_rewrites(self) -> None:
         replacement = {"command": "printf safe", "timeout": 1000}

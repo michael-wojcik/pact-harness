@@ -463,6 +463,7 @@ JSON
     description="Harvest HANDOFFs for team {team_name}. Follow the Standard Harvest workflow in your pact-handoff-harvest skill. Report summary when done.")
   pact_task_update(task_id, owner="secretary")
   ```
+- [ ] **Serial-audit coverage check**: if coders worked in this comPACT and their work was committed, then unless you output the **Auditor skipped** line and its reason is still valid, run the **Serial-audit coverage check** from [orchestrate.md](orchestrate.md) after the last commit and before the next step (where that text says required before TEST): confirm `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata` on the auditor task contains `audit_summary` or `audit_summary_authored`, or dispatch a post-commit serial audit and consume its parent Agent result before proceeding.
 - [ ] **Journal event**: Write `phase_transition` to mark comPACT completion:
   ```bash
   set -e

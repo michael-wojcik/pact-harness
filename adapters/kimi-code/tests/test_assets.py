@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import ast
 import json
-import re
 import sys
 import unittest
 
@@ -324,6 +323,53 @@ class ManagedAssetsTest(unittest.TestCase):
         self.assertIn("not parallel identity parity", readme)
         self.assertIn("pact-harness:<command>", system)
         self.assertIn("AgentSwarm", system)
+
+    def test_review_scratch_script_is_byte_identical_to_vendored_upstream(self) -> None:
+        vendor_script = PLUGIN_ROOT.parents[1] / "vendor" / "pact-plugin" / "pact-plugin" / "scripts" / "review_scratch.py"
+        kimi_script = PLUGIN_ROOT / "scripts" / "review_scratch.py"
+        self.assertTrue(vendor_script.is_file(), vendor_script)
+        self.assertTrue(kimi_script.is_file(), kimi_script)
+        self.assertEqual(kimi_script.read_bytes(), vendor_script.read_bytes())
+
+    def test_v4912_review_scratch_and_kimi_safe_updates_present(self) -> None:
+        for command in ("pause", "refresh"):
+            text = (PLUGIN_ROOT / "commands" / f"{command}.md").read_text()
+            self.assertIn("shell timeout of at least 10 minutes", text, command)
+            self.assertIn("another review-scratch command is working in root", text, command)
+            self.assertIn("PACT_REVIEW_ORPHAN_HOURS", text, command)
+            self.assertIn("kept=", text, command)
+
+        wrap_up = (PLUGIN_ROOT / "commands" / "wrap-up.md").read_text()
+        self.assertIn("--keep 99", wrap_up)
+        self.assertIn('review_scratch.py" sweep', wrap_up)
+        self.assertIn("sync_status", wrap_up)
+        self.assertIn("Deactivate it LAST", wrap_up)
+
+        peer_review = (PLUGIN_ROOT / "commands" / "peer-review.md").read_text()
+        for phrase in (
+            "Dispatch: running the sweep",
+            "Dispatch: re-run limits",
+            "Review scratch: round recreated",
+            "Never set the sticky bit on {scratch_dir} itself",
+        ):
+            self.assertIn(phrase, peer_review)
+        self.assertNotIn("run_in_background", peer_review)
+
+        secretary = (PLUGIN_ROOT / "agents" / "pact-secretary.md").read_text()
+        self.assertIn("Do not run this in the turn that delivers the briefing", secretary)
+        self.assertIn("report its `sync_status` to the team-lead", secretary)
+        self.assertNotIn("If your Task tools are still missing", secretary)
+
+        compact = (PLUGIN_ROOT / "commands" / "comPACT.md").read_text()
+        for phrase in (
+            "Serial-audit coverage check",
+            "audit_summary_authored",
+            "required before TEST",
+            "parent Agent result",
+        ):
+            self.assertIn(phrase, compact)
+        self.assertNotIn("run_in_background", compact)
+        self.assertNotIn("Concurrent-audit", compact)
 
 
 if __name__ == "__main__":
