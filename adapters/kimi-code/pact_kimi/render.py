@@ -280,29 +280,43 @@ def strip_format_controls(text: str) -> str:
     return "".join(out)
 
 
-def _sanitize(value: str) -> str:
+def strip_and_refresh_truncation_marker(
+    value: str, *, strip_whitespace: bool = False
+) -> tuple[str, bool]:
     raw_match = _TRUNCATION_MARKER_RE.search(value)
     if raw_match is not None and int(raw_match.group(1)) == raw_match.start():
         head_stripped = strip_format_controls(value[: raw_match.start()])
         if not head_stripped.endswith(UNTERMINATED_CONTROL_MARKER):
-            head = _native_skill_routes(head_stripped)
-            return f"{head}{_format_truncation_marker(len(head))}"
+            if strip_whitespace:
+                head_stripped = head_stripped.strip()
+            return head_stripped, True
     stripped = strip_format_controls(value)
     pre_match = _TRUNCATION_MARKER_RE.search(stripped)
     if pre_match is not None and int(pre_match.group(1)) == pre_match.start():
-        head = _native_skill_routes(stripped[: pre_match.start()])
-        return f"{head}{_format_truncation_marker(len(head))}"
-    return _native_skill_routes(stripped)
+        head = stripped[: pre_match.start()]
+        if strip_whitespace:
+            head = head.strip()
+        return head, True
+    if strip_whitespace:
+        stripped = stripped.strip()
+    return stripped, False
+
+
+def _sanitize(value: str) -> str:
+    body, has_marker = strip_and_refresh_truncation_marker(value, strip_whitespace=False)
+    body = _native_skill_routes(body)
+    if has_marker:
+        return f"{body}{_format_truncation_marker(len(body))}"
+    return body
 
 
 def _bounded(value: str) -> str:
-    clean = _sanitize(value)
-    if len(clean) <= MAX_REFUSAL_CHARS:
-        return clean
-    match = _TRUNCATION_MARKER_RE.search(clean)
-    if match is not None:
-        head = clean[: match.start()]
-        trimmed = head[:MAX_REFUSAL_CHARS]
+    body, has_marker = strip_and_refresh_truncation_marker(value, strip_whitespace=False)
+    body = _native_skill_routes(body)
+    if has_marker:
+        trimmed = body[:MAX_REFUSAL_CHARS]
         return f"{trimmed}{_format_truncation_marker(len(trimmed))}"
-    trimmed = clean[:MAX_REFUSAL_CHARS]
+    if len(body) <= MAX_REFUSAL_CHARS:
+        return body
+    trimmed = body[:MAX_REFUSAL_CHARS]
     return f"{trimmed}{_format_truncation_marker(len(trimmed))}"

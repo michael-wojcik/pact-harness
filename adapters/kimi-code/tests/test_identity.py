@@ -572,10 +572,37 @@ class IdentityTest(unittest.TestCase):
         self.assertEqual(reloaded_marked_emoji, reloaded_emoji)
         self.assertEqual(reloaded_marked_emoji[0].count("[text truncated;"), 1)
 
-        # 4. Artificially tiny byte budget falls back cleanly to bare head without marker.
+        # 4. Artificially tiny byte budget falls back cleanly to bare head without marker,
+        #    and never strips a mismatched literal hook-quoted marker during byte-budget shrink.
         tiny = _fit_deferred_item("hello world " * 10, 20)
         self.assertNotIn("[text truncated;", tiny)
         self.assertLessEqual(len(dumps([tiny], maximum=MAX_STATE_BYTES)), 20)
+
+        mismatched_literal = "😀\n[text truncated; showing first 500 characters]"
+        shrunk_literal = _fit_deferred_item(mismatched_literal, 45)
+        self.assertTrue(shrunk_literal.startswith("😀\n[text truncated; showing"))
+        self.assertGreater(len(shrunk_literal), 10)
+        self.assertLessEqual(len(dumps([shrunk_literal], maximum=MAX_STATE_BYTES)), 45)
+
+        # R8-S2: Over-cap deferred refusal ending with a mismatched literal quoted marker trims at 8,000 (not 7,970),
+        #        while genuine upstream markers with stripped \u200e chars refresh to the exact post-strip length.
+        r8_root = self.root / "r8-marker-parity"
+        r8_root.mkdir(mode=0o700)
+        quoted_over_cap = ("a" * 7970) + "\n[text truncated; showing first 500 characters]"
+        lrm_8000 = ("\u200e" * 60) + ("x" * 7940) + expected_marker
+        lrm_4000 = ("\u200e" * 5) + ("x" * 3995) + "\n[text truncated; showing first 4000 characters]"
+        with IdentityStore(r8_root) as store:
+            store.defer(self.basic[0], [quoted_over_cap, lrm_8000, lrm_4000])
+        with IdentityStore(r8_root) as store:
+            r8_reloaded = store.deferred(self.basic[0])
+        self.assertEqual(
+            r8_reloaded,
+            [
+                quoted_over_cap[:MAX_DEFERRED_REASON_CHARS] + expected_marker,
+                ("x" * 7940) + "\n[text truncated; showing first 7940 characters]",
+                ("x" * 3995) + "\n[text truncated; showing first 3995 characters]",
+            ],
+        )
 
         # 5. Adversarial 4,301+ digit, leading-zero, and fullwidth Unicode-digit markers never crash
         #    int_max_str_digits and are bounded + canonicalized; short quoted markers stay verbatim.

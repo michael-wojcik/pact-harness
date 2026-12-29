@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .jsonutil import JsonError, dumps, loads, object_value, string
-from .render import strip_format_controls
+from .render import strip_and_refresh_truncation_marker
 
 
 # Parity with runtime/decode.py::DENY_REASON_MAX_CHARS and render.MAX_REFUSAL_CHARS
@@ -645,23 +645,16 @@ def _valid_deferred_item(value: Any) -> bool:
     return marker_count is not None and len(head) <= MAX_DEFERRED_REASON_CHARS and marker_count == len(head)
 
 
-def _sanitize_deferred_text(value: str) -> str:
-    return strip_format_controls(value)
-
-
 def _bound_deferred_reason(reason: str) -> str:
-    clean = _sanitize_deferred_text(reason).strip()
-    if not clean:
+    body, has_marker = strip_and_refresh_truncation_marker(reason, strip_whitespace=True)
+    if not body:
         return ""
-    if len(clean) <= MAX_DEFERRED_REASON_CHARS:
-        return clean
-    head, marker_count = _split_truncation_marker(clean)
-    if marker_count is not None:
-        if len(head) <= MAX_DEFERRED_REASON_CHARS and marker_count == len(head):
-            return clean
-        trimmed = head[:MAX_DEFERRED_REASON_CHARS]
+    if has_marker:
+        trimmed = body[:MAX_DEFERRED_REASON_CHARS]
         return f"{trimmed}{_format_truncation_marker(len(trimmed))}"
-    trimmed = clean[:MAX_DEFERRED_REASON_CHARS]
+    if len(body) <= MAX_DEFERRED_REASON_CHARS:
+        return body
+    trimmed = body[:MAX_DEFERRED_REASON_CHARS]
     return f"{trimmed}{_format_truncation_marker(len(trimmed))}"
 
 
@@ -675,7 +668,8 @@ def _json_byte_length(value: Any) -> int:
 def _fit_deferred_item(value: str, max_json_bytes: int) -> str:
     if _json_byte_length([value]) <= max_json_bytes:
         return value
-    body, _ = _split_truncation_marker(value)
+    head, marker_count = _split_truncation_marker(value)
+    body = head if marker_count is not None and marker_count == len(head) else value
     if _json_byte_length([_format_truncation_marker(0)]) > max_json_bytes:
         # Artificially tiny byte budget: fall back to bare head without marker.
         low = 0

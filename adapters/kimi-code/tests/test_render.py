@@ -353,9 +353,66 @@ class RenderTest(unittest.TestCase):
             self.assertEqual(lrm_res.exit_code, 2)
             self.assertEqual(lrm_res.stderr, ("x" * 7940) + "\n[text truncated; showing first 7940 characters]")
             self.assertNotIn("\u200e", lrm_res.stderr)
+
+            # R8-S2: Same upstream decode_hook_output deny AND SubagentStop block (4,000-char bound)
+            # routed through IdentityStore.defer() -> render_success() refresh cleanly to 7,940 and 3,995.
+            block_stdout = json.dumps(
+                {"decision": "block", "reason": ("\u200e" * 5) + ("x" * 4000)}
+            ).encode("utf-8")
+            decoded_block = decode_hook_output(
+                hook="subagent_gate",
+                exit_code=0,
+                stdout=block_stdout,
+                stderr=b"",
+            )
+            block_reasons = [d.reason for d in decoded_block.directives if d.kind == "block" and d.reason]
+            self.assertEqual(len(block_reasons), 1)
+            self.assertTrue(block_reasons[0].endswith("\n[text truncated; showing first 4000 characters]"))
+
+            with tempfile.TemporaryDirectory() as tmp:
+                def_state = Path(tmp) / "defer-lrm"
+                def_state.mkdir(mode=0o700)
+                def_state.chmod(0o700)
+                with IdentityStore(def_state) as store:
+                    store.defer(self.pre, [upstream_reason])
+                    stored_deny = store.deferred(self.pre)
+                self.assertEqual(
+                    stored_deny,
+                    [("x" * 7940) + "\n[text truncated; showing first 7940 characters]"],
+                )
+                def_deny_res = render_success(self.pre, evaluation_response(), mode="enforce", deferred=stored_deny)
+                self.assertEqual(
+                    def_deny_res.stderr,
+                    "PACT deferred refusal: " + ("x" * 7940) + "\n[text truncated; showing first 7940 characters]",
+                )
+
+                blk_state = Path(tmp) / "defer-block-lrm"
+                blk_state.mkdir(mode=0o700)
+                blk_state.chmod(0o700)
+                with IdentityStore(blk_state) as store:
+                    store.defer(self.pre, block_reasons)
+                    stored_block = store.deferred(self.pre)
+                self.assertEqual(
+                    stored_block,
+                    [("x" * 3995) + "\n[text truncated; showing first 3995 characters]"],
+                )
+                def_blk_res = render_success(self.pre, evaluation_response(), mode="enforce", deferred=stored_block)
+                self.assertEqual(
+                    def_blk_res.stderr,
+                    "PACT deferred refusal: " + ("x" * 3995) + "\n[text truncated; showing first 3995 characters]",
+                )
         finally:
             if inserted:
                 sys.path.remove(python_src)
+
+        # R8-S2: Over-cap refusal ending with a mismatched literal hook-quoted marker trims at 8,000 (not 7,970).
+        quoted_over_cap = ("a" * 7970) + "\n[text truncated; showing first 500 characters]"
+        quoted_over_res = render_success(
+            self.pre,
+            evaluation_response([{"kind": "deny", "reason": quoted_over_cap, "rule": "test_gate"}]),
+            mode="enforce",
+        )
+        self.assertEqual(quoted_over_res.stderr, quoted_over_cap[:MAX_REFUSAL_CHARS] + TRUNCATION_MARKER)
 
         # 10 LRM chars stripped from 8,000-char pre-truncated refusal (8,038 > 8,000 total) stays exact at 7,990.
         lrm_10 = ("\u200e" * 10) + ("x" * 7990) + TRUNCATION_MARKER
@@ -395,7 +452,11 @@ class RenderTest(unittest.TestCase):
             sock = state / "w.sock"
             session_id = "session_451ca365-499c-4cc3-924d-862209213d3a"
 
-            env = os.environ.copy()
+            env = {
+                key: val
+                for key, val in os.environ.items()
+                if not key.startswith(("PACT_", "CLAUDE_", "DSH_", "ANTIGRAVITY_"))
+            }
             env.update(
                 {
                     "HOME": str(root),
