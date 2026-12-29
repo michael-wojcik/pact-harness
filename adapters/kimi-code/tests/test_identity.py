@@ -489,8 +489,10 @@ class IdentityTest(unittest.TestCase):
 
         for invalid_deferred in (
             ["q" * (MAX_DEFERRED_REASON_CHARS + 1)],
-            [("q" * 5000) + f"\n[text truncated; showing first {MAX_DEFERRED_REASON_CHARS} characters]"],
+            [("q" * (MAX_DEFERRED_REASON_CHARS - 10)) + f"\n[text truncated; showing first {MAX_DEFERRED_REASON_CHARS} characters]"],
             [("q" * (MAX_DEFERRED_REASON_CHARS + 1)) + f"\n[text truncated; showing first {MAX_DEFERRED_REASON_CHARS + 1} characters]"],
+            [("a" * MAX_DEFERRED_REASON_CHARS) + "\n[text truncated; showing first " + ("0" * 4295) + "8000 characters]"],
+            [("a" * MAX_DEFERRED_REASON_CHARS) + "\n[text truncated; showing first " + ("０" * 4295) + "８０００ characters]"],
         ):
             with self.subTest(invalid_deferred=invalid_deferred[0][-60:]):
                 raw["deferred"] = invalid_deferred
@@ -574,6 +576,31 @@ class IdentityTest(unittest.TestCase):
         tiny = _fit_deferred_item("hello world " * 10, 20)
         self.assertNotIn("[text truncated;", tiny)
         self.assertLessEqual(len(dumps([tiny], maximum=MAX_STATE_BYTES)), 20)
+
+        # 5. Adversarial 4,301+ digit, leading-zero, and fullwidth Unicode-digit markers never crash
+        #    int_max_str_digits and are bounded + canonicalized; short quoted markers stay verbatim.
+        adv_root = self.root / "dynamic-adversarial-markers"
+        adv_root.mkdir(mode=0o700)
+        huge_digits_short = "x\n[text truncated; showing first " + ("9" * 4301) + " characters]"
+        huge_digits_long = ("x" * 4000) + "\n[text truncated; showing first " + ("9" * 4301) + " characters]"
+        leading_zero_forged = ("a" * MAX_DEFERRED_REASON_CHARS) + "\n[text truncated; showing first " + ("0" * 4295) + "8000 characters]"
+        fullwidth_forged = ("b" * MAX_DEFERRED_REASON_CHARS) + "\n[text truncated; showing first " + ("０" * 4295) + "８０００ characters]"
+        short_quoted = "Hook quoted error:\n[text truncated; showing first 500 characters]"
+
+        with IdentityStore(adv_root) as store:
+            store.defer(
+                self.basic[0],
+                [huge_digits_short, huge_digits_long, leading_zero_forged, fullwidth_forged, short_quoted],
+            )
+        with IdentityStore(adv_root) as store:
+            adv_reloaded = store.deferred(self.basic[0])
+
+        self.assertEqual(len(adv_reloaded), 5)
+        self.assertEqual(adv_reloaded[0], huge_digits_short)
+        self.assertEqual(adv_reloaded[1], huge_digits_long[:MAX_DEFERRED_REASON_CHARS] + expected_marker)
+        self.assertEqual(adv_reloaded[2], ("a" * MAX_DEFERRED_REASON_CHARS) + expected_marker)
+        self.assertEqual(adv_reloaded[3], ("b" * MAX_DEFERRED_REASON_CHARS) + expected_marker)
+        self.assertEqual(adv_reloaded[4], short_quoted)
 
     def test_deferred_refusal_json_byte_budget_survives_escaped_ascii_unicode_emoji_and_full_agents(self) -> None:
         self.assertEqual(MAX_STATE_BYTES, 256 * 1024)

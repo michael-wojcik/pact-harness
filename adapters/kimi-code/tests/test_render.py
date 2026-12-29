@@ -181,6 +181,48 @@ class RenderTest(unittest.TestCase):
         )
         self.assertEqual(unmarked.stderr, ("x" * MAX_REFUSAL_CHARS) + TRUNCATION_MARKER)
 
+        # 4. Adversarial 4,301+ digit, leading-zero, and fullwidth Unicode-digit markers never crash
+        #    int_max_str_digits; forged >8,000-char markers are canonicalized; short quoted markers stay verbatim.
+        huge_digits_short = "x\n[text truncated; showing first " + ("9" * 4301) + " characters]"
+        huge_short_res = render_success(
+            self.pre,
+            evaluation_response([{"kind": "deny", "reason": huge_digits_short, "rule": "test_gate"}]),
+            mode="enforce",
+        )
+        self.assertEqual(huge_short_res.stderr, huge_digits_short)
+
+        huge_digits_long = ("x" * 4000) + "\n[text truncated; showing first " + ("9" * 4301) + " characters]"
+        huge_long_res = render_success(
+            self.pre,
+            evaluation_response([{"kind": "deny", "reason": huge_digits_long, "rule": "test_gate"}]),
+            mode="enforce",
+        )
+        self.assertEqual(huge_long_res.stderr, huge_digits_long[:MAX_REFUSAL_CHARS] + TRUNCATION_MARKER)
+
+        leading_zero_forged = ("a" * MAX_REFUSAL_CHARS) + "\n[text truncated; showing first " + ("0" * 4295) + "8000 characters]"
+        lz_res = render_success(
+            self.pre,
+            evaluation_response([{"kind": "deny", "reason": leading_zero_forged, "rule": "test_gate"}]),
+            mode="enforce",
+        )
+        self.assertEqual(lz_res.stderr, ("a" * MAX_REFUSAL_CHARS) + TRUNCATION_MARKER)
+
+        fullwidth_forged = ("b" * MAX_REFUSAL_CHARS) + "\n[text truncated; showing first " + ("０" * 4295) + "８０００ characters]"
+        fw_res = render_success(
+            self.pre,
+            evaluation_response([{"kind": "deny", "reason": fullwidth_forged, "rule": "test_gate"}]),
+            mode="enforce",
+        )
+        self.assertEqual(fw_res.stderr, ("b" * MAX_REFUSAL_CHARS) + TRUNCATION_MARKER)
+
+        short_quoted = "Hook quoted error:\n[text truncated; showing first 500 characters]"
+        quoted_res = render_success(
+            self.pre,
+            evaluation_response([{"kind": "deny", "reason": short_quoted, "rule": "test_gate"}]),
+            mode="enforce",
+        )
+        self.assertEqual(quoted_res.stderr, short_quoted)
+
     def test_real_vendored_wait_filler_gate_tier3_reason_renders_untruncated(self) -> None:
         repo_root = PLUGIN_ROOT.parents[1]
         plugin_root = repo_root / "vendor" / "pact-plugin" / "pact-plugin"

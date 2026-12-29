@@ -24,7 +24,9 @@ MAX_DEFERRED_REASON_CHARS = 8000
 MAX_STATE_BYTES = 256 * 1024
 MAX_DEFERRED_JSON_BYTES = 64 * 1024
 
-_TRUNCATION_MARKER_RE = re.compile(r"\n\[text truncated; showing first (\d+) characters\]\Z")
+_TRUNCATION_MARKER_RE = re.compile(
+    r"\n\[text truncated; showing first (0|[1-9][0-9]{0,5}) characters\]\Z"
+)
 _ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 # Align with runtime/decode.py G-63 targeted bidi/zero-width set: preserve
@@ -643,10 +645,10 @@ def _split_truncation_marker(value: str) -> tuple[str, int | None]:
 def _valid_deferred_item(value: Any) -> bool:
     if not isinstance(value, str):
         return False
+    if len(value) <= MAX_DEFERRED_REASON_CHARS:
+        return True
     head, marker_count = _split_truncation_marker(value)
-    if marker_count is not None:
-        return len(head) <= MAX_DEFERRED_REASON_CHARS and marker_count == len(head)
-    return len(value) <= MAX_DEFERRED_REASON_CHARS
+    return marker_count is not None and len(head) <= MAX_DEFERRED_REASON_CHARS and marker_count == len(head)
 
 
 def _sanitize_deferred_text(value: str) -> str:
@@ -671,16 +673,14 @@ def _bound_deferred_reason(reason: str) -> str:
     clean = _sanitize_deferred_text(reason).strip()
     if not clean:
         return ""
-    head, marker_count = _split_truncation_marker(clean)
-    if marker_count is not None:
-        if len(head) <= MAX_DEFERRED_REASON_CHARS:
-            if marker_count == len(head):
-                return clean
-            return f"{head}{_format_truncation_marker(len(head))}"
-        trimmed = head[:MAX_DEFERRED_REASON_CHARS]
-        return f"{trimmed}{_format_truncation_marker(len(trimmed))}"
     if len(clean) <= MAX_DEFERRED_REASON_CHARS:
         return clean
+    head, marker_count = _split_truncation_marker(clean)
+    if marker_count is not None:
+        if len(head) <= MAX_DEFERRED_REASON_CHARS and marker_count == len(head):
+            return clean
+        trimmed = head[:MAX_DEFERRED_REASON_CHARS]
+        return f"{trimmed}{_format_truncation_marker(len(trimmed))}"
     trimmed = clean[:MAX_DEFERRED_REASON_CHARS]
     return f"{trimmed}{_format_truncation_marker(len(trimmed))}"
 

@@ -388,13 +388,14 @@ class ManagedAssetsTest(unittest.TestCase):
         self.assertNotIn("run_in_background", compact)
         self.assertNotIn("Concurrent-audit", compact)
 
-        audit = (PLUGIN_ROOT / "protocols" / "pact-audit.md").read_text()
-        for phrase in (
-            "before you close a comPACT in which coders worked and their work was committed",
-            "Auditor skipped",
-            "audit_summary_authored",
-        ):
-            self.assertIn(phrase, audit)
+        for protocol_rel in ("protocols/pact-audit.md", "protocols/pact-protocols.md"):
+            audit = (PLUGIN_ROOT / protocol_rel).read_text()
+            for phrase in (
+                "before you close a comPACT in which coders worked and their work was committed",
+                "Auditor skipped",
+                "audit_summary_authored",
+            ):
+                self.assertIn(phrase, audit, f"{protocol_rel}: {phrase}")
 
     def test_review_scratch_cli_help_and_sweep_dry_run_smoke(self) -> None:
         script = PLUGIN_ROOT / "scripts" / "review_scratch.py"
