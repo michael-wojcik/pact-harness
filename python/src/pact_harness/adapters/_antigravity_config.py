@@ -384,7 +384,9 @@ _ASSIGNMENT_REDACTION_PATTERN = (
 
 _ASSIGNMENT_REDACTION_RE = re.compile(_ASSIGNMENT_REDACTION_PATTERN)
 
-_ASSIGNMENT_SCAN_RE = re.compile(rf"{_ASSIGNMENT_REDACTION_PATTERN}|(?P<strq>['\"])")
+_ASSIGNMENT_SCAN_RE = re.compile(
+    r"""(?<![A-Za-z0-9_-])(?P<ukey>[A-Za-z0-9_-]+)[ \t]*(?P<usep>:|=(?!=))|(?P<strq>['"])"""
+)
 
 _ASSIGNMENT_PREFIX_RE = re.compile(r"[ \t]*(?:\r?\n[ \t]+)?")
 
@@ -786,16 +788,20 @@ def _has_cookie_pair(text: str, start: int, end: int) -> bool:
     return False
 
 
-def _is_py_string_prefix_before(text: str, q_start: int) -> bool:
-    for width in (1, 2):
+def _py_prefix_start(text: str, q_start: int, min_start: int = 0) -> int:
+    for width in (2, 1):
         prefix_start = q_start - width
-        if prefix_start < 0:
+        if prefix_start < min_start:
             continue
         if prefix_start > 0 and (text[prefix_start - 1].isalnum() or text[prefix_start - 1] == "_"):
             continue
         if text[prefix_start:q_start].lower() in _PY_STRING_PREFIXES:
-            return True
-    return False
+            return prefix_start
+    return q_start
+
+
+def _is_py_string_prefix_before(text: str, q_start: int) -> bool:
+    return _py_prefix_start(text, q_start) < q_start
 
 
 def _prefixed_quote_pos(text: str, start: int) -> int:
@@ -811,6 +817,48 @@ def _prefixed_quote_pos(text: str, start: int) -> int:
     ):
         return start + 2
     return -1
+
+
+def _has_unescaped_quote(inner: str, quote: str) -> bool:
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == quote:
+            return True
+        i += 1
+    return False
+
+
+def _find_closing_bracket(text: str, start: int, line_end: int) -> int:
+    """Return index of the first enclosing ``]`` in ``text[start:line_end]``, skipping ``[REDACTED]`` spans."""
+    k = start
+    while k < line_end:
+        if text.startswith("[REDACTED]", k, line_end):
+            k += len("[REDACTED]")
+            continue
+        if text[k] == "]":
+            return k
+        k += 1
+    return line_end
+
+
+def _scan_delimited_unquoted_end(text: str, start: int, line_end: int) -> int:
+    """Scan an unquoted value inside a quoted-key container up to ``,``/``}``/``]`` or ``line_end``."""
+    k = start
+    while k < line_end:
+        if text.startswith("[REDACTED]", k, line_end):
+            k += len("[REDACTED]")
+            continue
+        if text[k] in (",", "}", "]"):
+            break
+        k += 1
+    while k > start and text[k - 1] in (" ", "\t"):
+        k -= 1
+    return k
 
 
 def _unescape_quote_layer(inner: str, quote: str) -> str:
@@ -945,11 +993,8 @@ def _redact_assignment_secrets(text: str, *, _depth: int = 0) -> str:
             no_close_squote_until = line_end
         return -1, 1
 
-    def _consume_closed_string(q_start: int, quote: str) -> int:
+    def _redact_closed_string_body(q_start: int, q_close: int, delim_len: int, quote: str) -> int:
         nonlocal cursor
-        q_close, delim_len = _scan_closed_quote(q_start, quote)
-        if q_close == -1:
-            return q_start + delim_len
         inner_start = q_start + delim_len
         if _depth < 3 and (
             text.find(":", inner_start, q_close) != -1
@@ -958,7 +1003,7 @@ def _redact_assignment_secrets(text: str, *, _depth: int = 0) -> str:
             inner = text[inner_start:q_close]
             delim = quote * delim_len
             escaped_q = f"\\{quote}"
-            if delim_len == 1 and escaped_q in inner:
+            if escaped_q in inner and (delim_len == 1 or not _has_unescaped_quote(inner, quote)):
                 decoded = _unescape_quote_layer(inner, quote)
                 redacted_decoded = _redact_assignment_secrets(decoded, _depth=_depth + 1)
                 if redacted_decoded != decoded:
@@ -976,27 +1021,66 @@ def _redact_assignment_secrets(text: str, *, _depth: int = 0) -> str:
                     cursor = q_close + delim_len
         return q_close + delim_len
 
+    def _consume_closed_string(q_start: int, quote: str) -> int:
+        q_close, delim_len = _scan_closed_quote(q_start, quote)
+        if q_close == -1:
+            return q_start + delim_len
+        return _redact_closed_string_body(q_start, q_close, delim_len, quote)
+
+    def _header_line_end(key_span_start: int, val_start: int) -> int:
+        line_end = _line_end_for(val_start)
+        if key_span_start > 0 and text[key_span_start - 1] == "[":
+            return _find_closing_bracket(text, val_start, line_end)
+        return line_end
+
     while pos < length:
         key_match = _ASSIGNMENT_SCAN_RE.search(text, pos)
         if key_match is None:
             break
         strq = key_match.group("strq")
         if strq is not None:
-            pos = _consume_closed_string(key_match.start(), strq)
-            continue
-
-        qkey = key_match.group("qkey")
-        if qkey is not None:
-            key = qkey
-            qpfx = key_match.group("qpfx") or ""
-            quote = key_match.group("q")
-            sep = key_match.group("qsep")
-            rendered_prefix = f"{qpfx}{quote}{key}{quote}{sep}"
+            q_start = key_match.start()
+            q_close, delim_len = _scan_closed_quote(q_start, strq)
+            if q_close == -1:
+                pos = q_start + delim_len
+                continue
+            q_end = q_close + delim_len
+            key_start = _py_prefix_start(text, q_start, cursor)
+            sep_pos = q_end
+            while sep_pos < length and text[sep_pos] in (" ", "\t"):
+                sep_pos += 1
+            is_quoted_key_candidate = (
+                (
+                    key_start == 0
+                    or not (
+                        text[key_start - 1].isalnum()
+                        or text[key_start - 1] in ("_", "-", "=")
+                    )
+                )
+                and sep_pos < length
+                and (
+                    text[sep_pos] == ":"
+                    or (
+                        text[sep_pos] == "="
+                        and not (sep_pos + 1 < length and text[sep_pos + 1] == "=")
+                    )
+                )
+            )
+            if not is_quoted_key_candidate:
+                pos = _redact_closed_string_body(q_start, q_close, delim_len, strq)
+                continue
+            key = text[q_start + delim_len : q_close]
+            sep = text[sep_pos]
+            rendered_prefix = f"{text[key_start:q_end]}{sep}"
+            key_span_start = key_start
+            key_span_end = sep_pos + 1
             is_quoted_key = True
         else:
             key = key_match.group("ukey")
             sep = key_match.group("usep")
             rendered_prefix = f"{key}{sep}"
+            key_span_start = key_match.start()
+            key_span_end = key_match.end()
             is_quoted_key = False
 
         is_concrete_secret = _CONCRETE_SECRET_KEY_KEYWORD_RE.search(key) is not None
@@ -1008,20 +1092,20 @@ def _redact_assignment_secrets(text: str, *, _depth: int = 0) -> str:
         )
         if not (is_concrete_secret or is_auth_header or is_cookie_header):
             if sep == "=":
-                v = key_match.end()
+                v = key_span_end
                 while v < length and text[v] in (" ", "\t"):
                     v += 1
                 q_pos = _prefixed_quote_pos(text, v)
                 if q_pos != -1:
                     pos = _consume_closed_string(q_pos, text[q_pos])
                     continue
-            pos = key_match.end()
+            pos = key_span_end
             continue
 
-        prefix_match = _ASSIGNMENT_PREFIX_RE.match(text, key_match.end())
-        val_start = prefix_match.end() if prefix_match is not None else key_match.end()
+        prefix_match = _ASSIGNMENT_PREFIX_RE.match(text, key_span_end)
+        val_start = prefix_match.end() if prefix_match is not None else key_span_end
         if val_start >= length:
-            pos = key_match.end()
+            pos = key_span_end
             continue
 
         val_end: int | None = None
@@ -1057,23 +1141,13 @@ def _redact_assignment_secrets(text: str, *, _depth: int = 0) -> str:
                     or text.startswith("[REDACTED]", inner_start, inner_end)
                 ):
                     val_end = q_end
-            elif not is_quoted_key and sep == ":" and text.startswith("[REDACTED]", val_start):
+            elif not is_quoted_key and _AUTH_HEADER_SCHEME_RE.match(text, val_start) is not None:
+                val_end = _header_line_end(key_span_start, val_start)
+            elif is_quoted_key and _AUTH_HEADER_SCHEME_RE.match(text, val_start) is not None:
+                val_end = _scan_delimited_unquoted_end(text, val_start, _line_end_for(val_start))
+            elif text.startswith("[REDACTED]", val_start):
                 val_match = _ASSIGNMENT_VALUE_RE.match(text, val_start)
                 val_end = val_match.end() if val_match is not None else val_start + len("[REDACTED]")
-            elif (
-                not is_quoted_key
-                and sep == ":"
-                and _AUTH_HEADER_SCHEME_RE.match(text, val_start) is not None
-            ):
-                val_end = _line_end_for(val_start)
-                if (
-                    key_match.start() > 0
-                    and text[key_match.start() - 1] == "["
-                    and val_end > val_start
-                    and text[val_end - 1] == "]"
-                    and not text.endswith("[REDACTED]", 0, val_end)
-                ):
-                    val_end -= 1
             elif is_quoted_key or sep == "=":
                 val_match = _ASSIGNMENT_VALUE_RE.match(text, val_start)
                 if val_match is not None:
@@ -1102,8 +1176,12 @@ def _redact_assignment_secrets(text: str, *, _depth: int = 0) -> str:
                 after_q = q_end
                 while after_q < length and text[after_q] in (" ", "\t"):
                     after_q += 1
-                if not is_quoted_key and sep == ":" and after_q < length and text[after_q] in ("=", ";"):
-                    val_end = _line_end_for(val_start)
+                if after_q < length and text[after_q] in ("=", ";"):
+                    val_end = (
+                        _scan_delimited_unquoted_end(text, val_start, _line_end_for(val_start))
+                        if is_quoted_key
+                        else _header_line_end(key_span_start, val_start)
+                    )
                 elif (
                     is_quoted_key
                     or sep == "="
@@ -1111,42 +1189,51 @@ def _redact_assignment_secrets(text: str, *, _depth: int = 0) -> str:
                     or _has_cookie_pair(text, inner_start, inner_end)
                 ):
                     val_end = q_end
-            elif not is_quoted_key and sep == ":" and text.startswith("[REDACTED]", val_start):
+            elif not is_quoted_key and text.startswith("[REDACTED]", val_start):
                 val_match = _ASSIGNMENT_VALUE_RE.match(text, val_start)
                 red_end = val_match.end() if val_match is not None else val_start + len("[REDACTED]")
                 after_r = red_end
                 while after_r < length and text[after_r] in (" ", "\t"):
                     after_r += 1
                 if after_r < length and text[after_r] in ("=", ";"):
-                    val_end = _line_end_for(val_start)
+                    val_end = _header_line_end(key_span_start, val_start)
                 else:
                     val_end = red_end
             elif is_quoted_key or sep == "=":
                 val_match = _ASSIGNMENT_VALUE_RE.match(text, val_start)
                 if val_match is not None:
-                    val_end = val_match.end()
+                    tok_end = val_match.end()
+                    if _AUTH_HEADER_SCHEME_RE.match(text, val_start) is not None:
+                        after_scheme = tok_end
+                        while after_scheme < length and text[after_scheme] in (" ", "\t"):
+                            after_scheme += 1
+                        cred_match = _ASSIGNMENT_VALUE_RE.match(text, after_scheme)
+                        if cred_match is not None:
+                            tok_end = cred_match.end()
+                    after_v = tok_end
+                    while after_v < length and text[after_v] in (" ", "\t"):
+                        after_v += 1
+                    if after_v < length and text[after_v] in ("=", ";"):
+                        val_end = (
+                            _scan_delimited_unquoted_end(text, val_start, _line_end_for(val_start))
+                            if is_quoted_key
+                            else _header_line_end(key_span_start, val_start)
+                        )
+                    else:
+                        val_end = tok_end
             else:
                 line_end = _line_end_for(val_start)
                 if val_start >= no_cookie_pair_until:
                     if _has_cookie_pair(text, val_start, line_end):
-                        val_end = line_end
+                        val_end = _header_line_end(key_span_start, val_start)
                     else:
                         no_cookie_pair_until = line_end
-            if (
-                val_end is not None
-                and key_match.start() > 0
-                and text[key_match.start() - 1] == "["
-                and val_end > val_start
-                and text[val_end - 1] == "]"
-                and not text.endswith("[REDACTED]", 0, val_end)
-            ):
-                val_end -= 1
 
         if val_end is None:
-            pos = key_match.end()
+            pos = key_span_end
             continue
 
-        out.append(text[cursor : key_match.start()])
+        out.append(text[cursor:key_span_start])
         out.append(f"{rendered_prefix}[REDACTED]")
         cursor = val_end
         pos = cursor
@@ -1158,11 +1245,14 @@ def _redact_assignment_secrets(text: str, *, _depth: int = 0) -> str:
 
 def _redact_secrets(text: str) -> str:
     """Replace common secret/credential patterns in ``text`` with ``[REDACTED]``."""
-    redacted = text
-    for pattern in _SECRET_REDACTION_PATTERNS:
-        redacted = pattern.sub("[REDACTED]", redacted)
+    redacted = _SECRET_REDACTION_PATTERNS[0].sub("[REDACTED]", text)
     redacted = _redact_assignment_secrets(redacted)
-    return redacted
+    after_patterns = redacted
+    for pattern in _SECRET_REDACTION_PATTERNS[1:]:
+        after_patterns = pattern.sub("[REDACTED]", after_patterns)
+    if after_patterns != redacted:
+        after_patterns = _redact_assignment_secrets(after_patterns)
+    return after_patterns
 
 
 def _neutralize_broken_stderr(stream: TextIO) -> None:

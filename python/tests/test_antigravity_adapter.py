@@ -12433,7 +12433,15 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
             "Authorization:[REDACTED]",
         ),
         (
-            "Authorization: Bearer 12345678!SuperSecretPart2, ok=1",
+            "Authorization: Bearer 12345678!SuperSecretPart2, realm=TopSecret",
+            "Authorization:[REDACTED]",
+        ),
+        (
+            "[Authorization: Bearer 12345678!SuperSecretPart2], ok=1",
+            "[Authorization:[REDACTED]], ok=1",
+        ),
+        (
+            "Authorization: [REDACTED], ok=1",
             "Authorization:[REDACTED], ok=1",
         ),
         (
@@ -12449,8 +12457,28 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
             "Cookie:[REDACTED]",
         ),
         (
+            "Cookie: AKIAIOSFODNN7EXAMPLE/part2 = secret_val",
+            "Cookie:[REDACTED]",
+        ),
+        (
+            "Cookie: AKIAIOSFODNN7EXAMPLE; other",
+            "Cookie:[REDACTED]",
+        ),
+        (
+            "Authorization: AKIAIOSFODNN7EXAMPLE",
+            "Authorization:[REDACTED]",
+        ),
+        (
+            'Authorization: "AKIAIOSFODNN7EXAMPLE"',
+            "Authorization:[REDACTED]",
+        ),
+        (
             "[Cookie: AKIAIOSFODNN7EXAMPLE/part2=secret_val; sid=secret2]",
             "[Cookie:[REDACTED]]",
+        ),
+        (
+            "[Cookie: AKIAIOSFODNN7EXAMPLE/part2=secret_val; sid=secret2] next=ok",
+            "[Cookie:[REDACTED]] next=ok",
         ),
         (
             "[Cookie:[REDACTED]] next=ok",
@@ -12465,6 +12493,69 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         out_r8 = bridge_mod._redact_secrets(raw_r8)
         assert out_r8 == expected_r8, (raw_r8, out_r8, expected_r8)
         assert bridge_mod._redact_secrets(out_r8) == out_r8, (raw_r8, out_r8)
+
+    # R9-B1, R9-S2, R9-S3a, R9-S3b, R9-M1: Unified quoted-key scanner, full Authorization/Cookie
+    # (key_form x sep x value_form) truth table, PEM->assignment->pattern pass order, and
+    # triple-quoted escaped-JSON handling with universal idempotency.
+    r9_exact_cases = (
+        # R9-S2 & R9-M1: Unified quoted keys (quotes, '=', escaped quotes, triple quotes, prefixes)
+        ('{"user\'s password": "SuperSecret123"}', '{"user\'s password":[REDACTED]}'),
+        ("{'user\"s password': 'SuperSecret123'}", "{'user\"s password':[REDACTED]}"),
+        ('{"a=password": "SuperSecret123"}', '{"a=password":[REDACTED]}'),
+        (r'{"a\"password": "SuperSecret123"}', r'{"a\"password":[REDACTED]}'),
+        ('"""password""": "SuperSecret999"', '"""password""":[REDACTED]'),
+        ('b"""password""": b"SuperSecret999"', 'b"""password""":[REDACTED]'),
+        ('{"user\'s note": "missing password:", "password": "Secret"}', '{"user\'s note": "missing password:", "password":[REDACTED]}'),
+        ('"error" = "missing token": foo=bar', '"error" = "missing token": foo=bar'),
+        # R9-B1: Authorization truth table (unquoted '=', quoted-key unquoted scheme, bracketed)
+        ("Authorization=Basic dXNlcjpwYXNz", "Authorization=[REDACTED]"),
+        ("Authorization=Token supersecret123", "Authorization=[REDACTED]"),
+        ('Authorization=Digest username="admin", response="deadbeef"', "Authorization=[REDACTED]"),
+        ("Authorization=Bearer shorttok", "Authorization=[REDACTED]"),
+        ("[Authorization=Basic dXNlcjpwYXNz] next=ok", "[Authorization=[REDACTED]] next=ok"),
+        ('{"Authorization": Basic dXNlcjpwYXNz, "ok": 1}', '{"Authorization":[REDACTED], "ok": 1}'),
+        ('{"Authorization": Basic dXNlcjpwYXNz}', '{"Authorization":[REDACTED]}'),
+        ('{"Authorization": Bearer 12345678!SuperSecretPart2, "ok": 1}', '{"Authorization":[REDACTED], "ok": 1}'),
+        # R9-B1: Cookie truth table (unquoted '=', quoted value + ';', quoted-key cookie chain, scheme)
+        ('Cookie="a=b" ; csrf=Secret456', "Cookie=[REDACTED]"),
+        ("Cookie=sid=SuperSecret999; csrf=Secret456", "Cookie=[REDACTED]"),
+        ("[Cookie=sid=SuperSecret999; csrf=Secret456] next=ok", "[Cookie=[REDACTED]] next=ok"),
+        ("Cookie=Bearer supersecret12345; sid=TopSecret999", "Cookie=[REDACTED]"),
+        ("Cookie=Bearer supersecret12345 next=ok", "Cookie=[REDACTED] next=ok"),
+        ('{"Cookie": sid=topsecret; csrf=secret456, "ok": 1}', '{"Cookie":[REDACTED], "ok": 1}'),
+        ('{"Cookie": sid=topsecret; csrf=secret456}', '{"Cookie":[REDACTED]}'),
+        ('{"Cookie": "a=b" ; csrf=Secret456, "ok": 1}', '{"Cookie":[REDACTED], "ok": 1}'),
+        ('{"Cookie": Bearer supersecret12345; sid=TopSecret999, "ok": 1}', '{"Cookie":[REDACTED], "ok": 1}'),
+        ('{"Cookie": [REDACTED]; csrf=secret456, "ok": 1}', '{"Cookie":[REDACTED], "ok": 1}'),
+        # R9-S3b: Pass ordering (PEM -> assignment -> patterns)
+        ("Authorization: Bearer 12345678; realm=TopSecret", "Authorization:[REDACTED]"),
+        ("Authorization: Bearer 12345678 extra_secret_part", "Authorization:[REDACTED]"),
+        (
+            'api_key="-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----" next=ok',
+            "api_key=[REDACTED] next=ok",
+        ),
+        # R9-S3a: Triple-quoted escaped JSON vs unescaped JSON containing inner escaped quotes
+        (
+            r'payload = """{\"password\": \"my secret pass\"}"""',
+            r'payload = """{\"password\":[REDACTED]}"""',
+        ),
+        (
+            r'payload = """{"msg": "say \"hi\"", "password": "TopSecret123"}"""',
+            r'payload = """{"msg": "say \"hi\"", "password":[REDACTED]}"""',
+        ),
+        (
+            r'payload = """{\"dir\": \"C:\\\\Users\\\\dev\\\\\", \"password\": \"TopSecret123\"}"""',
+            r'payload = """{\"dir\": \"C:\\\\Users\\\\dev\\\\\", \"password\":[REDACTED]}"""',
+        ),
+        (
+            r"payload = '''{\'password\': \'my secret pass\'}'''",
+            r"payload = '''{\'password\':[REDACTED]}'''",
+        ),
+    )
+    for raw_r9, expected_r9 in r9_exact_cases:
+        out_r9 = bridge_mod._redact_secrets(raw_r9)
+        assert out_r9 == expected_r9, (raw_r9, out_r9, expected_r9)
+        assert bridge_mod._redact_secrets(out_r9) == out_r9, (raw_r9, out_r9)
 
     # Live double-redaction paths (R8-B1): handle_hook_payload (deny + turn_stop) and CLI _print_message -> _stderr_log.
     enforced_cfg = BridgeConfig(
@@ -12617,6 +12708,9 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         ('password="' + ("\\" * 64001) + "\n", "password=[REDACTED]\n"),
         ('password="""' + ("\\" * 64000) + "\n", "password=[REDACTED]\n"),
         ('password="""' + ("\\" * 64001) + "\n", "password=[REDACTED]\n"),
+        ('b"' * 32000, None),
+        ('{"' + ("a" * 64000), None),
+        ("[Authorization: Token " + ("a" * 64000), "[Authorization:[REDACTED]"),
     ):
         t0 = time.perf_counter()
         out = bridge_mod._redact_secrets(pathological)
