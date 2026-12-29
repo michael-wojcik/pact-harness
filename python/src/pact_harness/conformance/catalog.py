@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from ..adapters.registry import normalize_adapter_id
 from ..errors import PactHarnessError
 from ..runtime.registry import matcher_matches
 from ..runtime.vocabulary import (
@@ -171,6 +172,7 @@ class CatalogReport:
 
 def catalog_path(harness_root: Path, adapter_id: str = "dsh") -> Path:
     """The catalog path for one adapter inside a harness checkout."""
+    adapter_id = normalize_adapter_id(adapter_id)
     if adapter_id == "dsh":
         return Path(harness_root) / CATALOG_RELATIVE
     return (
@@ -264,6 +266,7 @@ def evaluate_catalog(
     the export from the sibling tools.js; callers validating a fixture pass it
     explicitly.
     """
+    adapter_id = normalize_adapter_id(adapter_id)
     failures: list[str] = []
     warnings: list[str] = []
 
@@ -836,6 +839,7 @@ def evaluate_catalog_path(
     sibling tools.js.  A catalog carrying alias rows without a readable runtime
     export is an error, not a pass.
     """
+    adapter_id = normalize_adapter_id(adapter_id)
     path = Path(path)
     payload = read_catalog(path)
     if runtime_aliases is None:

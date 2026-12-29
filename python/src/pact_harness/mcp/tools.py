@@ -191,6 +191,16 @@ def _text(value: str, *, is_error: bool = False) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": value}], "isError": is_error}
 
 
+def _normalized_adapter_id(options: ToolOptions) -> str:
+    """Return the canonical adapter ID for ``options``, defaulting ``None`` to ``mcp``."""
+    adapter_id = options.adapter_id
+    if adapter_id is None:
+        return "mcp"
+    if not isinstance(adapter_id, str):
+        raise TypeError(f"adapter_id must be a str or None, got {type(adapter_id).__name__}")
+    return normalize_adapter_id(adapter_id)
+
+
 def _memory(options: ToolOptions) -> MemoryBackend:
     """Resolve the memory backend, defaulting to the vendor CLI."""
     if options.memory is not None:
@@ -198,7 +208,7 @@ def _memory(options: ToolOptions) -> MemoryBackend:
     plugin_root = options.plugin_root or resolve_plugin_root()
     if plugin_root is None:
         raise RuntimeError("plugin root unresolved; cannot reach the memory backend")
-    state_root = options.state_root or resolve_state_root(adapter=options.adapter_id).path
+    state_root = options.state_root or resolve_state_root(adapter=_normalized_adapter_id(options)).path
     return CliMemoryBackend(
         plugin_root=plugin_root, python=options.python or "", state_root=state_root
     )
@@ -211,7 +221,7 @@ def _journal(options: ToolOptions) -> JournalBackend:
     plugin_root = options.plugin_root or resolve_plugin_root()
     if plugin_root is None:
         raise RuntimeError("plugin root unresolved; cannot reach the journal backend")
-    state_root = options.state_root or resolve_state_root(adapter=options.adapter_id).path
+    state_root = options.state_root or resolve_state_root(adapter=_normalized_adapter_id(options)).path
     return CliJournalBackend(
         plugin_root=plugin_root, state_root=state_root, python=options.python or ""
     )
@@ -219,7 +229,7 @@ def _journal(options: ToolOptions) -> JournalBackend:
 
 def _config(options: ToolOptions) -> EngineConfig:
     return config_for(
-        adapter_id=options.adapter_id,
+        adapter_id=_normalized_adapter_id(options),
         plugin_root=options.plugin_root,
         state_root=options.state_root,
         python=options.python,
@@ -228,7 +238,7 @@ def _config(options: ToolOptions) -> EngineConfig:
 
 def _evaluate_event(event: EventV1, options: ToolOptions) -> dict[str, Any]:
     config = _config(options)
-    adapter = get_adapter(options.adapter_id)
+    adapter = get_adapter(_normalized_adapter_id(options))
     envelope = evaluate(event, config, adapter=adapter)
     return envelope.to_dict()
 
@@ -244,7 +254,7 @@ def _adapter_has_native_hooks(adapter_id: str | None) -> bool:
     if not isinstance(adapter_id, str):
         return False
     try:
-        adapter = get_adapter(adapter_id)
+        adapter = get_adapter(normalize_adapter_id(adapter_id))
     except (KeyError, NotImplementedError):
         return False
     return adapter.capabilities.has(Capability.CONTROL_TOOL_VETO)
@@ -303,12 +313,13 @@ def _verdict(envelope: Mapping[str, Any]) -> str:
 def _status(options: ToolOptions) -> dict[str, Any]:
     root = find_harness_root()
     plugin = options.plugin_root or resolve_plugin_root(harness_root=root)
-    state = options.state_root or resolve_state_root(adapter=options.adapter_id).path
-    adapter = get_adapter(options.adapter_id)
+    canonical_adapter = _normalized_adapter_id(options)
+    state = options.state_root or resolve_state_root(adapter=canonical_adapter).path
+    adapter = get_adapter(canonical_adapter)
     payload: dict[str, Any] = {
         "harness": __version__,
         "contract": CONTRACT_VERSION,
-        "adapter": options.adapter_id,
+        "adapter": canonical_adapter,
         "tier": adapter.capabilities.tier.value,
         "advisory": adapter.capabilities.tier.value == "T0",
         "plugin_root": str(plugin) if plugin else None,
@@ -388,11 +399,12 @@ def call_tool(name: str, arguments: Mapping[str, Any] | None, options: ToolOptio
             envelope = _evaluate_event(EventV1.from_dict(dict(event)), resolved)
             return _text(json.dumps(envelope, indent=2, sort_keys=True))
         if name == "pact_gate":
-            envelope = _evaluate_event(_gate_event(args, resolved.adapter_id), resolved)
+            canonical_adapter = _normalized_adapter_id(resolved)
+            envelope = _evaluate_event(_gate_event(args, canonical_adapter), resolved)
             summary = _verdict(envelope)
             banner = (
                 _NATIVE_HOOKS_GATE_BANNER
-                if _adapter_has_native_hooks(resolved.adapter_id)
+                if _adapter_has_native_hooks(canonical_adapter)
                 else _ADVISORY_GATE_BANNER
             )
             return _text(

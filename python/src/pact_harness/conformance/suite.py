@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from ..adapters.base import AdapterContext
-from ..adapters.registry import get_adapter
+from ..adapters.registry import get_adapter, normalize_adapter_id
 from ..errors import PactHarnessError
 from ..runtime.abi import HookRun, run_event
 from ..runtime.registry import HookRegistry
@@ -157,6 +157,7 @@ def collect_corpus_runs(
     adapter cannot re-serialise without loss means no hook saw the document the
     corpus wrote, so nothing recorded from that frame is evidence.
     """
+    adapter_id = normalize_adapter_id(adapter_id)
     if adapter_id not in _NATIVE_ADAPTERS:
         raise PactHarnessError(
             f"conformance corpus speaks the native frame vocabulary; {adapter_id!r} is not covered"

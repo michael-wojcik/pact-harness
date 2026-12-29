@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..adapters.registry import get_adapter
+from ..adapters.registry import get_adapter, normalize_adapter_id
 from ..capabilities import Capability
 from ..errors import PactHarnessError
 from ..runtime.manifest import MANIFEST_BY_KIND
@@ -568,7 +568,7 @@ def _adapter_unemittable(
     detail reports. A token here is dead weight on this platform, never a failure:
     the gate still fires for every token the adapter can emit.
     """
-    if adapter_id not in ("dsh", "antigravity"):
+    if normalize_adapter_id(adapter_id) not in ("dsh", "antigravity"):
         return ()
     return tuple(token for token in tokens if token not in inventory.canonical_tools)
 
@@ -645,6 +645,7 @@ def evaluate_coverage(
        in the vendored manifest.
     """
     registry = HookRegistry.from_plugin_root(Path(plugin_root))
+    adapter_id = normalize_adapter_id(adapter_id)
     declared = get_adapter(adapter_id).capabilities
 
     # A manifest can carry more than one kind (PreToolUse runs both tool.pre and

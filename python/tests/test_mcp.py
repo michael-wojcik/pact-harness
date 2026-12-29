@@ -100,7 +100,9 @@ def test_tools_are_listed_with_schemas(server: McpServer) -> None:
     assert len(tools) == 19
 
 
-def test_status_reports_t0_and_the_registry(server: McpServer, pin) -> None:
+def test_status_reports_t0_and_the_registry(
+    server: McpServer, pin, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     response = server.handle(
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "pact_status", "arguments": {}}}
     )
@@ -112,6 +114,133 @@ def test_status_reports_t0_and_the_registry(server: McpServer, pin) -> None:
     assert payload["advisory"] is True
     assert payload["hook_registry"]["registrations"] == 35
     assert payload["pact"]["version"] == pin.pact_version
+
+    # Direct ToolOptions alias normalization in mcp/tools.py (S2):
+    # "agy" -> "antigravity" (T2, non-advisory) and "generic" -> "mcp" (T0, advisory),
+    # including state_root resolution when state_root=None.
+    from pact_harness.mcp import tools as mcp_tools
+
+    monkeypatch.setenv("PACT_HOME", str(server.options.state_root))
+    observed_adapters: list[str | None] = []
+    real_resolve_state_root = mcp_tools.resolve_state_root
+
+    def _spy_state_root(*, adapter: str | None, **kwargs):
+        observed_adapters.append(adapter)
+        return real_resolve_state_root(adapter=adapter, **kwargs)
+
+    monkeypatch.setattr(mcp_tools, "resolve_state_root", _spy_state_root)
+
+    agy_res = call_tool(
+        "pact_status",
+        {},
+        ToolOptions(adapter_id="agy", plugin_root=server.options.plugin_root, state_root=None),
+    )
+    assert agy_res["isError"] is False
+    agy_payload = json.loads(agy_res["content"][0]["text"])
+    assert agy_payload["adapter"] == "antigravity"
+    assert agy_payload["tier"] == "T2"
+    assert agy_payload["advisory"] is False
+
+    generic_res = call_tool(
+        "pact_status",
+        {},
+        ToolOptions(adapter_id="generic", plugin_root=server.options.plugin_root, state_root=None),
+    )
+    assert generic_res["isError"] is False
+    generic_payload = json.loads(generic_res["content"][0]["text"])
+    assert generic_payload["adapter"] == "mcp"
+    assert generic_payload["tier"] == "T0"
+    assert generic_payload["advisory"] is True
+    assert observed_adapters == ["antigravity", "mcp"]
+
+    # Cold-S1/S2: direct hermetic coverage for _memory, _journal, _config, and _evaluate_event
+    # with state_root=None and both adapter_id="agy" and adapter_id=None (defaulting to "mcp").
+    none_res = call_tool(
+        "pact_status",
+        {},
+        ToolOptions(adapter_id=None, plugin_root=server.options.plugin_root, state_root=None),  # type: ignore[arg-type]
+    )
+    assert none_res["isError"] is False
+    none_payload = json.loads(none_res["content"][0]["text"])
+    assert none_payload["adapter"] == "mcp"
+    assert none_payload["tier"] == "T0"
+
+    observed_adapters.clear()
+    observed_config: list[str] = []
+    observed_get_adapter: list[str] = []
+    real_config_for = mcp_tools.config_for
+    real_get_adapter = mcp_tools.get_adapter
+
+    def _spy_config_for(*args, **kwargs):
+        observed_config.append(kwargs["adapter_id"])
+        return real_config_for(*args, **kwargs)
+
+    def _spy_get_adapter(adapter_id: str):
+        observed_get_adapter.append(adapter_id)
+        return real_get_adapter(adapter_id)
+
+    monkeypatch.setattr(mcp_tools, "config_for", _spy_config_for)
+    monkeypatch.setattr(mcp_tools, "get_adapter", _spy_get_adapter)
+
+    gate_cwd = tmp_path / "gate-cwd"
+    gate_cwd.mkdir()
+    for raw_adapter, expected, expected_banner in (
+        ("agy", "antigravity", mcp_tools._NATIVE_HOOKS_GATE_BANNER),
+        (None, "mcp", mcp_tools._ADVISORY_GATE_BANNER),
+    ):
+        opts = ToolOptions(adapter_id=raw_adapter, plugin_root=server.options.plugin_root, state_root=None)  # type: ignore[arg-type]
+        _ = mcp_tools._memory(opts)
+        _ = mcp_tools._journal(opts)
+        cfg = mcp_tools._config(opts)
+        assert cfg.adapter_id == expected
+        gate_res = call_tool(
+            "pact_gate",
+            {
+                "tool": {"canonical": "Read", "native": "read_file", "input": {"Path": str(gate_cwd / "x")}},
+                "session": {"id": "sess-s2", "cwd": str(gate_cwd)},
+            },
+            opts,
+        )
+        assert gate_res["isError"] is False
+        assert expected_banner in gate_res["content"][0]["text"]
+    assert observed_adapters == ["antigravity", "antigravity", "mcp", "mcp"]
+    assert observed_config == ["antigravity", "antigravity", "mcp", "mcp"]
+    assert observed_get_adapter == ["antigravity", "antigravity", "mcp", "mcp"]
+
+    # Cold-r3-N1: McpServer(adapter_id="agy") matches "antigravity" initialize + tools/list identically.
+    agy_server = McpServer(
+        options=ToolOptions(
+            adapter_id="agy",
+            plugin_root=server.options.plugin_root,
+            state_root=server.options.state_root,
+        )
+    )
+    ag_server = McpServer(
+        options=ToolOptions(
+            adapter_id="antigravity",
+            plugin_root=server.options.plugin_root,
+            state_root=server.options.state_root,
+        )
+    )
+    agy_init = agy_server.handle({"jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {}})
+    ag_init = ag_server.handle({"jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {}})
+    assert agy_init == ag_init
+    assert "native platform hooks enforce active PACT gates" in agy_init["result"]["instructions"]
+    agy_list = agy_server.handle({"jsonrpc": "2.0", "id": 11, "method": "tools/list"})
+    ag_list = ag_server.handle({"jsonrpc": "2.0", "id": 11, "method": "tools/list"})
+    assert agy_list == ag_list
+    assert len(agy_list["result"]["tools"]) == 19
+    by_name = {tool["name"]: tool["description"] for tool in agy_list["result"]["tools"]}
+    assert "native platform hooks" in by_name["pact_gate"]
+    assert "native platform hooks" in by_name["pact_event"]
+
+    # Cold-r4-N1: non-str/non-None adapter_id fails closed with TypeError (never defaults to "mcp").
+    bad_opts = ToolOptions(adapter_id=123, plugin_root=server.options.plugin_root, state_root=None)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="adapter_id must be a str or None"):
+        mcp_tools._normalized_adapter_id(bad_opts)
+    bad_res = call_tool("pact_status", {}, bad_opts)
+    assert bad_res["isError"] is True
+    assert "TypeError" in bad_res["content"][0]["text"]
 
 
 def test_event_evaluates_a_real_frame(server: McpServer) -> None:

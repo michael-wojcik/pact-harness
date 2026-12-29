@@ -1526,7 +1526,7 @@ def test_corrupt_existing_config_refuses_reinstall_until_reset(tmp_path: Path) -
 
 
 def test_cli_install_reinstall_reset_and_uninstall_global_and_workspace(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     agy_home = tmp_path / "agy"
     code = cli.main(
@@ -1602,6 +1602,105 @@ def test_cli_install_reinstall_reset_and_uninstall_global_and_workspace(
     assert "uninstalled antigravity plugin (workspace)" in out
     assert not (workspace / ".agents" / "plugins" / PLUGIN_NAME).exists()
 
+    # Shorthand "agy" alias installs/uninstalls (incl. happy-path --venv reinstall preserving stateRoot)
+    # and compiles the canonical "antigravity" playbook
+    from pact_harness.install import venv as venv_mod
+
+    agy_alias_home = tmp_path / "agy-alias"
+    preserved_state = tmp_path / "agy-preserved-state"
+    preserved_state.mkdir()
+    code = cli.main(
+        [
+            "install",
+            "agy",
+            "--antigravity-home",
+            str(agy_alias_home),
+            "--state-root",
+            str(preserved_state),
+            "--json",
+        ]
+    )
+    assert code == 0
+    alias_installed = json.loads(capsys.readouterr().out)
+    assert alias_installed["scope"] == "global"
+    assert (agy_alias_home / "plugins" / PLUGIN_NAME / "plugin.json").is_file()
+    assert (
+        json.loads((agy_alias_home / "plugins" / PLUGIN_NAME / CONFIG_NAME).read_text(encoding="utf-8"))[
+            "stateRoot"
+        ]
+        == str(preserved_state)
+    )
+
+    observed_venv_paths: list[Path] = []
+
+    def _stub_ensure_venv(path: Path, **_kwargs) -> venv_mod.VenvResult:
+        observed_venv_paths.append(Path(path))
+        return venv_mod.VenvResult(
+            path=Path(path),
+            created=False,
+            interpreter=sys.executable,
+            python_version="3.12",
+        )
+
+    with monkeypatch.context() as mp_venv_ok:
+        mp_venv_ok.setattr(venv_mod, "ensure_venv", _stub_ensure_venv)
+        code = cli.main(["install", "agy", "--antigravity-home", str(agy_alias_home), "--venv", "--json"])
+    assert code == 0
+    _ = capsys.readouterr()
+    assert observed_venv_paths == [preserved_state / "venv"]
+
+    code = cli.main(["uninstall", "agy", "--antigravity-home", str(agy_alias_home), "--json"])
+    assert code == 0
+    alias_uninstalled = json.loads(capsys.readouterr().out)
+    assert alias_uninstalled["removed"] is True
+    assert not (agy_alias_home / "plugins" / PLUGIN_NAME).exists()
+
+    playbook_out = tmp_path / "playbook-agy.json"
+    code = cli.main(["playbook", "build", "--platform", "agy", "--out", str(playbook_out), "--json"])
+    assert code == 0
+    pb_summary = json.loads(capsys.readouterr().out)
+    assert pb_summary["platform"] == "antigravity"
+    assert pb_summary["warnings"] == []
+    pb_data = json.loads(playbook_out.read_text(encoding="utf-8"))
+    assert pb_data["platform"] == "antigravity"
+    assert pb_data["platform_notes"].strip()
+    assert "Antigravity" in pb_data["platform_notes"]
+
+    # Shorthand "agy" workspace install, uninstall, and scope-conflict rejection (pre-ensure_venv)
+    def _forbid_ensure_venv(*_args, **_kwargs):
+        raise AssertionError("ensure_venv must not run when agy preflight fails")
+
+    agy_ws = tmp_path / "ws-agy-alias"
+    agy_ws.mkdir()
+    with monkeypatch.context() as mp_venv:
+        mp_venv.setattr(venv_mod, "ensure_venv", _forbid_ensure_venv)
+        code_conflict = cli.main(
+            [
+                "install",
+                "agy",
+                "--scope",
+                "workspace",
+                "--antigravity-home",
+                str(agy_alias_home),
+                "--venv",
+            ]
+        )
+    assert code_conflict == cli.EXIT_USAGE
+    _ = capsys.readouterr()
+    assert not (agy_alias_home / "plugins" / PLUGIN_NAME).exists()
+
+    code = cli.main(["install", "agy", "--scope", "workspace", "--target", str(agy_ws), "--json"])
+    assert code == 0
+    ws_alias_installed = json.loads(capsys.readouterr().out)
+    assert ws_alias_installed["scope"] == "workspace"
+    assert (agy_ws / ".agents" / "plugins" / PLUGIN_NAME / "plugin.json").is_file()
+
+    code = cli.main(["uninstall", "agy", "--scope", "workspace", "--target", str(agy_ws), "--json"])
+    assert code == 0
+    ws_alias_uninstalled = json.loads(capsys.readouterr().out)
+    assert ws_alias_uninstalled["removed"] is True
+    assert not (agy_ws / ".agents" / "plugins" / PLUGIN_NAME).exists()
+
 
 def test_cli_doctor_reports_antigravity_activation_without_dsh_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -1668,6 +1767,119 @@ def test_cli_doctor_reports_antigravity_activation_without_dsh_errors(
         "event coverage: 25/35 registrations reachable, 10 declared unsupported (7 events, 2 tools)"
         in text
     )
+
+    # Shorthand "agy" alias resolves identically for doctor, capabilities, and paths
+    code_agy_doc = cli.main(["doctor", "--adapter", "agy", "--json"])
+    payload_agy_doc = json.loads(capsys.readouterr().out)
+    assert code_agy_doc == 0, payload_agy_doc["errors"]
+    assert payload_agy_doc["adapter"] == "antigravity"
+    assert payload_agy_doc["tier"] == "T2"
+    assert payload_agy_doc["activation"]["mode"] == "shadow"
+
+    code_agy_caps = cli.main(["capabilities", "--adapter", "agy", "--json"])
+    payload_agy_caps = json.loads(capsys.readouterr().out)
+    assert code_agy_caps == 0
+    assert payload_agy_caps["adapter"] == "antigravity"
+    assert payload_agy_caps["tier"] == "T2"
+
+    code_agy_paths = cli.main(["paths", "--adapter", "agy", "--json"])
+    payload_agy_paths = json.loads(capsys.readouterr().out)
+    assert code_agy_paths == 0
+    assert payload_agy_paths["adapter"] == "antigravity"
+    assert Path(payload_agy_paths["state_root"]) == state
+
+    # Shorthand "agy" alias normalizes cleanly across event, hook, migrate-state, and migrate-memory
+    observed_state_adapters: list[str | None] = []
+    real_resolve_state_root = cli.resolve_state_root
+
+    def _spy_cli_state_root(*, adapter: str | None, **kwargs):
+        observed_state_adapters.append(adapter)
+        return real_resolve_state_root(adapter=adapter, **kwargs)
+
+    from pact_harness import engine as engine_mod
+
+    observed_config_adapters: list[str] = []
+    real_config_for = engine_mod.config_for
+
+    def _spy_config_for(*args, **kwargs):
+        observed_config_adapters.append(kwargs.get("adapter_id", args[0] if args else None))
+        return real_config_for(*args, **kwargs)
+
+    with monkeypatch.context() as mp_agy:
+        mp_agy.setattr(cli, "resolve_state_root", _spy_cli_state_root)
+        mp_agy.setattr(engine_mod, "config_for", _spy_config_for)
+
+        event_doc = {
+            "v": 1,
+            "id": "evt_agy_cli",
+            "kind": "tool.pre",
+            "at": "2026-12-28T00:00:00Z",
+            "adapter": "antigravity",
+            "session": {"id": "sess-agy", "cwd": str(tmp_path), "project_dir": str(tmp_path)},
+            "actor": {"role": "unknown"},
+            "tool": {"canonical": "Read", "native": "read_file", "input": {"Path": str(tmp_path / "f")}},
+        }
+        mp_agy.setattr("sys.stdin", io.StringIO(json.dumps(event_doc)))
+        code_agy_event = cli.main(
+            ["event", "--adapter", "agy", "--state-root", str(state), "--python", sys.executable]
+        )
+        event_out = json.loads(capsys.readouterr().out)
+        assert code_agy_event == 0
+        assert event_out["meta"]["adapter"] == "antigravity"
+        assert observed_config_adapters == ["antigravity"]
+
+        hook_frame = {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-agy-hook",
+            "cwd": str(tmp_path),
+            "workspacePaths": [str(tmp_path)],
+            "toolCall": {
+                "id": "call-agy-1",
+                "name": "run_command",
+                "args": {"CommandLine": "echo ok"},
+            },
+            "stepIdx": 1,
+        }
+        mp_agy.setattr("sys.stdin", io.StringIO(json.dumps(hook_frame)))
+        code_agy_hook = cli.main(
+            ["hook", "git_commit_check", "--adapter", "agy", "--python", sys.executable, "--raw"]
+        )
+        hook_out = json.loads(capsys.readouterr().out)
+        assert code_agy_hook == 0
+        assert hook_out["hook"] == "git_commit_check"
+        assert hook_out["exit"] == 0
+
+        code_agy_mig_state = cli.main(
+            ["migrate-state", "--adapter", "agy", "--to", str(tmp_path / "migrated-state"), "--dry-run"]
+        )
+        mig_state_out = capsys.readouterr().out
+        assert code_agy_mig_state == 0
+        assert "would move" in mig_state_out
+
+        fake_db = tmp_path / "fake-memory.db"
+        fake_db.write_bytes(b"SQLite format 3\x00" + b"\x00" * 84)
+        code_agy_mig_mem = cli.main(
+            [
+                "migrate-memory",
+                "--adapter",
+                "agy",
+                "--from",
+                str(fake_db),
+                "--dry-run",
+                "--json",
+            ]
+        )
+        mig_mem_out = json.loads(capsys.readouterr().out)
+        assert code_agy_mig_mem == 0
+        assert mig_mem_out["applied"] is False
+        assert mig_mem_out["mode"] == "migrate"
+        assert observed_state_adapters == ["antigravity", "antigravity", "antigravity"]
+
+    # Cold-r4-N2: `pact mode --adapter agy` normalizes to canonical 'antigravity' in its usage error
+    code_agy_mode = cli.main(["mode", "--adapter", "agy"])
+    err_agy_mode = capsys.readouterr().err
+    assert code_agy_mode == cli.EXIT_USAGE
+    assert "'antigravity'" in err_agy_mode
 
 
 def test_cli_antigravity_hook_subcommand_invokes_bridge(
@@ -3361,7 +3573,6 @@ def test_cold_r05_n1_n2_n3_workspace_discard_clauses_yaml_indent_and_rules_modes
     tmp_path: Path,
 ) -> None:
     """Cold r05 N1/N2/N3: workspace config-only discard note, YAML |2 indent round-trip, and mode-aware rules/AGENTS.md."""
-    import yaml
     from pact_harness.install.antigravity import _yaml_field
 
     source = pin_plugin_root()
@@ -3410,11 +3621,26 @@ def test_cold_r05_n1_n2_n3_workspace_discard_clauses_yaml_indent_and_rules_modes
         in note_m
     )
 
-    # N2: _yaml_field emits `|2` for multiline values with leading spaces and round-trips via yaml.safe_load
+    # N2: _yaml_field emits YAML 1.2 `|2` with 2-space body indent for multiline values (pure-stdlib assertions,
+    # plus optional yaml.safe_load cross-check when PyYAML is installed)
     rendered_yaml = _yaml_field("description", "  indented line 1\nline 2")
-    assert rendered_yaml.startswith("description: |2\n")
-    parsed_yaml = yaml.safe_load(rendered_yaml)
-    assert parsed_yaml == {"description": "  indented line 1\nline 2"}
+    assert rendered_yaml == "description: |2\n    indented line 1\n  line 2"
+
+    multiline_blank = _yaml_field("description", "first line\r\n\r\nsecond line\n")
+    assert multiline_blank == "description: |2\n  first line\n\n  second line"
+
+    single_special = _yaml_field("description", 'Use: "strict" # mode')
+    assert single_special == 'description: "Use: \\"strict\\" # mode"'
+    assert json.loads(single_special.removeprefix("description: ")) == 'Use: "strict" # mode'
+
+    try:
+        import yaml
+    except ModuleNotFoundError:
+        yaml = None
+    if yaml is not None:
+        assert yaml.safe_load(rendered_yaml) == {"description": "  indented line 1\nline 2"}
+        assert yaml.safe_load(multiline_blank) == {"description": "first line\n\nsecond line"}
+        assert yaml.safe_load(single_special) == {"description": 'Use: "strict" # mode'}
 
     # N3: rules/AGENTS.md accurately reflects shadow, enforce, and off modes
     res_shadow = install_antigravity(source, antigravity_home=tmp_path / "agy-shadow", mode="shadow")

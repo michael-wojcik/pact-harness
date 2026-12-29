@@ -105,7 +105,9 @@ def test_antigravity_inventory_exposes_hooks_and_19_live_native_tools() -> None:
         }
 
 
-def test_antigravity_gate_matrix_evaluates_clean_against_registry_and_default_config() -> None:
+def test_antigravity_gate_matrix_evaluates_clean_against_registry_and_default_config(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     root = _harness_root()
     plugin = _plugin_root()
     inventory = coverage.read_antigravity_inventory()
@@ -148,6 +150,104 @@ def test_antigravity_gate_matrix_evaluates_clean_against_registry_and_default_co
     stall_regs = [r for r in registry.registrations if r.hook == "acceptance_stall_launcher"]
     assert len(stall_regs) == 1
     assert matrix.by_id["acceptance_stall_launcher"].matcher == stall_regs[0].matcher
+
+    # Cold-r3-S1: shorthand "agy" alias resolves identically across conformance evaluators and paths
+    assert gates.harness_matrix_path(root, "agy") == gates.harness_matrix_path(root, "antigravity")
+    assert catalog.catalog_path(root, "agy") == catalog.catalog_path(root, "antigravity")
+    assert claims.witness_bindings_path(root, "agy") == claims.witness_bindings_path(
+        root, "antigravity"
+    )
+    assert claims.unsupported_declaration_path(root, "agy") == claims.unsupported_declaration_path(
+        root, "antigravity"
+    )
+    assert coverage.evaluate_coverage(plugin, "agy", inventory) == coverage.evaluate_coverage(
+        plugin, "antigravity", inventory
+    )
+    agy_gate_report = gates.evaluate_matrix(
+        matrix,
+        registry=registry,
+        emitted_kinds=[item.kind for item in inventory.emitted],
+        emitted_hooks={item.kind: item.dsh_hook for item in inventory.emitted},
+        profile=default_profile,
+        activation=default_profile,
+        adapter_id="agy",
+        unsupported_events=[item.manifest for item in inventory.unsupported],
+        unsupported_tools=[item.tool for item in inventory.unsupported_tools],
+    )
+    assert agy_gate_report.to_dict() == report.to_dict()
+    ag_catalog_payload = catalog.read_catalog(catalog.catalog_path(root, "agy"))
+    assert (
+        catalog.evaluate_catalog(ag_catalog_payload, matrix=matrix, adapter_id="agy").to_dict()
+        == catalog.evaluate_catalog(
+            ag_catalog_payload, matrix=matrix, adapter_id="antigravity"
+        ).to_dict()
+    )
+    ag_claim_payload = claims.read_claim_matrix(
+        root / "docs" / "conformance" / "antigravity-claim-matrix.json"
+    )
+    ag_unsupported_doc = claims.unsupported_declaration_path(root, "agy").read_text(encoding="utf-8")
+    ag_declared = {cap.value for cap in get_adapter("agy").capabilities.capabilities}
+    assert (
+        claims.evaluate_claim_matrix(
+            ag_claim_payload,
+            declared=ag_declared,
+            repo_root=root,
+            unsupported_doc=ag_unsupported_doc,
+            adapter_id="agy",
+            witness_bindings_relative=claims.witness_bindings_path(root, "agy").relative_to(root),
+        ).to_dict()
+        == claims.evaluate_claim_matrix(
+            ag_claim_payload,
+            declared=ag_declared,
+            repo_root=root,
+            unsupported_doc=ag_unsupported_doc,
+            adapter_id="antigravity",
+            witness_bindings_relative=claims.witness_bindings_path(
+                root, "antigravity"
+            ).relative_to(root),
+        ).to_dict()
+    )
+
+    # Cold-r4-S1: ablation-discriminating alias parity on gate failure strings, catalog path eval,
+    # and corpus/parity refusal naming canonical 'antigravity'.
+    from pact_harness.conformance import parity, suite
+    from pact_harness.errors import PactHarnessError
+
+    agy_fail_report = gates.evaluate_matrix(
+        matrix,
+        registry=registry,
+        emitted_kinds=("session.start",),
+        adapter_id="agy",
+    )
+    ag_fail_report = gates.evaluate_matrix(
+        matrix,
+        registry=registry,
+        emitted_kinds=("session.start",),
+        adapter_id="antigravity",
+    )
+    assert agy_fail_report.failures
+    assert any("python/src/pact_harness/adapters/antigravity.py" in msg for msg in agy_fail_report.failures)
+    assert agy_fail_report.failures == ag_fail_report.failures
+    assert (
+        catalog.evaluate_catalog_path(catalog.catalog_path(root, "agy"), adapter_id="agy").to_dict()
+        == catalog.evaluate_catalog_path(
+            catalog.catalog_path(root, "antigravity"), adapter_id="antigravity"
+        ).to_dict()
+    )
+    with pytest.raises(PactHarnessError, match="'antigravity'"):
+        suite.collect_corpus_runs(plugin, adapter_id="agy")
+    with pytest.raises(PactHarnessError, match="'antigravity'"):
+        parity.run_parity(plugin, adapter_id="agy")
+
+    # CLI-level `pact conformance --adapter agy` parity with `--adapter antigravity`
+    rc_agy = cli.main(["conformance", "--adapter", "agy", "--plugin-root", str(plugin)])
+    cap_agy = capsys.readouterr()
+    rc_ag = cli.main(["conformance", "--adapter", "antigravity", "--plugin-root", str(plugin)])
+    cap_ag = capsys.readouterr()
+    assert rc_agy == rc_ag == cli.EXIT_PROBLEM
+    assert cap_agy.err == cap_ag.err
+    assert "'antigravity'" in cap_agy.err
+    assert cap_agy.out == ""
 
 
 def test_direct_claude_vs_antigravity_real_vendored_git_commit_check_parity(
