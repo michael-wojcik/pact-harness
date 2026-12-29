@@ -36,6 +36,26 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(result.exit_code, 0)
         self.assertEqual(result.output["hookSpecificOutput"]["additionalContext"], "PACT context")
 
+        # R7-N1: additionalContext runs through _sanitize (G-63 control stripping, ZWNJ/ZWJ preserved,
+        # PACT: skill-route rewritten) on both SessionStart and UserPromptSubmit.
+        dirty_ctx = (
+            '\u200e\u200f\x1b[31mInvoke Skill("PACT:bootstrap") '
+            '👨\u200d👩\u200d👧 می\u200cخواهم\x1b[0m\x1b]0;spoof\x07'
+        )
+        expected_ctx = 'Invoke Skill("pact-harness:bootstrap") 👨\u200d👩\u200d👧 می\u200cخواهم'
+        prompt = next(p for p in fixture_payloads("basic.jsonl") if p["hook_event_name"] == "UserPromptSubmit")
+        for native in (start, prompt):
+            with self.subTest(event=native["hook_event_name"]):
+                res = render_success(
+                    native,
+                    evaluation_response([{"kind": "inject", "text": dirty_ctx, "target": "step", "source": "pact"}]),
+                    mode="enforce",
+                )
+                self.assertEqual(res.exit_code, 0)
+                self.assertEqual(res.output["hookSpecificOutput"]["additionalContext"], expected_ctx)
+                self.assertNotIn("\u200e", res.output["hookSpecificOutput"]["additionalContext"])
+                self.assertNotIn("\x1b", res.output["hookSpecificOutput"]["additionalContext"])
+
     def test_explicit_deny_and_shadow(self) -> None:
         response = evaluation_response([{"kind": "deny", "reason": "gate refused", "rule": "test_gate"}])
         enforced = render_success(self.pre, response, mode="enforce")
@@ -298,6 +318,63 @@ class RenderTest(unittest.TestCase):
             quoted_route_res.stderr,
             'Run Skill("pact-harness:bootstrap") after:\n[text truncated; showing first 500 characters]',
         )
+
+        # 6. R7-N2: End-to-end decode_hook_output -> render_success refreshes genuine upstream marker
+        #    count after Kimi strips \u200e/\u200f preserved by runtime/decode.py, and drops unterminated
+        #    escape sequences before a trailing marker cleanly.
+        python_src = str(PLUGIN_ROOT.parents[1] / "python" / "src")
+        inserted = python_src not in sys.path
+        if inserted:
+            sys.path.insert(0, python_src)
+        try:
+            from pact_harness.runtime.decode import decode_hook_output
+
+            hook_stdout = json.dumps(
+                {
+                    "hookSpecificOutput": {
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": ("\u200e" * 60) + ("x" * MAX_REFUSAL_CHARS),
+                    }
+                }
+            ).encode("utf-8")
+            decoded = decode_hook_output(
+                hook="test_gate",
+                exit_code=0,
+                stdout=hook_stdout,
+                stderr=b"",
+            )
+            deny_directives = [d.to_dict() for d in decoded.directives if d.kind == "deny"]
+            self.assertEqual(len(deny_directives), 1)
+            upstream_reason = deny_directives[0]["reason"]
+            self.assertTrue(upstream_reason.endswith(TRUNCATION_MARKER))
+            self.assertIn("\u200e", upstream_reason)
+
+            lrm_res = render_success(self.pre, evaluation_response(deny_directives), mode="enforce")
+            self.assertEqual(lrm_res.exit_code, 2)
+            self.assertEqual(lrm_res.stderr, ("x" * 7940) + "\n[text truncated; showing first 7940 characters]")
+            self.assertNotIn("\u200e", lrm_res.stderr)
+        finally:
+            if inserted:
+                sys.path.remove(python_src)
+
+        # 10 LRM chars stripped from 8,000-char pre-truncated refusal (8,038 > 8,000 total) stays exact at 7,990.
+        lrm_10 = ("\u200e" * 10) + ("x" * 7990) + TRUNCATION_MARKER
+        lrm_10_res = render_success(
+            self.pre,
+            evaluation_response([{"kind": "deny", "reason": lrm_10, "rule": "test_gate"}]),
+            mode="enforce",
+        )
+        self.assertEqual(lrm_10_res.stderr, ("x" * 7990) + "\n[text truncated; showing first 7990 characters]")
+
+        # Unterminated escape sequence immediately before a matching marker drops the remainder cleanly.
+        unterm_before_marker = ("x" * 10) + "\x1b[31" + "\n[text truncated; showing first 15 characters]"
+        unterm_res = render_success(
+            self.pre,
+            evaluation_response([{"kind": "deny", "reason": unterm_before_marker, "rule": "test_gate"}]),
+            mode="enforce",
+        )
+        self.assertEqual(unterm_res.stderr, ("x" * 10) + UNTERMINATED_CONTROL_MARKER)
+        self.assertNotIn("[text truncated;", unterm_res.stderr)
 
     def test_real_vendored_wait_filler_gate_tier3_reason_renders_untruncated(self) -> None:
         repo_root = PLUGIN_ROOT.parents[1]

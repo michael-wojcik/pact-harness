@@ -157,7 +157,7 @@ def _success(
     output: dict[str, Any] = {}
     specific: dict[str, Any] = {}
     if context and event in {"SessionStart", "UserPromptSubmit"}:
-        specific["additionalContext"] = "\n\n".join(_native_skill_routes(item) for item in context)
+        specific["additionalContext"] = "\n\n".join(_sanitize(item) for item in context)
     elif context:
         notices.append("PACT additionalContext is unsupported for this Kimi event")
     specific.update(rewrites or {})
@@ -281,17 +281,22 @@ def strip_format_controls(text: str) -> str:
 
 
 def _sanitize(value: str) -> str:
-    return _native_skill_routes(strip_format_controls(value))
-
-
-def _bounded(value: str) -> str:
+    raw_match = _TRUNCATION_MARKER_RE.search(value)
+    if raw_match is not None and int(raw_match.group(1)) == raw_match.start():
+        head_stripped = strip_format_controls(value[: raw_match.start()])
+        if not head_stripped.endswith(UNTERMINATED_CONTROL_MARKER):
+            head = _native_skill_routes(head_stripped)
+            return f"{head}{_format_truncation_marker(len(head))}"
     stripped = strip_format_controls(value)
     pre_match = _TRUNCATION_MARKER_RE.search(stripped)
     if pre_match is not None and int(pre_match.group(1)) == pre_match.start():
         head = _native_skill_routes(stripped[: pre_match.start()])
-        trimmed = head[:MAX_REFUSAL_CHARS]
-        return f"{trimmed}{_format_truncation_marker(len(trimmed))}"
-    clean = _native_skill_routes(stripped)
+        return f"{head}{_format_truncation_marker(len(head))}"
+    return _native_skill_routes(stripped)
+
+
+def _bounded(value: str) -> str:
+    clean = _sanitize(value)
     if len(clean) <= MAX_REFUSAL_CHARS:
         return clean
     match = _TRUNCATION_MARKER_RE.search(clean)
