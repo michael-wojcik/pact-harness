@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import ast
 import json
+import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 from support import PLUGIN_ROOT
 
@@ -338,12 +341,16 @@ class ManagedAssetsTest(unittest.TestCase):
             self.assertIn("another review-scratch command is working in root", text, command)
             self.assertIn("PACT_REVIEW_ORPHAN_HOURS", text, command)
             self.assertIn("kept=", text, command)
+            self.assertIn("^[0-9a-f]{8}$", text, command)
 
         wrap_up = (PLUGIN_ROOT / "commands" / "wrap-up.md").read_text()
         self.assertIn("--keep 99", wrap_up)
         self.assertIn('review_scratch.py" sweep', wrap_up)
         self.assertIn("sync_status", wrap_up)
         self.assertIn("Deactivate it LAST", wrap_up)
+        self.assertIn("BEFORE deactivation below", wrap_up)
+        self.assertIn("The secretary is already inactive in `pact_team_get`:", wrap_up)
+        self.assertIn("^[0-9a-f]{8}$", wrap_up)
 
         peer_review = (PLUGIN_ROOT / "commands" / "peer-review.md").read_text()
         for phrase in (
@@ -351,6 +358,7 @@ class ManagedAssetsTest(unittest.TestCase):
             "Dispatch: re-run limits",
             "Review scratch: round recreated",
             "Never set the sticky bit on {scratch_dir} itself",
+            "^[0-9a-f]{8}$",
         ):
             self.assertIn(phrase, peer_review)
         self.assertNotIn("run_in_background", peer_review)
@@ -364,12 +372,49 @@ class ManagedAssetsTest(unittest.TestCase):
         for phrase in (
             "Serial-audit coverage check",
             "audit_summary_authored",
-            "required before TEST",
+            "before dispatching TEST",
             "parent Agent result",
         ):
             self.assertIn(phrase, compact)
         self.assertNotIn("run_in_background", compact)
         self.assertNotIn("Concurrent-audit", compact)
+
+    def test_review_scratch_cli_help_and_sweep_dry_run_smoke(self) -> None:
+        script = PLUGIN_ROOT / "scripts" / "review_scratch.py"
+        help_res = subprocess.run(
+            [sys.executable, str(script), "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(help_res.returncode, 0, help_res.stderr)
+        for subcommand in ("begin", "end", "prune", "sweep"):
+            self.assertIn(subcommand, help_res.stdout)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp) / "parent"
+            parent.mkdir(mode=0o700)
+            parent.chmod(0o700)
+            sweep_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(script),
+                    "sweep",
+                    "--dry-run",
+                    "--session",
+                    "3f2a9c1e",
+                    "--parent",
+                    str(parent),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(sweep_res.returncode, 0, sweep_res.stderr)
+            self.assertEqual(
+                json.loads(sweep_res.stdout.strip()),
+                {"swept": [], "skipped": [], "failed": [], "dry_run": True},
+            )
 
 
 if __name__ == "__main__":

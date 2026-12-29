@@ -376,8 +376,8 @@ _SECRET_REDACTION_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 
 _ASSIGNMENT_REDACTION_RE = re.compile(
-    r"(?im)\b([A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key|account[_-]?key)"
-    r"[A-Za-z0-9_-]*)\s*([=:])\s*(?:'[^'\r\n]*(?:'|$)|\"[^\"\r\n]*(?:\"|$)|[^\s,;\]})]+)"
+    r"(?im)\b([A-Za-z0-9_-]{0,64}(?:password|passwd|secret|token|api[_-]?key|account[_-]?key)"
+    r"[A-Za-z0-9_-]{0,64})\s*([=:])\s*(?:'[^'\r\n]*(?:'|$)|\"[^\"\r\n]*(?:\"|$)|[^\s,;\]})]+)"
 )
 
 

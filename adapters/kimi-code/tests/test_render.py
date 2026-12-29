@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import unittest
 
 from support import PLUGIN_ROOT, evaluation_response, fixture_payloads
 
-from pact_kimi.render import MAX_REFUSAL_CHARS, failure_result, observation_blocks, render_success
+from pact_kimi.render import (
+    MAX_REFUSAL_CHARS,
+    TRUNCATION_MARKER,
+    failure_result,
+    observation_blocks,
+    render_success,
+)
 from pact_kimi.transport import TransportError, validate_evaluation_response
 
 
@@ -56,13 +63,100 @@ class RenderTest(unittest.TestCase):
 
         over_cap = "y" * (MAX_REFUSAL_CHARS + 1)
         response = evaluation_response([{"kind": "deny", "reason": over_cap, "rule": "wait_filler_gate"}])
+        expected_marked = ("y" * MAX_REFUSAL_CHARS) + TRUNCATION_MARKER
         enforced = render_success(self.pre, response, mode="enforce")
         self.assertEqual(enforced.exit_code, 2)
-        self.assertEqual(len(enforced.output["hookSpecificOutput"]["permissionDecisionReason"]), MAX_REFUSAL_CHARS)
-        self.assertEqual(len(enforced.stderr), MAX_REFUSAL_CHARS)
+        self.assertEqual(enforced.output["hookSpecificOutput"]["permissionDecisionReason"], expected_marked)
+        self.assertEqual(enforced.stderr, expected_marked)
         shadow = render_success(self.pre, response, mode="shadow")
         self.assertEqual(shadow.exit_code, 0)
-        self.assertEqual(len(shadow.output["systemMessage"]), MAX_REFUSAL_CHARS)
+        self.assertEqual(shadow.output["systemMessage"], f"PACT would refuse (shadow): {expected_marked}")
+
+    def test_exact_8000_char_reason_preserves_tail_across_enforce_shadow_and_deferred(self) -> None:
+        tail = "EXACT-8000-TAIL-MARKER"
+        reason = ("r" * (MAX_REFUSAL_CHARS - len(tail))) + tail
+        self.assertEqual(len(reason), MAX_REFUSAL_CHARS)
+        response = evaluation_response([{"kind": "deny", "reason": reason, "rule": "wait_filler_gate"}])
+
+        enforced = render_success(self.pre, response, mode="enforce")
+        self.assertEqual(enforced.exit_code, 2)
+        self.assertEqual(enforced.output["hookSpecificOutput"]["permissionDecisionReason"], reason)
+        self.assertEqual(enforced.stderr, reason)
+        self.assertNotIn("[text truncated;", enforced.stderr)
+
+        shadow = render_success(self.pre, response, mode="shadow")
+        self.assertEqual(shadow.exit_code, 0)
+        self.assertEqual(shadow.output["systemMessage"], f"PACT would refuse (shadow): {reason}")
+        self.assertTrue(shadow.output["systemMessage"].endswith(tail))
+
+        deferred_enforced = render_success(self.pre, evaluation_response(), mode="enforce", deferred=[reason])
+        self.assertEqual(deferred_enforced.exit_code, 2)
+        self.assertEqual(deferred_enforced.stderr, f"PACT deferred refusal: {reason}")
+        self.assertTrue(deferred_enforced.stderr.endswith(tail))
+
+        deferred_shadow = render_success(self.pre, evaluation_response(), mode="shadow", deferred=[reason])
+        self.assertEqual(deferred_shadow.exit_code, 0)
+        self.assertEqual(deferred_shadow.output["systemMessage"], f"PACT deferred refusal (shadow): {reason}")
+        self.assertTrue(deferred_shadow.output["systemMessage"].endswith(tail))
+
+    def test_decode_truncation_marker_is_preserved_verbatim_and_controls_are_scrubbed(self) -> None:
+        marked = ("d" * MAX_REFUSAL_CHARS) + TRUNCATION_MARKER
+        self.assertEqual(len(marked), MAX_REFUSAL_CHARS + len(TRUNCATION_MARKER))
+        response = evaluation_response([{"kind": "deny", "reason": marked, "rule": "wait_filler_gate"}])
+
+        enforced = render_success(self.pre, response, mode="enforce")
+        self.assertEqual(enforced.output["hookSpecificOutput"]["permissionDecisionReason"], marked)
+        self.assertEqual(enforced.stderr, marked)
+        self.assertEqual(enforced.stderr.count("[text truncated;"), 1)
+
+        shadow = render_success(self.pre, response, mode="shadow")
+        self.assertEqual(shadow.output["systemMessage"], f"PACT would refuse (shadow): {marked}")
+
+        dirty = "head\x00\x07\x1b\x7f\x80\x9f\u200b\u200c\u200d\u200e\u200f\u202a\u202e\u2060\u2066\u2069\ufeff\ud800\udfff\n\ttail"
+        dirty_res = render_success(
+            self.pre,
+            evaluation_response([{"kind": "deny", "reason": dirty, "rule": "test_gate"}]),
+            mode="enforce",
+        )
+        self.assertEqual(dirty_res.stderr, "head\ufffd\ufffd\n\ttail")
+        self.assertEqual(dirty_res.output["hookSpecificOutput"]["permissionDecisionReason"], "head\ufffd\ufffd\n\ttail")
+        dirty_res.stderr.encode("utf-8")
+
+    def test_real_vendored_wait_filler_gate_tier3_reason_renders_untruncated(self) -> None:
+        plugin_root = PLUGIN_ROOT.parents[1] / "vendor" / "pact-plugin" / "pact-plugin"
+        hook_path = plugin_root / "hooks" / "wait_filler_gate.py"
+        self.assertTrue(hook_path.is_file(), hook_path)
+        spec = importlib.util.spec_from_file_location("_pact_kimi_v4912_wait_filler_gate", hook_path)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        hook_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook_mod)
+
+        arm_cmd = (
+            f'python3 "{plugin_root / "hooks" / "pact_wait.py"}" '
+            "--team session-kimi-v4912 --task TASK_ID --predicate handoff --deadline 900"
+        )
+        rendered = hook_mod._TIER3_REASON.format(count=3, total=3, command=arm_cmd)
+        self.assertGreater(len(rendered), 4000)
+        self.assertLess(len(rendered), MAX_REFUSAL_CHARS)
+
+        response = evaluation_response([{"kind": "deny", "reason": rendered, "rule": "wait_filler_gate"}])
+        enforced = render_success(self.pre, response, mode="enforce")
+        self.assertEqual(enforced.exit_code, 2)
+        self.assertEqual(enforced.stderr, rendered)
+        self.assertNotIn("[text truncated;", enforced.stderr)
+        shadow = render_success(self.pre, response, mode="shadow")
+        self.assertEqual(shadow.exit_code, 0)
+        self.assertEqual(shadow.output["systemMessage"], f"PACT would refuse (shadow): {rendered}")
+        for clause in (
+            "schedule_wakeup",
+            "never delivery evidence",
+            "CronCreate",
+            "something only YOU can write",
+            "anything else (a user reply, a message)",
+        ):
+            self.assertIn(clause, enforced.stderr)
+            self.assertIn(clause, shadow.output["systemMessage"])
 
     def test_full_input_and_output_rewrites(self) -> None:
         replacement = {"command": "printf safe", "timeout": 1000}

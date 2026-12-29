@@ -18,6 +18,17 @@ from .jsonutil import JsonError, dumps, loads, object_value, string
 # (v4.9.12 wait_filler_gate Tier-3 lead max: 4,806 chars).
 MAX_DEFERRED_REASON_CHARS = 8000
 
+# Serialized session state byte ceiling and deferred-list JSON budget.
+# Reserving >=192 KiB inside MAX_STATE_BYTES guarantees agents (<=64),
+# pending (<=16), active, and last_finished always fit under ensure_ascii=True.
+MAX_STATE_BYTES = 256 * 1024
+MAX_DEFERRED_JSON_BYTES = 64 * 1024
+
+_G66_TRUNCATION_MARKER = f"\n[text truncated; showing first {MAX_DEFERRED_REASON_CHARS} characters]"
+_TARGETED_FORMAT_CONTROLS = frozenset(
+    "\u200b\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067\u2068\u2069\ufeff"
+)
+
 
 class IdentityError(ValueError):
     pass
@@ -65,12 +76,23 @@ class IdentityStore:
             string(native.get("cwd"), "cwd"),
         )
         with self._locked(key, deadline) as state:
-            deferred = state["deferred"]
+            deferred = list(state["deferred"])
             for reason in reasons:
-                bounded = reason.strip()[:MAX_DEFERRED_REASON_CHARS]
-                if bounded and bounded not in deferred:
-                    deferred.append(bounded)
-            state["deferred"] = deferred[-16:]
+                bounded = _bound_deferred_reason(reason)
+                if not bounded:
+                    continue
+                bounded = _fit_deferred_item(bounded, MAX_DEFERRED_JSON_BYTES)
+                if not bounded or bounded in deferred:
+                    continue
+                deferred.append(bounded)
+                deferred = deferred[-16:]
+                while len(deferred) > 1 and _json_byte_length(deferred) > MAX_DEFERRED_JSON_BYTES:
+                    deferred.pop(0)
+            while len(deferred) > 1 and _json_byte_length(deferred) > MAX_DEFERRED_JSON_BYTES:
+                deferred.pop(0)
+            if len(deferred) == 1 and _json_byte_length(deferred) > MAX_DEFERRED_JSON_BYTES:
+                deferred[0] = _fit_deferred_item(deferred[0], MAX_DEFERRED_JSON_BYTES)
+            state["deferred"] = deferred
 
     def deferred(self, native: Mapping[str, Any], *, deadline: float | None = None) -> list[str]:
         key = self._key(
@@ -466,27 +488,27 @@ class _LockedState:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
                 raise IdentityError("identity state is not a private regular file")
-            if info.st_size > 256 * 1024:
+            if info.st_size > MAX_STATE_BYTES:
                 raise IdentityError("identity state exceeds its size bound")
             data = b""
-            while len(data) <= 256 * 1024:
+            while len(data) <= MAX_STATE_BYTES:
                 chunk = os.read(fd, 65536)
                 if not chunk:
                     break
                 data += chunk
-            if len(data) > 256 * 1024:
+            if len(data) > MAX_STATE_BYTES:
                 raise IdentityError("identity state exceeds its size bound")
         finally:
             os.close(fd)
         try:
-            value = object_value(loads(data, maximum=256 * 1024), "identity state")
+            value = object_value(loads(data, maximum=MAX_STATE_BYTES), "identity state")
             _validate_state(value)
             return value
         except (JsonError, ValueError) as exc:
             raise IdentityError(f"invalid identity state: {exc}") from exc
 
     def _write(self, state: Mapping[str, Any]) -> None:
-        data = dumps(state, maximum=256 * 1024)
+        data = dumps(state, maximum=MAX_STATE_BYTES)
         temporary = f"{self.key}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         fd = os.open(temporary, flags, 0o600, dir_fd=self.directory_fd)
@@ -601,6 +623,62 @@ def _agent_id_from_result(output: Any) -> str | None:
         return None
     match = re.search(r"(?m)^agent_id: ([A-Za-z0-9_-]{1,64})$", output)
     return match.group(1) if match else None
+
+
+def _sanitize_deferred_text(value: str) -> str:
+    out: list[str] = []
+    for character in value:
+        code = ord(character)
+        if character in ("\n", "\t"):
+            out.append(character)
+        elif code < 0x20 or 0x7F <= code <= 0x9F:
+            continue
+        elif 0xD800 <= code <= 0xDFFF:
+            out.append("\ufffd")
+        elif character in _TARGETED_FORMAT_CONTROLS:
+            continue
+        else:
+            out.append(character)
+    return "".join(out)
+
+
+def _bound_deferred_reason(reason: str) -> str:
+    clean = _sanitize_deferred_text(reason).strip()
+    if not clean:
+        return ""
+    if len(clean) <= MAX_DEFERRED_REASON_CHARS:
+        return clean
+    if clean.endswith(_G66_TRUNCATION_MARKER):
+        head_budget = MAX_DEFERRED_REASON_CHARS - len(_G66_TRUNCATION_MARKER)
+        return f"{clean[:head_budget]}{_G66_TRUNCATION_MARKER}"
+    return clean[:MAX_DEFERRED_REASON_CHARS]
+
+
+def _json_byte_length(value: Any) -> int:
+    # Measure serialized UTF-8/ASCII JSON length with headroom above MAX_STATE_BYTES
+    # so pre-eviction measurement never raises on an oversized transient list;
+    # _LockedState._write still enforces maximum=MAX_STATE_BYTES strictly.
+    return len(dumps(value, maximum=MAX_STATE_BYTES * 8))
+
+
+def _fit_deferred_item(value: str, max_json_bytes: int) -> str:
+    if _json_byte_length([value]) <= max_json_bytes:
+        return value
+    marker = _G66_TRUNCATION_MARKER if value.endswith(_G66_TRUNCATION_MARKER) else ""
+    body = value[: -len(marker)] if marker else value
+    if marker and _json_byte_length([marker]) > max_json_bytes:
+        marker = ""
+        body = value
+    low = 0
+    high = len(body)
+    while low < high:
+        mid = (low + high + 1) // 2
+        candidate = f"{body[:mid]}{marker}"
+        if _json_byte_length([candidate]) <= max_json_bytes:
+            low = mid
+        else:
+            high = mid - 1
+    return f"{body[:low]}{marker}"
 
 
 def _digest(value: str) -> str:

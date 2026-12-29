@@ -7,6 +7,10 @@ from typing import Any, Mapping
 
 # Parity with runtime/decode.py::DENY_REASON_MAX_CHARS (v4.9.12 wait_filler_gate Tier-3 lead max: 4,806 chars).
 MAX_REFUSAL_CHARS = 8000
+TRUNCATION_MARKER = f"\n[text truncated; showing first {MAX_REFUSAL_CHARS} characters]"
+_TARGETED_FORMAT_CONTROLS = frozenset(
+    "\u200b\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067\u2068\u2069\ufeff"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +31,7 @@ def render_success(
     event = native.get("hook_event_name")
     directives = response["envelope"]["directives"]
     host_directives = response.get("host", {}).get("directives", [])
-    notices = [str(item["text"]) for item in directives if item["kind"] == "notify"]
+    notices = [_bounded(str(item["text"])) for item in directives if item["kind"] == "notify"]
     context = [str(item["text"]) for item in directives if item["kind"] == "inject"]
     for item in directives:
         if item["kind"] == "compact_instructions":
@@ -53,13 +57,13 @@ def render_success(
     if deferred and _blockable(native):
         reason = "; ".join(deferred)
         if mode == "enforce":
-            return _deny(native, f"PACT deferred refusal: {reason}")
-        notices.append(f"PACT deferred refusal (shadow): {reason}")
+            return _deny(native, reason, prefix="PACT deferred refusal: ")
+        notices.append(f"PACT deferred refusal (shadow): {_bounded(reason)}")
     if local_issue:
         if mode == "enforce" and _blockable(native):
-            return _deny(native, f"PACT identity refusal: {local_issue}")
+            return _deny(native, local_issue, prefix="PACT identity refusal: ")
         label = "shadow" if mode == "shadow" else "observation-only"
-        notices.append(f"PACT identity refusal ({label}): {local_issue}")
+        notices.append(f"PACT identity refusal ({label}): {_bounded(local_issue)}")
     if refusal:
         reason = str(refusal.get("reason") or "PACT refused this operation")
         if mode == "enforce":
@@ -80,15 +84,15 @@ def failure_result(
     reason: str,
     force_deny: bool = False,
 ) -> RenderResult:
-    bounded = _bounded(reason or "unknown host failure")
+    text = reason or "unknown host failure"
     if native is not None and mode == "enforce" and force_deny:
-        return _deny(native, f"PACT host failure: {bounded}")
+        return _deny(native, text, prefix="PACT host failure: ")
     if native is None and mode == "enforce":
-        return _deny({"hook_event_name": "PreToolUse"}, f"PACT host failure: {bounded}")
+        return _deny({"hook_event_name": "PreToolUse"}, text, prefix="PACT host failure: ")
     if native is not None and mode == "enforce" and _blockable(native):
-        return _deny(native, f"PACT host failure: {bounded}")
+        return _deny(native, text, prefix="PACT host failure: ")
     label = "shadow" if mode == "shadow" else "observation-only"
-    return RenderResult(output={"systemMessage": f"PACT host failure ({label}): {bounded}"})
+    return RenderResult(output={"systemMessage": f"PACT host failure ({label}): {_bounded(text)}"})
 
 
 def observation_blocks(response: Mapping[str, Any]) -> list[str]:
@@ -152,14 +156,15 @@ def _success(
         notices.append("PACT additionalContext is unsupported for this Kimi event")
     specific.update(rewrites or {})
     if notices:
-        output["systemMessage"] = "\n".join(_bounded(item) for item in notices)
+        output["systemMessage"] = "\n".join(notices)
     if specific:
         output["hookSpecificOutput"] = specific
     return RenderResult(output=output or None)
 
 
-def _deny(native: Mapping[str, Any], reason: str) -> RenderResult:
-    bounded = _bounded(reason)
+def _deny(native: Mapping[str, Any], reason: str, *, prefix: str = "") -> RenderResult:
+    bounded_body = _bounded(reason)
+    bounded = f"{prefix}{bounded_body}" if prefix else bounded_body
     if native.get("hook_event_name") == "Stop" and native.get("stop_hook_active") is True:
         return RenderResult(output={"systemMessage": f"PACT Stop block suppressed on continuation: {bounded}"})
     output = {
@@ -184,6 +189,30 @@ def _native_skill_routes(value: str) -> str:
     return re.sub(r'(Skill\(\s*["\'])PACT:([A-Za-z0-9_-]+)', r'\1pact-harness:\2', value)
 
 
+def _sanitize(value: str) -> str:
+    out: list[str] = []
+    for character in _native_skill_routes(value):
+        code = ord(character)
+        if character in ("\n", "\t"):
+            out.append(character)
+        elif code < 0x20 or 0x7F <= code <= 0x9F:
+            continue
+        elif 0xD800 <= code <= 0xDFFF:
+            out.append("\ufffd")
+        elif character in _TARGETED_FORMAT_CONTROLS:
+            continue
+        else:
+            out.append(character)
+    return "".join(out)
+
+
 def _bounded(value: str) -> str:
-    clean = "".join(character if character >= " " or character in "\n\t" else "?" for character in _native_skill_routes(value))
-    return clean[:MAX_REFUSAL_CHARS]
+    clean = _sanitize(value)
+    if len(clean) <= MAX_REFUSAL_CHARS:
+        return clean
+    if clean.endswith(TRUNCATION_MARKER):
+        body = clean[: -len(TRUNCATION_MARKER)]
+        if len(body) <= MAX_REFUSAL_CHARS:
+            return clean
+        return f"{body[:MAX_REFUSAL_CHARS]}{TRUNCATION_MARKER}"
+    return f"{clean[:MAX_REFUSAL_CHARS]}{TRUNCATION_MARKER}"

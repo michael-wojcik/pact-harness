@@ -8,7 +8,14 @@ from pathlib import Path
 
 from support import fixture_payloads
 
-from pact_kimi.identity import IdentityError, IdentityStore, MAX_DEFERRED_REASON_CHARS
+from pact_kimi.identity import (
+    IdentityError,
+    IdentityStore,
+    MAX_DEFERRED_JSON_BYTES,
+    MAX_DEFERRED_REASON_CHARS,
+    MAX_STATE_BYTES,
+)
+from pact_kimi.jsonutil import dumps
 
 
 class IdentityTest(unittest.TestCase):
@@ -465,12 +472,125 @@ class IdentityTest(unittest.TestCase):
         state_files = list((cap_root / "pact-harness" / "kimi-code" / "sessions").glob("*.json"))
         self.assertEqual(len(state_files), 1)
         raw = json.loads(state_files[0].read_text())
+        raw["deferred"] = ["q" * MAX_DEFERRED_REASON_CHARS]
+        state_files[0].write_text(json.dumps(raw))
+        state_files[0].chmod(0o600)
+        with IdentityStore(cap_root) as store:
+            exact = store.deferred(self.basic[0])
+            self.assertEqual(exact, ["q" * MAX_DEFERRED_REASON_CHARS])
+
         raw["deferred"] = ["q" * (MAX_DEFERRED_REASON_CHARS + 1)]
         state_files[0].write_text(json.dumps(raw))
         state_files[0].chmod(0o600)
         with self.assertRaises(IdentityError):
             with IdentityStore(cap_root) as store:
                 store.deferred(self.basic[0])
+
+    def test_deferred_refusal_whitespace_prefix_dedup_sanitization_and_marker(self) -> None:
+        sub_root = self.root / "deferred-edge"
+        sub_root.mkdir(mode=0o700)
+        padded = "  " + ("a" * MAX_DEFERRED_REASON_CHARS) + "  "
+        suffix_a = ("z" * MAX_DEFERRED_REASON_CHARS) + "a"
+        suffix_b = ("z" * MAX_DEFERRED_REASON_CHARS) + "b"
+        dirty = "ok\x00\x07\x1b\x7f\x80\x9f\u200b\u202e\u2066\ufeff\ud800\udfff\n\tend"
+        marker = f"\n[text truncated; showing first {MAX_DEFERRED_REASON_CHARS} characters]"
+        marked = ("m" * MAX_DEFERRED_REASON_CHARS) + marker
+
+        with IdentityStore(sub_root) as store:
+            store.defer(self.basic[0], [padded, suffix_a, suffix_b, dirty, marked])
+        with IdentityStore(sub_root) as store:
+            reloaded = store.deferred(self.basic[0])
+
+        self.assertEqual(len(reloaded), 4)
+        self.assertEqual(reloaded[0], "a" * MAX_DEFERRED_REASON_CHARS)
+        self.assertEqual(reloaded[1], "z" * MAX_DEFERRED_REASON_CHARS)
+        self.assertEqual(reloaded[2], "ok\ufffd\ufffd\n\tend")
+        self.assertEqual(len(reloaded[3]), MAX_DEFERRED_REASON_CHARS)
+        self.assertTrue(reloaded[3].endswith(marker))
+        for item in reloaded:
+            item.encode("utf-8")
+
+    def test_deferred_refusal_json_byte_budget_survives_escaped_ascii_unicode_emoji_and_full_agents(self) -> None:
+        self.assertEqual(MAX_STATE_BYTES, 256 * 1024)
+        self.assertEqual(MAX_DEFERRED_JSON_BYTES, 64 * 1024)
+
+        # 1. 16x8,000 heavily JSON-escaped ASCII ('"', '\\', '\n') + 64 persisted agents
+        #    + subsequent PreToolUse(Agent) resolve() + consume_deferred().
+        ascii_root = self.root / "budget-ascii"
+        ascii_root.mkdir(mode=0o700)
+        start = copy.deepcopy(self.parallel[0])
+        start["profile"] = "pact-orchestrator"
+        with IdentityStore(ascii_root) as store:
+            self.assertEqual(store.resolve(start).actor["role"], "lead")
+            for idx in range(64):
+                spawn = copy.deepcopy(self.parallel[3])
+                spawn["tool_call_id"] = f"call_agent_{idx:02d}"
+                spawn["tool_input"] = {
+                    "subagent_type": "pact-security-engineer",
+                    "description": f"Run {idx}",
+                    "prompt": f"PACT_BOARD_MEMBER=security-reviewer-{idx:02d}\nCheck {idx}",
+                }
+                result = copy.deepcopy(self.parallel[21])
+                result["tool_call_id"] = spawn["tool_call_id"]
+                result["tool_input"] = copy.deepcopy(spawn["tool_input"])
+                result["tool_output"] = result["tool_output"].replace("agent-1", f"agent-{idx:02d}")
+                self.assertIsNone(store.resolve(spawn).issue)
+                self.assertIsNone(store.resolve(result).issue)
+
+            escaped_reasons = [
+                f"{idx:02d}" + ('"\\\n' * ((MAX_DEFERRED_REASON_CHARS - 2) // 3))
+                for idx in range(16)
+            ]
+            store.defer(start, escaped_reasons)
+            stored = store.deferred(start)
+            self.assertGreaterEqual(len(stored), 1)
+            self.assertLessEqual(len(dumps(stored, maximum=MAX_STATE_BYTES)), MAX_DEFERRED_JSON_BYTES)
+            self.assertEqual(stored[-1], escaped_reasons[-1].strip()[:MAX_DEFERRED_REASON_CHARS])
+
+            state_files = list((ascii_root / "pact-harness" / "kimi-code" / "sessions").glob("*.json"))
+            self.assertEqual(len(state_files), 1)
+            self.assertLessEqual(state_files[0].stat().st_size, MAX_STATE_BYTES)
+
+            # Subsequent PreToolUse(Agent) resolve must succeed without hitting MAX_STATE_BYTES.
+            next_spawn = copy.deepcopy(self.parallel[3])
+            next_spawn["tool_call_id"] = "call_after_budget"
+            next_spawn["tool_input"] = {
+                "subagent_type": "pact-backend-coder",
+                "description": "Spawn after deferred budget",
+                "prompt": "PACT_BOARD_MEMBER=coder-1\nProceed",
+            }
+            decision = store.resolve(next_spawn)
+            self.assertIsNone(decision.issue)
+            self.assertEqual(decision.actor["role"], "lead")
+            store.consume_deferred(start)
+            self.assertEqual(store.deferred(start), [])
+
+        # 2. 6x8,000 BMP Unicode (em-dash / CJK: 6x JSON expansion under ensure_ascii=True).
+        bmp_root = self.root / "budget-bmp"
+        bmp_root.mkdir(mode=0o700)
+        bmp_reasons = [
+            f"{idx:02d}" + (("—" if idx % 2 == 0 else "中") * (MAX_DEFERRED_REASON_CHARS - 2))
+            for idx in range(6)
+        ]
+        with IdentityStore(bmp_root) as store:
+            store.defer(self.basic[0], bmp_reasons)
+            reloaded_bmp = store.deferred(self.basic[0])
+        self.assertGreaterEqual(len(reloaded_bmp), 1)
+        self.assertEqual(reloaded_bmp[-1], bmp_reasons[-1])
+        self.assertLessEqual(len(dumps(reloaded_bmp, maximum=MAX_STATE_BYTES)), MAX_DEFERRED_JSON_BYTES)
+
+        # 3. 3x8,000 emoji (🛡️: 2 code points per emoji, heavy JSON escaping).
+        emoji_root = self.root / "budget-emoji"
+        emoji_root.mkdir(mode=0o700)
+        emoji_reasons = [f"{idx:02d}" + ("🛡️" * 4000) for idx in range(3)]
+        with IdentityStore(emoji_root) as store:
+            store.defer(self.basic[0], emoji_reasons)
+            reloaded_emoji = store.deferred(self.basic[0])
+        self.assertEqual(len(reloaded_emoji), 1)
+        self.assertTrue(reloaded_emoji[0].startswith("02🛡️"))
+        self.assertLessEqual(len(reloaded_emoji[0]), MAX_DEFERRED_REASON_CHARS)
+        self.assertLessEqual(len(dumps(reloaded_emoji, maximum=MAX_STATE_BYTES)), MAX_DEFERRED_JSON_BYTES)
+        reloaded_emoji[0].encode("utf-8")
 
     def test_state_root_and_ancestor_symlinks_are_refused(self) -> None:
         outside = Path(self.temporary.name) / "outside"
