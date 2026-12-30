@@ -99,9 +99,19 @@ function shortTempDir(prefix) {
   const shortCandidates = process.platform === 'darwin'
     ? ['/private/tmp', '/tmp']
     : ['/tmp', '/private/tmp'];
-  const candidates = Buffer.byteLength(path.join(preferred, `${prefix}XXXXXX`, 'worker.sock')) < 96
-    ? [preferred, ...shortCandidates]
-    : shortCandidates;
+  const maxSocketPathBytes = process.platform === 'linux' ? 103 : 99;
+  let preferredFits = false;
+  try {
+    const resolvedPreferred = fs.realpathSync(preferred);
+    const worstCaseSocket = path.join(
+      resolvedPreferred,
+      `${prefix}XXXXXX`,
+      'pact-harness',
+      `dsh-${process.pid}-9999.sock`,
+    );
+    preferredFits = Buffer.byteLength(worstCaseSocket, 'utf8') <= maxSocketPathBytes;
+  } catch { /* ignore unusable os.tmpdir() */ }
+  const candidates = preferredFits ? [preferred, ...shortCandidates] : shortCandidates;
   for (const base of candidates) {
     try {
       if (fs.statSync(base).isDirectory()) {
