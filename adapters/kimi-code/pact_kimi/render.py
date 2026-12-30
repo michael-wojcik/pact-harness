@@ -51,11 +51,13 @@ def render_success(
             notices.append("PACT compaction instructions cannot be rendered by this Kimi event")
         elif item["kind"] == "block" and event == "SubagentStop":
             label = "deferred" if mode == "enforce" else "would defer (shadow)"
-            notices.append(f"PACT SubagentStop refusal {label}: {_bounded_or_fallback(str(item['reason']))}")
+            notices.append(
+                f"PACT SubagentStop refusal {label}: {_bounded_or_fallback(str(item.get('reason') or ''))}"
+            )
         elif item["kind"] in {"deny", "block", "cancel"} and event not in {"PreToolUse", "UserPromptSubmit", "Stop", "SubagentStop"}:
             notices.append(
                 f"PACT refusal is observation-only for {event}: "
-                f"{_bounded_or_fallback(str(item.get('reason', item['kind'])))}"
+                f"{_bounded_or_fallback(str(item.get('reason') or item['kind']))}"
             )
         elif item["kind"] == "ask" and event == "PreToolUse":
             notices.append("PACT requests approval; deferring to Kimi's native permission decision")
@@ -66,7 +68,8 @@ def render_success(
                 return failure_result(
                     native,
                     mode=mode,
-                    reason=f"PACT worker hook failure: {item['message']}",
+                    reason=str(item.get("message") or ""),
+                    detail_prefix="PACT worker hook failure: ",
                 )
     deferred = deferred or []
     refusal = _refusal(directives, native)
@@ -101,47 +104,51 @@ def failure_result(
     mode: str,
     reason: str,
     force_deny: bool = False,
+    detail_prefix: str = "",
 ) -> RenderResult:
     text = reason or DEFAULT_HOST_FAILURE_REASON
+    enforce_prefix = f"PACT host failure: {detail_prefix}"
     if native is not None and mode == "enforce" and force_deny:
         return _deny(
             native,
             text,
-            prefix="PACT host failure: ",
+            prefix=enforce_prefix,
             fallback=DEFAULT_HOST_FAILURE_REASON,
         )
     if native is None and mode == "enforce":
         return _deny(
             {"hook_event_name": "PreToolUse"},
             text,
-            prefix="PACT host failure: ",
+            prefix=enforce_prefix,
             fallback=DEFAULT_HOST_FAILURE_REASON,
         )
     if native is not None and mode == "enforce" and _blockable(native):
         return _deny(
             native,
             text,
-            prefix="PACT host failure: ",
+            prefix=enforce_prefix,
             fallback=DEFAULT_HOST_FAILURE_REASON,
         )
     label = "shadow" if mode == "shadow" else "observation-only"
     bounded_text = _bounded_or_fallback(text, fallback=DEFAULT_HOST_FAILURE_REASON)
-    return RenderResult(output={"systemMessage": f"PACT host failure ({label}): {bounded_text}"})
+    return RenderResult(output={"systemMessage": f"PACT host failure ({label}): {detail_prefix}{bounded_text}"})
 
 
 def observation_blocks(response: Mapping[str, Any]) -> list[str]:
-    return [
-        str(item["reason"])
-        for item in response["envelope"]["directives"]
-        if item["kind"] == "block" and item.get("reason")
-    ]
+    reasons = []
+    for item in response["envelope"]["directives"]:
+        if item["kind"] == "block":
+            raw = str(item.get("reason") or "")
+            reasons.append(raw if raw.strip() else DEFAULT_REFUSAL_REASON)
+    return reasons
 
 
 def observation_refusals(response: Mapping[str, Any]) -> list[str]:
     reasons = []
     for item in response["envelope"]["directives"]:
         if item["kind"] in {"deny", "block", "cancel"}:
-            reasons.append(str(item.get("reason") or item["kind"]))
+            raw = str(item.get("reason") or "")
+            reasons.append(raw if raw.strip() else str(item["kind"]))
     return reasons
 
 

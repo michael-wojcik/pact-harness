@@ -1230,6 +1230,137 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(pre_empty_inject.exit_code, 0)
         self.assertIsNone(pre_empty_inject.output)
 
+    def test_r21_control_whitespace_deferred_bypass_and_fatal_hook_error_fallback(self) -> None:
+        python_src = str(PLUGIN_ROOT.parents[1] / "python" / "src")
+        inserted = python_src not in sys.path
+        if inserted:
+            sys.path.insert(0, python_src)
+        try:
+            from pact_harness.runtime.decode import decode_hook_output
+
+            # 1. R21-SEC-01: Control+whitespace reasons (" \u200b ", "\x1b[31m\x1b[0m ", "\t\ufeff\n")
+            #    survive decode_hook_output as whitespace-only strings; observation_blocks and
+            #    observation_refusals normalize them to non-blank reasons so IdentityStore.defer()
+            #    never drops them and the next PreToolUse fails closed.
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_root = Path(tmp)
+                tmp_root.chmod(0o700)
+                for idx, raw_reason in enumerate((" \u200b ", "\x1b[31m\x1b[0m ", "\t\ufeff\n")):
+                    sub_decoded = decode_hook_output(
+                        hook="handoff_ordering_gate",
+                        exit_code=0,
+                        stdout=json.dumps({"decision": "block", "reason": raw_reason}).encode("utf-8"),
+                        stderr=b"",
+                    )
+                    sub_resp = evaluation_response([d.to_dict() for d in sub_decoded.directives])
+                    sub_blocks = observation_blocks(sub_resp)
+                    self.assertEqual(sub_blocks, [DEFAULT_REFUSAL_REASON], repr(raw_reason))
+                    sub_root = tmp_root / f"sub-{idx}"
+                    sub_root.mkdir(mode=0o700)
+                    with IdentityStore(sub_root) as store:
+                        store.defer(self.pre, sub_blocks)
+                    with IdentityStore(sub_root) as store:
+                        sub_reloaded = store.deferred(self.pre)
+                    self.assertEqual(len(sub_reloaded), 1)
+                    self.assertEqual(sub_reloaded, [DEFAULT_REFUSAL_REASON])
+                    sub_rendered = render_success(self.pre, evaluation_response(), mode="enforce", deferred=sub_reloaded)
+                    self.assertEqual(sub_rendered.exit_code, 2)
+                    self.assertEqual(sub_rendered.stderr, f"PACT deferred refusal: {DEFAULT_REFUSAL_REASON}")
+                    self.assertEqual(
+                        sub_rendered.output["hookSpecificOutput"]["permissionDecisionReason"],
+                        f"PACT deferred refusal: {DEFAULT_REFUSAL_REASON}",
+                    )
+
+                    post_decoded = decode_hook_output(
+                        hook="post_gate",
+                        exit_code=0,
+                        stdout=json.dumps(
+                            {
+                                "hookSpecificOutput": {
+                                    "permissionDecision": "deny",
+                                    "permissionDecisionReason": raw_reason,
+                                }
+                            }
+                        ).encode("utf-8"),
+                        stderr=b"",
+                    )
+                    post_resp = evaluation_response([d.to_dict() for d in post_decoded.directives])
+                    post_refs = observation_refusals(post_resp)
+                    self.assertEqual(post_refs, ["deny"], repr(raw_reason))
+                    post_root = tmp_root / f"post-{idx}"
+                    post_root.mkdir(mode=0o700)
+                    with IdentityStore(post_root) as store:
+                        store.defer(self.pre, post_refs)
+                    with IdentityStore(post_root) as store:
+                        post_reloaded = store.deferred(self.pre)
+                    self.assertEqual(len(post_reloaded), 1)
+                    self.assertEqual(post_reloaded, ["deny"])
+                    post_rendered = render_success(self.pre, evaluation_response(), mode="enforce", deferred=post_reloaded)
+                    self.assertEqual(post_rendered.exit_code, 2)
+                    self.assertEqual(post_rendered.stderr, "PACT deferred refusal: deny")
+                    self.assertEqual(
+                        post_rendered.output["hookSpecificOutput"]["permissionDecisionReason"],
+                        "PACT deferred refusal: deny",
+                    )
+
+                # Protocol-valid empty-reason SubagentStop block directive also fails closed.
+                empty_block_resp = validate_evaluation_response(
+                    evaluation_response([{"kind": "block", "reason": ""}])
+                )
+                empty_blocks = observation_blocks(empty_block_resp)
+                self.assertEqual(empty_blocks, [DEFAULT_REFUSAL_REASON])
+                empty_root = tmp_root / "empty-block"
+                empty_root.mkdir(mode=0o700)
+                with IdentityStore(empty_root) as store:
+                    store.defer(self.pre, empty_blocks)
+                with IdentityStore(empty_root) as store:
+                    empty_reloaded = store.deferred(self.pre)
+                self.assertEqual(empty_reloaded, [DEFAULT_REFUSAL_REASON])
+                empty_rendered = render_success(self.pre, evaluation_response(), mode="enforce", deferred=empty_reloaded)
+                self.assertEqual(empty_rendered.exit_code, 2)
+                self.assertEqual(empty_rendered.stderr, f"PACT deferred refusal: {DEFAULT_REFUSAL_REASON}")
+        finally:
+            if inserted and python_src in sys.path:
+                sys.path.remove(python_src)
+
+        # 2. R21-SEC-02: Fatal hook_error falls back cleanly on empty/whitespace/control-only
+        #    messages and keeps full 8,000-char messages without prefix-induced truncation.
+        for bad_msg in ("\u200e\u200f", "   ", ""):
+            hook_err_resp = evaluation_response(
+                [{"kind": "hook_error", "hook": "h", "stage": "exit", "message": bad_msg, "fatal": True}]
+            )
+            enforced_err = render_success(self.pre, hook_err_resp, mode="enforce")
+            self.assertEqual(enforced_err.exit_code, 2)
+            self.assertEqual(
+                enforced_err.stderr,
+                f"PACT host failure: PACT worker hook failure: {DEFAULT_HOST_FAILURE_REASON}",
+            )
+            self.assertEqual(
+                enforced_err.output["hookSpecificOutput"]["permissionDecisionReason"],
+                f"PACT host failure: PACT worker hook failure: {DEFAULT_HOST_FAILURE_REASON}",
+            )
+            shadow_err = render_success(self.pre, hook_err_resp, mode="shadow")
+            self.assertEqual(shadow_err.exit_code, 0)
+            self.assertEqual(
+                shadow_err.output["systemMessage"],
+                f"PACT host failure (shadow): PACT worker hook failure: {DEFAULT_HOST_FAILURE_REASON}",
+            )
+
+        exact_8000 = "x" * MAX_REFUSAL_CHARS
+        exact_err_resp = evaluation_response(
+            [{"kind": "hook_error", "hook": "h", "stage": "exit", "message": exact_8000, "fatal": True}]
+        )
+        enforced_8000 = render_success(self.pre, exact_err_resp, mode="enforce")
+        self.assertEqual(enforced_8000.exit_code, 2)
+        self.assertEqual(enforced_8000.stderr, f"PACT host failure: PACT worker hook failure: {exact_8000}")
+        self.assertNotIn("[text truncated;", enforced_8000.stderr)
+        shadow_8000 = render_success(self.pre, exact_err_resp, mode="shadow")
+        self.assertEqual(shadow_8000.exit_code, 0)
+        self.assertEqual(
+            shadow_8000.output["systemMessage"],
+            f"PACT host failure (shadow): PACT worker hook failure: {exact_8000}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

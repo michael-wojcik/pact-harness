@@ -878,12 +878,21 @@ class IdentityTest(unittest.TestCase):
         with IdentityStore(bare_root) as store:
             self.assertEqual(store.deferred(self.basic[0]), [DEFAULT_REFUSAL_REASON])
 
-        # 3. Genuinely empty or whitespace-only inputs are still ignored.
+        # 3. Genuinely empty or ASCII space/tab/newline inputs stay ignored, while C0/C1
+        #    Unicode-whitespace controls stripped by G-63 fail closed to DEFAULT_REFUSAL_REASON.
         blank_root = self.root / "r20-b1-blank"
         blank_root.mkdir(mode=0o700)
         with IdentityStore(blank_root) as store:
             store.defer(self.basic[0], ["", "  \t\n "])
             self.assertEqual(store.deferred(self.basic[0]), [])
+
+        for idx, ctrl_ws in enumerate(("\x1c\x1d\x1e\x1f", "\x85", "\x0b", "\x0c", "\r")):
+            ctrl_ws_root = self.root / f"r21-n1-ctrl-ws-{idx}"
+            ctrl_ws_root.mkdir(mode=0o700)
+            with IdentityStore(ctrl_ws_root) as store:
+                store.defer(self.basic[0], [ctrl_ws])
+            with IdentityStore(ctrl_ws_root) as store:
+                self.assertEqual(store.deferred(self.basic[0]), [DEFAULT_REFUSAL_REASON], repr(ctrl_ws))
 
         # 4. Pre-upgrade state file carrying raw ["\u200e\u200f"] loads cleanly without error.
         legacy_ctrl_root = self.root / "r20-b1-legacy-ctrl"

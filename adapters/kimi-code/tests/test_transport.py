@@ -21,7 +21,7 @@ from pact_kimi.transport import TransportError, WorkerClient, validate_evaluatio
 class TransportTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(
-            dir=socket_safe_tmpdir_base("state/pact-harness/worker.sock")
+            dir=socket_safe_tmpdir_base("state/pact-harness/kimi-code-worker.sock")
         )
         root = Path(self.temporary.name)
         root.chmod(0o700)
@@ -105,7 +105,7 @@ class TransportTest(unittest.TestCase):
     def test_host_budget_always_keeps_margin(self) -> None:
         from pact_kimi.config import ConfigError
 
-        with self.assertRaises(ConfigError):
+        with self.assertRaisesRegex(ConfigError, "PACT_KIMI_TIMEOUT_S must leave at least"):
             HostConfig.from_env(
                 {
                     "PACT_PYTHON": sys.executable,
@@ -299,6 +299,29 @@ class TransportTest(unittest.TestCase):
         shadow = failure_result(native_pre, mode="shadow", reason=str(ctx.exception))
         self.assertEqual(shadow.exit_code, 0)
         self.assertIn("envelope_capability_required", (shadow.output or {}).get("systemMessage", ""))
+
+    def test_socket_safe_tmpdir_base_enforces_under_100_byte_socket_cap(self) -> None:
+        short_parent = "/private/tmp" if sys.platform == "darwin" else "/tmp"
+        with tempfile.TemporaryDirectory(dir=short_parent if os.path.isdir(short_parent) else None) as tmp:
+            base_root = Path(tmp)
+            cases = (
+                (78, "s/w.sock", "pk-wfg-"),
+                (58, "state/pact-harness/kimi-code-worker.sock", "tmp"),
+            )
+            for target_len, subpath, prefix in cases:
+                with self.subTest(target_len=target_len, subpath=subpath, prefix=prefix):
+                    pad = target_len - len(os.fsencode(str(base_root))) - 1
+                    self.assertGreater(pad, 0)
+                    long_tmp = base_root / ("d" * pad)
+                    long_tmp.mkdir(mode=0o700, exist_ok=True)
+                    self.assertEqual(len(os.fsencode(str(long_tmp))), target_len)
+                    overlong_sock = os.path.join(str(long_tmp), f"{prefix}XXXXXXXX", subpath)
+                    self.assertGreaterEqual(len(os.fsencode(overlong_sock)), 100)
+                    with patch("support.tempfile.gettempdir", return_value=str(long_tmp)):
+                        chosen = socket_safe_tmpdir_base(subpath, prefix=prefix)
+                    self.assertIsNotNone(chosen)
+                    derived_sock = os.path.join(str(chosen), f"{prefix}XXXXXXXX", subpath)
+                    self.assertLess(len(os.fsencode(derived_sock)), 100)
 
 
 if __name__ == "__main__":

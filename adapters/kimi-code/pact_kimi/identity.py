@@ -641,7 +641,7 @@ def _valid_deferred_item(value: Any) -> bool:
 
 
 def _bound_deferred_reason(reason: str) -> str:
-    if not reason.strip():
+    if not reason.strip(" \t\n"):
         return ""
     body, has_marker = strip_and_refresh_truncation_marker(reason, strip_whitespace=True)
     if not body:

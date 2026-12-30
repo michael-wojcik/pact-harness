@@ -51,7 +51,8 @@ def evaluation_response(
 
 
 def socket_safe_tmpdir_base(subpath: str, prefix: str = "tmp") -> str | None:
-    max_socket_bytes = 103 if sys.platform.startswith("linux") else 99
+    # Match HostConfig.from_env()'s strict `< 100`-byte os.fsencode(socket_path) cap.
+    max_socket_bytes = 99
 
     def fits(base: str) -> bool:
         try:
@@ -59,7 +60,7 @@ def socket_safe_tmpdir_base(subpath: str, prefix: str = "tmp") -> str | None:
             resolved = os.path.join(os.path.realpath(base), f"{prefix}XXXXXXXX", subpath)
         except OSError:
             return False
-        return max(len(raw.encode("utf-8")), len(resolved.encode("utf-8"))) <= max_socket_bytes
+        return max(len(os.fsencode(raw)), len(os.fsencode(resolved))) <= max_socket_bytes
 
     if fits(tempfile.gettempdir()):
         return None
