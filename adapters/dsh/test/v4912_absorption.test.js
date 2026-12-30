@@ -93,11 +93,15 @@ function makeWorker(stateRoot, homeDir) {
   });
 }
 
-// Keep AF_UNIX socket paths below the 104/108-byte sun_path limit.
+// Keep AF_UNIX socket paths below the 104/108-byte sun_path limit while honoring short TMPDIR values.
 function shortTempDir(prefix) {
-  const candidates = process.platform === 'darwin'
+  const preferred = os.tmpdir();
+  const shortCandidates = process.platform === 'darwin'
     ? ['/private/tmp', '/tmp']
     : ['/tmp', '/private/tmp'];
+  const candidates = Buffer.byteLength(path.join(preferred, `${prefix}XXXXXX`, 'worker.sock')) < 96
+    ? [preferred, ...shortCandidates]
+    : shortCandidates;
   for (const base of candidates) {
     try {
       if (fs.statSync(base).isDirectory()) {
@@ -105,7 +109,7 @@ function shortTempDir(prefix) {
       }
     } catch { /* try next candidate */ }
   }
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return fs.mkdtempSync(path.join(preferred, prefix));
 }
 
 function makeFixture(t, prefix = 'pact-v4912', { autoCleanup = true } = {}) {

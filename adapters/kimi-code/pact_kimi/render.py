@@ -12,8 +12,9 @@ UNTERMINATED_CONTROL_MARKER = "[unterminated control sequence dropped]"
 _TRUNCATION_MARKER_RE = re.compile(
     r"\n\[text truncated; showing first (0|[1-9][0-9]{0,5}) characters\]\Z"
 )
-# Align with runtime/decode.py G-63 targeted bidi/zero-width set: preserve
-# ZWNJ (U+200C) and ZWJ (U+200D) for Arabic/Indic shaping and ZWJ emoji.
+# Extends runtime/decode.py's 12-char G-63 bidi/zero-width set with LRM (U+200E)
+# and RLM (U+200F) (14 chars total) while preserving ZWNJ (U+200C) and ZWJ (U+200D)
+# for Arabic/Indic shaping and ZWJ emoji.
 _TARGETED_FORMAT_CONTROLS = frozenset(
     "\u200b\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067\u2068\u2069\ufeff"
 )
