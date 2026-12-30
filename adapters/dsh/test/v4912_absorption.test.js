@@ -362,7 +362,7 @@ test('D-06: pact_agent stays fail-closed without run_in_background and DSH_NAMIN
     ),
     /pact_agent does not accept unknown parameter\(s\): run_in_background; omit run_in_background on DSH/,
   );
-  for (const nonPlainArgs of [[], 'bad']) {
+  for (const nonPlainArgs of [[], 'bad', new Date(), /re/, new Map(), new (class NonPlain {})()]) {
     await assert.rejects(
       () => definition.execute(
         nonPlainArgs,
@@ -371,6 +371,25 @@ test('D-06: pact_agent stays fail-closed without run_in_background and DSH_NAMIN
       /pact_agent: arguments must be a plain object/,
     );
   }
+  const nullProtoWithBg = Object.assign(Object.create(null), {
+    subagent_type: 'pact-preparer',
+    prompt: 'hi',
+    run_in_background: false,
+  });
+  await assert.rejects(
+    () => definition.execute(
+      nullProtoWithBg,
+      { agent: leadAgentFor(fx.projectDir), signal: 'sig' },
+    ),
+    /pact_agent does not accept unknown parameter\(s\): run_in_background; omit run_in_background on DSH/,
+  );
+  await assert.rejects(
+    () => definition.execute(
+      Object.create(null),
+      { agent: leadAgentFor(fx.projectDir), signal: 'sig' },
+    ),
+    /pact_agent: subagent_type is required/,
+  );
   await assert.rejects(
     () => definition.execute(
       null,

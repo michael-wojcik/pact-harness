@@ -64,8 +64,8 @@ def render_success(
     if deferred and _blockable(native):
         reason = _join_deferred(deferred)
         if mode == "enforce":
-            return _deny(native, reason, prefix="PACT deferred refusal: ")
-        notices.append(f"PACT deferred refusal (shadow): {_bounded(reason)}")
+            return _deny(native, reason, prefix="PACT deferred refusal: ", already_bounded=True)
+        notices.append(f"PACT deferred refusal (shadow): {reason}")
     if local_issue:
         if mode == "enforce" and _blockable(native):
             return _deny(native, local_issue, prefix="PACT identity refusal: ")
@@ -169,8 +169,14 @@ def _success(
     return RenderResult(output=output or None)
 
 
-def _deny(native: Mapping[str, Any], reason: str, *, prefix: str = "") -> RenderResult:
-    bounded_body = _bounded(reason)
+def _deny(
+    native: Mapping[str, Any],
+    reason: str,
+    *,
+    prefix: str = "",
+    already_bounded: bool = False,
+) -> RenderResult:
+    bounded_body = reason if already_bounded else _bounded(reason)
     bounded = f"{prefix}{bounded_body}" if prefix else bounded_body
     if native.get("hook_event_name") == "Stop" and native.get("stop_hook_active") is True:
         return RenderResult(output={"systemMessage": f"PACT Stop block suppressed on continuation: {bounded}"})
@@ -198,6 +204,10 @@ def _native_skill_routes(value: str) -> str:
 
 def _format_truncation_marker(count: int) -> str:
     return f"\n[text truncated; showing first {count} characters]"
+
+
+def _format_item_truncation_marker(count: int) -> str:
+    return f" [deferred item truncated; showing first {count} characters]"
 
 
 def _consume_csi(text: str, start: int) -> int | None:
@@ -336,24 +346,39 @@ def _bounded(value: str) -> str:
 
 
 def _join_deferred(deferred: list[str]) -> str:
-    if len(deferred) == 1:
-        return deferred[0]
-    parts = [_bounded(item) for item in deferred]
-    joined = "; ".join(parts)
-    if len(joined) <= MAX_REFUSAL_CHARS:
-        return joined
-    bodies: list[str] = []
-    any_truncated = False
-    for part in parts:
-        match = _TRUNCATION_MARKER_RE.search(part)
-        if match is not None and match.start() == int(match.group(1)):
-            bodies.append(part[: match.start()])
-            any_truncated = True
+    normalized: list[tuple[str, bool]] = []
+    for item in deferred:
+        body, has_marker = strip_and_refresh_truncation_marker(item, strip_whitespace=False)
+        body = _native_skill_routes(body)
+        if len(body) > MAX_REFUSAL_CHARS:
+            body = body[:MAX_REFUSAL_CHARS]
+            truncated = True
         else:
-            bodies.append(part)
-    joined_bodies = "; ".join(bodies)
-    if len(joined_bodies) > MAX_REFUSAL_CHARS:
-        return joined_bodies
-    if any_truncated:
-        return f"{joined_bodies}{_format_truncation_marker(len(joined_bodies))}"
-    return joined_bodies
+            truncated = has_marker
+        normalized.append((body, truncated))
+    if len(normalized) == 1:
+        body, truncated = normalized[0]
+        return f"{body}{_format_truncation_marker(len(body))}" if truncated else body
+    items = [(body, truncated) for body, truncated in normalized if body or truncated]
+    if not items:
+        return ""
+    if len(items) == 1:
+        body, truncated = items[0]
+        return f"{body}{_format_truncation_marker(len(body))}" if truncated else body
+    chunks: list[str] = []
+    used = 0
+    for body, truncated in items:
+        sep = "; " if chunks else ""
+        rem = MAX_REFUSAL_CHARS - used - len(sep)
+        if rem <= 0:
+            return f"{''.join(chunks)}{_format_truncation_marker(used)}"
+        marker = _format_item_truncation_marker(len(body)) if truncated else ""
+        if len(body) + len(marker) <= rem:
+            chunks.append(f"{sep}{body}{marker}")
+            used += len(sep) + len(body) + len(marker)
+        else:
+            piece = body[:rem]
+            chunks.append(f"{sep}{piece}")
+            total = used + len(sep) + len(piece)
+            return f"{''.join(chunks)}{_format_truncation_marker(total)}"
+    return "".join(chunks)

@@ -499,8 +499,14 @@ export async function registerPactAgent(ctx, settings, logger, deps = {}) {
     isConcurrencySafe: () => false,
     timeoutMs: settings.timeoutMs,
     execute: async (args, exec) => {
-      if (args !== undefined && args !== null && (typeof args !== 'object' || Array.isArray(args))) {
-        throw new Error('pact_agent: arguments must be a plain object');
+      if (args !== undefined && args !== null) {
+        if (typeof args !== 'object' || Array.isArray(args)) {
+          throw new Error('pact_agent: arguments must be a plain object');
+        }
+        const proto = Object.getPrototypeOf(args);
+        if (proto !== Object.prototype && proto !== null) {
+          throw new Error('pact_agent: arguments must be a plain object');
+        }
       }
       if (args) {
         const allowedKeys = new Set(['subagent_type', 'prompt', 'name', 'description']);

@@ -465,8 +465,9 @@ class RenderTest(unittest.TestCase):
         )
         self.assertEqual(lrm_10_res.stderr, ("x" * 7990) + "\n[text truncated; showing first 7990 characters]")
 
-        # R15-N1: Multi-item deferred refusals refresh per-item markers, avoid half-chopped markers
-        # on the 8,000-char straddle boundary, and collapse cleanly when combined bodies exceed 8,000.
+        # R15-N1 + R16-N1: Multi-item deferred refusals scope per-item truncation markers to the
+        # truncated item, preserve inline truncation attribution on combined overflow, avoid
+        # half-chopped markers or dangling separators, and avoid cross-item quoted-marker collisions.
         from pact_kimi.identity import MAX_DEFERRED_JSON_BYTES, _fit_deferred_item
 
         emoji_deferred = _fit_deferred_item('Skill("PACT:bootstrap") ' + ("\U0001f600" * 7976), MAX_DEFERRED_JSON_BYTES)
@@ -480,10 +481,46 @@ class RenderTest(unittest.TestCase):
         self.assertIn('Skill("pact-harness:bootstrap")', multi_expand.stderr)
         self.assertNotIn('Skill("PACT:bootstrap")', multi_expand.stderr)
         self.assertTrue(
-            multi_expand.stderr.endswith("\n[text truncated; showing first 5486 characters]"),
+            multi_expand.stderr.endswith(" [deferred item truncated; showing first 5486 characters]"),
             multi_expand.stderr[-80:],
         )
+        self.assertNotIn("[text truncated;", multi_expand.stderr)
 
+        # R16-N1 Sub-case A: second item truncated while combined length stays <= 8,000.
+        subcase_a_item = ("b" * 4000) + "\n[text truncated; showing first 4000 characters]"
+        multi_subcase_a = render_success(
+            self.pre,
+            evaluation_response(),
+            mode="enforce",
+            deferred=["first refusal", subcase_a_item],
+        )
+        self.assertEqual(
+            multi_subcase_a.stderr,
+            "PACT deferred refusal: first refusal; "
+            + ("b" * 4000)
+            + " [deferred item truncated; showing first 4000 characters]",
+        )
+        self.assertNotIn("[text truncated;", multi_subcase_a.stderr)
+
+        # R16-N1 Sub-case B: first item truncated + second item untruncated overflowing 8,000.
+        subcase_b_item = ("x" * 3980) + "\n[text truncated; showing first 3980 characters]"
+        multi_subcase_b = render_success(
+            self.pre,
+            evaluation_response(),
+            mode="enforce",
+            deferred=[subcase_b_item, "y" * 3980],
+        )
+        self.assertEqual(
+            multi_subcase_b.stderr,
+            "PACT deferred refusal: "
+            + ("x" * 3980)
+            + " [deferred item truncated; showing first 3980 characters]; "
+            + ("y" * 3961)
+            + "\n[text truncated; showing first 8000 characters]",
+        )
+        self.assertEqual(multi_subcase_b.stderr.count("[text truncated;"), 1)
+
+        # End straddle: second item fits body but not body + inline marker.
         straddle_item = ("x" * 7980) + "\n[text truncated; showing first 7980 characters]"
         multi_straddle = render_success(
             self.pre,
@@ -498,7 +535,40 @@ class RenderTest(unittest.TestCase):
             + "\n[text truncated; showing first 7987 characters]",
         )
         self.assertEqual(multi_straddle.stderr.count("[text truncated;"), 1)
+        self.assertNotIn("[deferred item truncated;", multi_straddle.stderr)
 
+        # Middle straddle: first item fits body but not body + inline marker.
+        multi_mid_straddle = render_success(
+            self.pre,
+            evaluation_response(),
+            mode="enforce",
+            deferred=[straddle_item, "second"],
+        )
+        self.assertEqual(
+            multi_mid_straddle.stderr,
+            "PACT deferred refusal: "
+            + ("x" * 7980)
+            + "\n[text truncated; showing first 7980 characters]",
+        )
+        self.assertEqual(multi_mid_straddle.stderr.count("[text truncated;"), 1)
+        self.assertNotIn("[deferred item truncated;", multi_mid_straddle.stderr)
+
+        # Exact rem <= 0 boundaries: no dangling "; " separator before the outer truncation marker.
+        for boundary_len in (7998, 8000):
+            multi_rem = render_success(
+                self.pre,
+                evaluation_response(),
+                mode="enforce",
+                deferred=["a" * boundary_len, "second"],
+            )
+            self.assertEqual(
+                multi_rem.stderr,
+                "PACT deferred refusal: "
+                + ("a" * boundary_len)
+                + f"\n[text truncated; showing first {boundary_len} characters]",
+            )
+
+        # Combined overflow: first item untruncated + second item truncated exceeding 8,000.
         over_item = ("b" * 5500) + "\n[text truncated; showing first 5500 characters]"
         multi_over = render_success(
             self.pre,
@@ -513,6 +583,35 @@ class RenderTest(unittest.TestCase):
             + "\n[text truncated; showing first 8000 characters]",
         )
         self.assertEqual(multi_over.stderr.count("[text truncated;"), 1)
+
+        # Cross-item quoted literal marker non-collision: joined length before marker equals 500
+        # without being re-matched as a truncation marker.
+        literal_marker = "bb\n[text truncated; showing first 500 characters]"
+        multi_quoted = render_success(
+            self.pre,
+            evaluation_response(),
+            mode="enforce",
+            deferred=["a" * 496, literal_marker],
+        )
+        self.assertEqual(
+            multi_quoted.stderr,
+            "PACT deferred refusal: " + ("a" * 496) + "; " + literal_marker,
+        )
+
+        # Shadow mode multi-item deferred refusal uses the same single-pass _join_deferred output.
+        multi_shadow = render_success(
+            self.pre,
+            evaluation_response(),
+            mode="shadow",
+            deferred=["first refusal", subcase_a_item],
+        )
+        self.assertEqual(multi_shadow.exit_code, 0)
+        self.assertEqual(
+            multi_shadow.output["systemMessage"],
+            "PACT deferred refusal (shadow): first refusal; "
+            + ("b" * 4000)
+            + " [deferred item truncated; showing first 4000 characters]",
+        )
 
         # Unterminated CSI/OSC/DCS sequences immediately before a matching marker drop the remainder cleanly.
         for unterm_before_marker in (
