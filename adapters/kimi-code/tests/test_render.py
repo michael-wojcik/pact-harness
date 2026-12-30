@@ -14,11 +14,15 @@ from support import PLUGIN_ROOT, evaluation_response, fixture_payloads, socket_s
 
 from pact_kimi.identity import IdentityStore, MAX_DEFERRED_REASON_CHARS
 from pact_kimi.render import (
+    DEFAULT_HOST_FAILURE_REASON,
+    DEFAULT_REFUSAL_REASON,
     MAX_REFUSAL_CHARS,
     TRUNCATION_MARKER,
     UNTERMINATED_CONTROL_MARKER,
     failure_result,
+    format_truncation_marker,
     observation_blocks,
+    observation_refusals,
     render_success,
 )
 from pact_kimi.transport import TransportError, validate_evaluation_response
@@ -613,50 +617,53 @@ class RenderTest(unittest.TestCase):
             + " [deferred item truncated; showing first 4000 characters]",
         )
 
-        # R17-S1/R17-N1: Empty-body truncated deferred items never emit dangling "; " or double spaces.
+        # R17-S1/R17-N1 + R20-S2: Empty-body truncated deferred items routed through the real
+        # IdentityStore.defer() -> IdentityStore.deferred() -> render_success() seam never emit
+        # dangling "; " or double spaces.
         empty_trunc = "\u200e\u200e\n[text truncated; showing first 2 characters]"
-        multi_empty_tail_overflow = render_success(
-            self.pre,
-            evaluation_response(),
-            mode="enforce",
-            deferred=["a" * 7950, empty_trunc],
-        )
-        self.assertEqual(
-            multi_empty_tail_overflow.stderr,
-            "PACT deferred refusal: "
-            + ("a" * 7950)
-            + "\n[text truncated; showing first 7950 characters]",
-        )
-        multi_empty_first = render_success(
-            self.pre,
-            evaluation_response(),
-            mode="enforce",
-            deferred=[empty_trunc, "b"],
-        )
-        self.assertEqual(
-            multi_empty_first.stderr,
-            "PACT deferred refusal: [deferred item truncated; showing first 0 characters]; b",
-        )
-        multi_empty_second = render_success(
-            self.pre,
-            evaluation_response(),
-            mode="enforce",
-            deferred=["first", empty_trunc],
-        )
-        self.assertEqual(
-            multi_empty_second.stderr,
-            "PACT deferred refusal: first; [deferred item truncated; showing first 0 characters]",
-        )
-        single_empty_trunc = render_success(
-            self.pre,
-            evaluation_response(),
-            mode="enforce",
-            deferred=["\n[text truncated; showing first 0 characters]"],
-        )
-        self.assertEqual(
-            single_empty_trunc.stderr,
-            "PACT deferred refusal: \n[text truncated; showing first 0 characters]",
-        )
+        with tempfile.TemporaryDirectory() as seam_tmp:
+            seam_root = Path(seam_tmp)
+            seam_root.chmod(0o700)
+            for idx, (raw_items, expected_stderr) in enumerate(
+                (
+                    (
+                        ["a" * 7950, empty_trunc],
+                        "PACT deferred refusal: "
+                        + ("a" * 7950)
+                        + "\n[text truncated; showing first 7950 characters]",
+                    ),
+                    (
+                        [empty_trunc, "b"],
+                        "PACT deferred refusal: [deferred item truncated; showing first 0 characters]; b",
+                    ),
+                    (
+                        ["first", empty_trunc],
+                        "PACT deferred refusal: first; [deferred item truncated; showing first 0 characters]",
+                    ),
+                    (
+                        [empty_trunc],
+                        "PACT deferred refusal: \n[text truncated; showing first 0 characters]",
+                    ),
+                )
+            ):
+                case_root = seam_root / f"case-{idx}"
+                case_root.mkdir(mode=0o700)
+                with IdentityStore(case_root) as store:
+                    store.defer(self.pre, raw_items)
+                with IdentityStore(case_root) as store:
+                    reloaded = store.deferred(self.pre)
+                rendered = render_success(
+                    self.pre,
+                    evaluation_response(),
+                    mode="enforce",
+                    deferred=reloaded,
+                )
+                self.assertEqual(rendered.exit_code, 2, (idx, reloaded))
+                self.assertEqual(rendered.stderr, expected_stderr, (idx, reloaded))
+                self.assertEqual(
+                    rendered.output["hookSpecificOutput"]["permissionDecisionReason"],
+                    expected_stderr,
+                )
 
         # Unterminated CSI/OSC/DCS sequences immediately before a matching marker drop the remainder cleanly.
         for unterm_before_marker in (
@@ -990,6 +997,238 @@ class RenderTest(unittest.TestCase):
         wrong_adapter["envelope"]["meta"]["adapter"] = "dsh"
         with self.assertRaises(TransportError):
             validate_evaluation_response(wrong_adapter)
+
+    def test_r20_control_only_refusals_fail_closed_end_to_end_and_empty_inject_is_omitted(self) -> None:
+        python_src = str(PLUGIN_ROOT.parents[1] / "python" / "src")
+        inserted = python_src not in sys.path
+        if inserted:
+            sys.path.insert(0, python_src)
+        try:
+            from pact_harness.runtime.decode import decode_hook_output
+
+            # 1. R20-B1: decode_hook_output -> IdentityStore.defer() -> IdentityStore.deferred() ->
+            #    render_success() for SubagentStop block (4,000 LRM prefix) and PostToolUse deny
+            #    (8,000 LRM prefix) persists format_truncation_marker(0) and fails closed on PreToolUse.
+            zero_marker = format_truncation_marker(0)
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_root = Path(tmp)
+                tmp_root.chmod(0o700)
+
+                sub_decoded = decode_hook_output(
+                    hook="handoff_ordering_gate",
+                    exit_code=0,
+                    stdout=json.dumps(
+                        {"decision": "block", "reason": ("\u200e" * 4000) + "CRITICAL: missing HANDOFF"}
+                    ).encode("utf-8"),
+                    stderr=b"",
+                )
+                sub_resp = evaluation_response([d.to_dict() for d in sub_decoded.directives])
+                sub_blocks = observation_blocks(sub_resp)
+                self.assertEqual(len(sub_blocks), 1)
+                self.assertTrue(sub_blocks[0].endswith("\n[text truncated; showing first 4000 characters]"))
+
+                sub_root = tmp_root / "subagent-lrm"
+                sub_root.mkdir(mode=0o700)
+                with IdentityStore(sub_root) as store:
+                    store.defer(self.pre, sub_blocks)
+                with IdentityStore(sub_root) as store:
+                    sub_reloaded = store.deferred(self.pre)
+                self.assertEqual(sub_reloaded, [zero_marker])
+                sub_rendered = render_success(self.pre, evaluation_response(), mode="enforce", deferred=sub_reloaded)
+                self.assertEqual(sub_rendered.exit_code, 2)
+                self.assertEqual(sub_rendered.stderr, f"PACT deferred refusal: {zero_marker}")
+                self.assertEqual(
+                    sub_rendered.output["hookSpecificOutput"]["permissionDecisionReason"],
+                    f"PACT deferred refusal: {zero_marker}",
+                )
+
+                post_decoded = decode_hook_output(
+                    hook="post_gate",
+                    exit_code=0,
+                    stdout=json.dumps(
+                        {
+                            "hookSpecificOutput": {
+                                "permissionDecision": "deny",
+                                "permissionDecisionReason": ("\u200e" * 8000) + "CRITICAL",
+                            }
+                        }
+                    ).encode("utf-8"),
+                    stderr=b"",
+                )
+                post_resp = evaluation_response([d.to_dict() for d in post_decoded.directives])
+                post_refs = observation_refusals(post_resp)
+                self.assertEqual(len(post_refs), 1)
+                self.assertTrue(post_refs[0].endswith(TRUNCATION_MARKER))
+
+                post_root = tmp_root / "posttool-lrm"
+                post_root.mkdir(mode=0o700)
+                with IdentityStore(post_root) as store:
+                    store.defer(self.pre, post_refs)
+                with IdentityStore(post_root) as store:
+                    post_reloaded = store.deferred(self.pre)
+                self.assertEqual(post_reloaded, [zero_marker])
+                post_rendered = render_success(self.pre, evaluation_response(), mode="enforce", deferred=post_reloaded)
+                self.assertEqual(post_rendered.exit_code, 2)
+                self.assertEqual(post_rendered.stderr, f"PACT deferred refusal: {zero_marker}")
+                self.assertEqual(
+                    post_rendered.output["hookSpecificOutput"]["permissionDecisionReason"],
+                    f"PACT deferred refusal: {zero_marker}",
+                )
+
+                # 2. Bare \u200e\u200f and terminated ANSI \x1b[31m\x1b[0m deferred refusals persist
+                #    DEFAULT_REFUSAL_REASON and fail closed on next PreToolUse.
+                for idx, ctrl_reason in enumerate(("\u200e\u200f", "\x1b[31m\x1b[0m")):
+                    ctrl_root = tmp_root / f"ctrl-{idx}"
+                    ctrl_root.mkdir(mode=0o700)
+                    with IdentityStore(ctrl_root) as store:
+                        store.defer(self.pre, [ctrl_reason])
+                    with IdentityStore(ctrl_root) as store:
+                        ctrl_reloaded = store.deferred(self.pre)
+                    self.assertEqual(ctrl_reloaded, [DEFAULT_REFUSAL_REASON])
+                    ctrl_res = render_success(self.pre, evaluation_response(), mode="enforce", deferred=ctrl_reloaded)
+                    self.assertEqual(ctrl_res.exit_code, 2)
+                    self.assertEqual(ctrl_res.stderr, f"PACT deferred refusal: {DEFAULT_REFUSAL_REASON}")
+                    self.assertEqual(
+                        ctrl_res.output["hookSpecificOutput"]["permissionDecisionReason"],
+                        f"PACT deferred refusal: {DEFAULT_REFUSAL_REASON}",
+                    )
+
+                # 3. Genuinely empty/whitespace deferred inputs are still ignored.
+                blank_root = tmp_root / "blank"
+                blank_root.mkdir(mode=0o700)
+                with IdentityStore(blank_root) as store:
+                    store.defer(self.pre, ["", "  \t\n "])
+                    self.assertEqual(store.deferred(self.pre), [])
+
+                # 4. Pre-upgrade state file carrying raw ["\u200e\u200f"] renders non-empty fallback
+                #    in both enforce and shadow modes.
+                legacy_root = tmp_root / "legacy-ctrl"
+                legacy_root.mkdir(mode=0o700)
+                with IdentityStore(legacy_root) as store:
+                    store.resolve(fixture_payloads("basic.jsonl")[0])
+                legacy_file = next((legacy_root / "pact-harness" / "kimi-code" / "sessions").glob("*.json"))
+                raw_state = json.loads(legacy_file.read_text(encoding="utf-8"))
+                raw_state["deferred"] = ["\u200e\u200f"]
+                legacy_file.write_text(json.dumps(raw_state), encoding="utf-8")
+                legacy_file.chmod(0o600)
+                with IdentityStore(legacy_root) as store:
+                    legacy_deferred = store.deferred(self.pre)
+                self.assertEqual(legacy_deferred, ["\u200e\u200f"])
+                legacy_enforced = render_success(
+                    self.pre, evaluation_response(), mode="enforce", deferred=legacy_deferred
+                )
+                self.assertEqual(legacy_enforced.exit_code, 2)
+                self.assertEqual(legacy_enforced.stderr, f"PACT deferred refusal: {DEFAULT_REFUSAL_REASON}")
+                self.assertEqual(
+                    legacy_enforced.output["hookSpecificOutput"]["permissionDecisionReason"],
+                    f"PACT deferred refusal: {DEFAULT_REFUSAL_REASON}",
+                )
+                legacy_shadow = render_success(
+                    self.pre, evaluation_response(), mode="shadow", deferred=legacy_deferred
+                )
+                self.assertEqual(legacy_shadow.exit_code, 0)
+                self.assertEqual(
+                    legacy_shadow.output["systemMessage"],
+                    f"PACT deferred refusal (shadow): {DEFAULT_REFUSAL_REASON}",
+                )
+        finally:
+            if inserted and python_src in sys.path:
+                sys.path.remove(python_src)
+
+        # 5. R20-S1: Direct PreToolUse and Stop refusals, shadow notices, SubagentStop/PostToolUse
+        #    notices, notify filtering, and failure_result fallbacks after control stripping.
+        stop_payload = {"hook_event_name": "Stop", "stop_hook_active": False}
+        for payload in (self.pre, stop_payload):
+            for ctrl_reason in ("\u200e\u200f", "\u200e \u200f"):
+                resp = evaluation_response([{"kind": "deny", "reason": ctrl_reason, "rule": "test_gate"}])
+                enforced = render_success(payload, resp, mode="enforce")
+                self.assertEqual(enforced.exit_code, 2)
+                self.assertEqual(enforced.stderr, DEFAULT_REFUSAL_REASON)
+                self.assertEqual(
+                    enforced.output["hookSpecificOutput"]["permissionDecisionReason"],
+                    DEFAULT_REFUSAL_REASON,
+                )
+                shadow = render_success(payload, resp, mode="shadow")
+                self.assertEqual(shadow.exit_code, 0)
+                self.assertEqual(
+                    shadow.output["systemMessage"],
+                    f"PACT would refuse (shadow): {DEFAULT_REFUSAL_REASON}",
+                )
+
+        substop = {"hook_event_name": "SubagentStop"}
+        substop_resp = evaluation_response([{"kind": "block", "reason": "\u200e\u200f"}])
+        self.assertEqual(
+            render_success(substop, substop_resp, mode="enforce").output["systemMessage"],
+            f"PACT SubagentStop refusal deferred: {DEFAULT_REFUSAL_REASON}",
+        )
+        self.assertEqual(
+            render_success(substop, substop_resp, mode="shadow").output["systemMessage"],
+            f"PACT SubagentStop refusal would defer (shadow): {DEFAULT_REFUSAL_REASON}",
+        )
+        post_obs = render_success(
+            self.post,
+            evaluation_response([{"kind": "deny", "reason": "\u200e\u200f", "rule": "post_gate"}]),
+            mode="enforce",
+        )
+        self.assertEqual(
+            post_obs.output["systemMessage"],
+            f"PACT refusal is observation-only for PostToolUse: {DEFAULT_REFUSAL_REASON}",
+        )
+        empty_notify = render_success(
+            self.pre,
+            evaluation_response([{"kind": "notify", "text": "\u200e \u200f", "level": "info"}]),
+            mode="enforce",
+        )
+        self.assertEqual(empty_notify.exit_code, 0)
+        self.assertIsNone(empty_notify.output)
+
+        fail_enforced = failure_result(self.pre, mode="enforce", reason="\u200e\u200f")
+        self.assertEqual(fail_enforced.exit_code, 2)
+        self.assertEqual(fail_enforced.stderr, f"PACT host failure: {DEFAULT_HOST_FAILURE_REASON}")
+        self.assertEqual(
+            fail_enforced.output["hookSpecificOutput"]["permissionDecisionReason"],
+            f"PACT host failure: {DEFAULT_HOST_FAILURE_REASON}",
+        )
+        fail_shadow = failure_result(self.pre, mode="shadow", reason="\u200e\u200f")
+        self.assertEqual(fail_shadow.exit_code, 0)
+        self.assertEqual(
+            fail_shadow.output["systemMessage"],
+            f"PACT host failure (shadow): {DEFAULT_HOST_FAILURE_REASON}",
+        )
+
+        # 6. R20-N1: Empty sanitized inject context is omitted on SessionStart/UserPromptSubmit,
+        #    mixed items drop empty entries without leading "\n\n", and PreToolUse emits no notice.
+        start_payload = fixture_payloads("basic.jsonl")[0]
+        prompt_payload = fixture_payloads("basic.jsonl")[1]
+        for ctx_payload in (start_payload, prompt_payload):
+            empty_inject = render_success(
+                ctx_payload,
+                evaluation_response([{"kind": "inject", "text": "\u200e\u200f", "target": "step", "source": "pact"}]),
+                mode="enforce",
+            )
+            self.assertEqual(empty_inject.exit_code, 0)
+            self.assertIsNone(empty_inject.output)
+
+            mixed_inject = render_success(
+                ctx_payload,
+                evaluation_response(
+                    [
+                        {"kind": "inject", "text": "\u200e\u200f", "target": "step", "source": "pact"},
+                        {"kind": "inject", "text": "keep", "target": "step", "source": "pact"},
+                    ]
+                ),
+                mode="enforce",
+            )
+            self.assertEqual(mixed_inject.exit_code, 0)
+            self.assertEqual(mixed_inject.output["hookSpecificOutput"]["additionalContext"], "keep")
+
+        pre_empty_inject = render_success(
+            self.pre,
+            evaluation_response([{"kind": "inject", "text": "\u200e\u200f", "target": "step", "source": "pact"}]),
+            mode="enforce",
+        )
+        self.assertEqual(pre_empty_inject.exit_code, 0)
+        self.assertIsNone(pre_empty_inject.output)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,8 @@ from typing import Any, Mapping
 
 # Parity with runtime/decode.py::DENY_REASON_MAX_CHARS (v4.9.12 wait_filler_gate Tier-3 lead max: 4,806 chars).
 MAX_REFUSAL_CHARS = 8000
+DEFAULT_REFUSAL_REASON = "PACT refused this operation"
+DEFAULT_HOST_FAILURE_REASON = "unknown host failure"
 TRUNCATION_MARKER = f"\n[text truncated; showing first {MAX_REFUSAL_CHARS} characters]"
 UNTERMINATED_CONTROL_MARKER = "[unterminated control sequence dropped]"
 TRUNCATION_MARKER_RE = re.compile(
@@ -38,16 +40,23 @@ def render_success(
     event = native.get("hook_event_name")
     directives = response["envelope"]["directives"]
     host_directives = response.get("host", {}).get("directives", [])
-    notices = [_bounded(str(item["text"])) for item in directives if item["kind"] == "notify"]
+    notices = [
+        clean
+        for item in directives
+        if item["kind"] == "notify" and (clean := _bounded(str(item["text"]))).strip()
+    ]
     context = [str(item["text"]) for item in directives if item["kind"] == "inject"]
     for item in directives:
         if item["kind"] == "compact_instructions":
             notices.append("PACT compaction instructions cannot be rendered by this Kimi event")
         elif item["kind"] == "block" and event == "SubagentStop":
             label = "deferred" if mode == "enforce" else "would defer (shadow)"
-            notices.append(f"PACT SubagentStop refusal {label}: {_bounded(str(item['reason']))}")
+            notices.append(f"PACT SubagentStop refusal {label}: {_bounded_or_fallback(str(item['reason']))}")
         elif item["kind"] in {"deny", "block", "cancel"} and event not in {"PreToolUse", "UserPromptSubmit", "Stop", "SubagentStop"}:
-            notices.append(f"PACT refusal is observation-only for {event}: {_bounded(str(item.get('reason', item['kind'])))}")
+            notices.append(
+                f"PACT refusal is observation-only for {event}: "
+                f"{_bounded_or_fallback(str(item.get('reason', item['kind'])))}"
+            )
         elif item["kind"] == "ask" and event == "PreToolUse":
             notices.append("PACT requests approval; deferring to Kimi's native permission decision")
         elif item["kind"] == "ask" and event not in {"UserPromptSubmit", "Stop"}:
@@ -63,6 +72,8 @@ def render_success(
     refusal = _refusal(directives, native)
     if deferred and _blockable(native):
         reason = _join_deferred(deferred)
+        if not reason.strip():
+            reason = DEFAULT_REFUSAL_REASON
         if mode == "enforce":
             return _deny(native, reason, prefix="PACT deferred refusal: ", already_bounded=True)
         notices.append(f"PACT deferred refusal (shadow): {reason}")
@@ -70,12 +81,12 @@ def render_success(
         if mode == "enforce" and _blockable(native):
             return _deny(native, local_issue, prefix="PACT identity refusal: ")
         label = "shadow" if mode == "shadow" else "observation-only"
-        notices.append(f"PACT identity refusal ({label}): {_bounded(local_issue)}")
+        notices.append(f"PACT identity refusal ({label}): {_bounded_or_fallback(local_issue)}")
     if refusal:
-        reason = str(refusal.get("reason") or "PACT refused this operation")
+        reason = str(refusal.get("reason") or DEFAULT_REFUSAL_REASON)
         if mode == "enforce":
             return _deny(native, reason)
-        notices.append(f"PACT would refuse (shadow): {_bounded(reason)}")
+        notices.append(f"PACT would refuse (shadow): {_bounded_or_fallback(reason)}")
     rewrites = _rewrites(event, host_directives)
     if rewrites and mode == "enforce":
         return _success(native, context, notices, rewrites=rewrites)
@@ -91,15 +102,31 @@ def failure_result(
     reason: str,
     force_deny: bool = False,
 ) -> RenderResult:
-    text = reason or "unknown host failure"
+    text = reason or DEFAULT_HOST_FAILURE_REASON
     if native is not None and mode == "enforce" and force_deny:
-        return _deny(native, text, prefix="PACT host failure: ")
+        return _deny(
+            native,
+            text,
+            prefix="PACT host failure: ",
+            fallback=DEFAULT_HOST_FAILURE_REASON,
+        )
     if native is None and mode == "enforce":
-        return _deny({"hook_event_name": "PreToolUse"}, text, prefix="PACT host failure: ")
+        return _deny(
+            {"hook_event_name": "PreToolUse"},
+            text,
+            prefix="PACT host failure: ",
+            fallback=DEFAULT_HOST_FAILURE_REASON,
+        )
     if native is not None and mode == "enforce" and _blockable(native):
-        return _deny(native, text, prefix="PACT host failure: ")
+        return _deny(
+            native,
+            text,
+            prefix="PACT host failure: ",
+            fallback=DEFAULT_HOST_FAILURE_REASON,
+        )
     label = "shadow" if mode == "shadow" else "observation-only"
-    return RenderResult(output={"systemMessage": f"PACT host failure ({label}): {_bounded(text)}"})
+    bounded_text = _bounded_or_fallback(text, fallback=DEFAULT_HOST_FAILURE_REASON)
+    return RenderResult(output={"systemMessage": f"PACT host failure ({label}): {bounded_text}"})
 
 
 def observation_blocks(response: Mapping[str, Any]) -> list[str]:
@@ -157,9 +184,10 @@ def _success(
     event = native.get("hook_event_name")
     output: dict[str, Any] = {}
     specific: dict[str, Any] = {}
-    if context and event in {"SessionStart", "UserPromptSubmit"}:
-        specific["additionalContext"] = "\n\n".join(_sanitize(item) for item in context)
-    elif context:
+    sanitized_context = [clean for item in context if (clean := _sanitize(item)).strip()]
+    if sanitized_context and event in {"SessionStart", "UserPromptSubmit"}:
+        specific["additionalContext"] = "\n\n".join(sanitized_context)
+    elif sanitized_context:
         notices.append("PACT additionalContext is unsupported for this Kimi event")
     specific.update(rewrites or {})
     if notices:
@@ -175,8 +203,11 @@ def _deny(
     *,
     prefix: str = "",
     already_bounded: bool = False,
+    fallback: str = DEFAULT_REFUSAL_REASON,
 ) -> RenderResult:
     bounded_body = reason if already_bounded else _bounded(reason)
+    if not bounded_body.strip():
+        bounded_body = fallback
     bounded = f"{prefix}{bounded_body}" if prefix else bounded_body
     if native.get("hook_event_name") == "Stop" and native.get("stop_hook_active") is True:
         return RenderResult(output={"systemMessage": f"PACT Stop block suppressed on continuation: {bounded}"})
@@ -346,6 +377,11 @@ def _bounded(value: str) -> str:
     return f"{trimmed}{format_truncation_marker(len(trimmed))}"
 
 
+def _bounded_or_fallback(value: str, fallback: str = DEFAULT_REFUSAL_REASON) -> str:
+    bounded = _bounded(value)
+    return bounded if bounded.strip() else fallback
+
+
 def _join_deferred(deferred: list[str]) -> str:
     normalized: list[tuple[str, bool]] = []
     for item in deferred:
@@ -360,7 +396,7 @@ def _join_deferred(deferred: list[str]) -> str:
     if len(normalized) == 1:
         body, truncated = normalized[0]
         return f"{body}{format_truncation_marker(len(body))}" if truncated else body
-    items = [(body, truncated) for body, truncated in normalized if body or truncated]
+    items = [(body, truncated) for body, truncated in normalized if body.strip() or truncated]
     if not items:
         return ""
     if len(items) == 1:

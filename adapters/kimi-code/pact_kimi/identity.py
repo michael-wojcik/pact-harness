@@ -13,6 +13,7 @@ from typing import Any, Mapping
 
 from .jsonutil import JsonError, dumps, loads, object_value, string
 from .render import (
+    DEFAULT_REFUSAL_REASON,
     TRUNCATION_MARKER_RE,
     format_truncation_marker,
     strip_and_refresh_truncation_marker,
@@ -640,9 +641,11 @@ def _valid_deferred_item(value: Any) -> bool:
 
 
 def _bound_deferred_reason(reason: str) -> str:
+    if not reason.strip():
+        return ""
     body, has_marker = strip_and_refresh_truncation_marker(reason, strip_whitespace=True)
     if not body:
-        return ""
+        return format_truncation_marker(0) if has_marker else DEFAULT_REFUSAL_REASON
     if has_marker:
         trimmed = body[:MAX_DEFERRED_REASON_CHARS]
         return f"{trimmed}{format_truncation_marker(len(trimmed))}"

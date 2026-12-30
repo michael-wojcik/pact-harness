@@ -839,6 +839,65 @@ class IdentityTest(unittest.TestCase):
         self.assertEqual(persisted_single["deferred"], trimmed_single)
         self.assertLessEqual(_json_byte_length(persisted_single["deferred"]), MAX_DEFERRED_JSON_BYTES)
 
+    def test_control_only_deferred_refusals_fail_closed_while_blank_inputs_stay_ignored(self) -> None:
+        from pact_kimi.identity import (
+            _fit_deferred_item,
+            _trim_deferred_to_budget,
+            _valid_deferred_item,
+        )
+        from pact_kimi.render import DEFAULT_REFUSAL_REASON, format_truncation_marker
+
+        zero_marker = format_truncation_marker(0)
+        self.assertTrue(_valid_deferred_item(zero_marker))
+        self.assertTrue(_valid_deferred_item(DEFAULT_REFUSAL_REASON))
+        self.assertEqual(_fit_deferred_item(zero_marker, MAX_DEFERRED_JSON_BYTES), zero_marker)
+        self.assertEqual(
+            _fit_deferred_item(DEFAULT_REFUSAL_REASON, MAX_DEFERRED_JSON_BYTES),
+            DEFAULT_REFUSAL_REASON,
+        )
+        self.assertEqual(
+            _trim_deferred_to_budget([zero_marker, DEFAULT_REFUSAL_REASON]),
+            [zero_marker, DEFAULT_REFUSAL_REASON],
+        )
+
+        # 1. Control-only truncated reason (as emitted when runtime/decode.py preserves \u200e/\u200f)
+        #    persists format_truncation_marker(0) instead of being dropped.
+        trunc_root = self.root / "r20-b1-control-trunc"
+        trunc_root.mkdir(mode=0o700)
+        lrm_4000_marker = ("\u200e" * 4000) + "\n[text truncated; showing first 4000 characters]"
+        with IdentityStore(trunc_root) as store:
+            store.defer(self.basic[0], [lrm_4000_marker])
+        with IdentityStore(trunc_root) as store:
+            self.assertEqual(store.deferred(self.basic[0]), [zero_marker])
+
+        # 2. Bare \u200e\u200f and terminated ANSI \x1b[31m\x1b[0m persist DEFAULT_REFUSAL_REASON.
+        bare_root = self.root / "r20-b1-control-bare"
+        bare_root.mkdir(mode=0o700)
+        with IdentityStore(bare_root) as store:
+            store.defer(self.basic[0], ["\u200e\u200f", "\x1b[31m\x1b[0m"])
+        with IdentityStore(bare_root) as store:
+            self.assertEqual(store.deferred(self.basic[0]), [DEFAULT_REFUSAL_REASON])
+
+        # 3. Genuinely empty or whitespace-only inputs are still ignored.
+        blank_root = self.root / "r20-b1-blank"
+        blank_root.mkdir(mode=0o700)
+        with IdentityStore(blank_root) as store:
+            store.defer(self.basic[0], ["", "  \t\n "])
+            self.assertEqual(store.deferred(self.basic[0]), [])
+
+        # 4. Pre-upgrade state file carrying raw ["\u200e\u200f"] loads cleanly without error.
+        legacy_ctrl_root = self.root / "r20-b1-legacy-ctrl"
+        legacy_ctrl_root.mkdir(mode=0o700)
+        with IdentityStore(legacy_ctrl_root) as store:
+            store.resolve(self.basic[0])
+        legacy_state = next((legacy_ctrl_root / "pact-harness" / "kimi-code" / "sessions").glob("*.json"))
+        raw = json.loads(legacy_state.read_text())
+        raw["deferred"] = ["\u200e\u200f"]
+        legacy_state.write_text(json.dumps(raw))
+        legacy_state.chmod(0o600)
+        with IdentityStore(legacy_ctrl_root) as store:
+            self.assertEqual(store.deferred(self.basic[0]), ["\u200e\u200f"])
+
     def test_state_root_and_ancestor_symlinks_are_refused(self) -> None:
         outside = Path(self.temporary.name) / "outside"
         outside.mkdir()
