@@ -20,8 +20,9 @@ from .render import strip_and_refresh_truncation_marker
 MAX_DEFERRED_REASON_CHARS = 8000
 
 # Serialized session state byte ceiling and deferred-list JSON budget.
-# Reserving >=192 KiB inside MAX_STATE_BYTES guarantees agents (<=64),
-# pending (<=16), active, and last_finished always fit under ensure_ascii=True.
+# Capping deferred at 64 KiB inside MAX_STATE_BYTES leaves >=192 KiB of headroom
+# for normal agents (<=64), pending (<=16), active, and last_finished state
+# under ensure_ascii=True.
 MAX_STATE_BYTES = 256 * 1024
 MAX_DEFERRED_JSON_BYTES = 64 * 1024
 

@@ -102,14 +102,24 @@ function shortTempDir(prefix) {
   const maxSocketPathBytes = process.platform === 'linux' ? 103 : 99;
   let preferredFits = false;
   try {
+    const rawPreferred = path.resolve(preferred);
     const resolvedPreferred = fs.realpathSync(preferred);
-    const worstCaseSocket = path.join(
+    const rawWorst = path.join(
+      rawPreferred,
+      `${prefix}XXXXXX`,
+      'pact-harness',
+      `dsh-${process.pid}-9999.sock`,
+    );
+    const resolvedWorst = path.join(
       resolvedPreferred,
       `${prefix}XXXXXX`,
       'pact-harness',
       `dsh-${process.pid}-9999.sock`,
     );
-    preferredFits = Buffer.byteLength(worstCaseSocket, 'utf8') <= maxSocketPathBytes;
+    preferredFits = Math.max(
+      Buffer.byteLength(rawWorst, 'utf8'),
+      Buffer.byteLength(resolvedWorst, 'utf8'),
+    ) <= maxSocketPathBytes;
   } catch { /* ignore unusable os.tmpdir() */ }
   const candidates = preferredFits ? [preferred, ...shortCandidates] : shortCandidates;
   for (const base of candidates) {
@@ -339,6 +349,34 @@ test('D-06: pact_agent stays fail-closed without run_in_background and DSH_NAMIN
       { agent: leadAgentFor(fx.projectDir), signal: 'sig' },
     ),
     /pact_agent does not accept unknown parameter\(s\): run_in_background; omit run_in_background on DSH/,
+  );
+  await assert.rejects(
+    () => definition.execute(
+      {
+        subagent_type: 'pact-preparer',
+        prompt: 'hi',
+        name: 'p2',
+        run_in_background: false,
+      },
+      { agent: leadAgentFor(fx.projectDir), signal: 'sig' },
+    ),
+    /pact_agent does not accept unknown parameter\(s\): run_in_background; omit run_in_background on DSH/,
+  );
+  for (const nonPlainArgs of [[], 'bad']) {
+    await assert.rejects(
+      () => definition.execute(
+        nonPlainArgs,
+        { agent: leadAgentFor(fx.projectDir), signal: 'sig' },
+      ),
+      /pact_agent: arguments must be a plain object/,
+    );
+  }
+  await assert.rejects(
+    () => definition.execute(
+      null,
+      { agent: leadAgentFor(fx.projectDir), signal: 'sig' },
+    ),
+    /pact_agent: subagent_type is required/,
   );
   await assert.rejects(
     () => definition.execute(

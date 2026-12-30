@@ -383,7 +383,7 @@ _ASSIGNMENT_REDACTION_RE = re.compile(
     r"(?im)(?<![A-Za-z0-9_-])"
     r"(?>([A-Za-z0-9_-]*?(?:password|passwd|secret|token|api[_-]?key|account[_-]?key)[A-Za-z0-9_-]*+))"
     r"\s*+([=:])\s*+"
-    r"(?:\[REDACTED\][^\s,;\]})]*+|'[^'\r\n]*+(?:'|(?=\r|$))|\"[^\"\r\n]*+(?:\"|(?=\r|$))|[^\s,;\]})]++)"
+    r"(?:'[^'\r\n]*+(?:'|(?=\r|$))|\"[^\"\r\n]*+(?:\"|(?=\r|$))|(?:[^\s,;\]})\[]++|\[REDACTED\]|\[)++)"
 )
 
 

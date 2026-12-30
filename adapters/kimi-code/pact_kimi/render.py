@@ -62,7 +62,7 @@ def render_success(
     deferred = deferred or []
     refusal = _refusal(directives, native)
     if deferred and _blockable(native):
-        reason = "; ".join(deferred)
+        reason = _join_deferred(deferred)
         if mode == "enforce":
             return _deny(native, reason, prefix="PACT deferred refusal: ")
         notices.append(f"PACT deferred refusal (shadow): {_bounded(reason)}")
@@ -333,3 +333,27 @@ def _bounded(value: str) -> str:
         return body
     trimmed = body[:MAX_REFUSAL_CHARS]
     return f"{trimmed}{_format_truncation_marker(len(trimmed))}"
+
+
+def _join_deferred(deferred: list[str]) -> str:
+    if len(deferred) == 1:
+        return deferred[0]
+    parts = [_bounded(item) for item in deferred]
+    joined = "; ".join(parts)
+    if len(joined) <= MAX_REFUSAL_CHARS:
+        return joined
+    bodies: list[str] = []
+    any_truncated = False
+    for part in parts:
+        match = _TRUNCATION_MARKER_RE.search(part)
+        if match is not None and match.start() == int(match.group(1)):
+            bodies.append(part[: match.start()])
+            any_truncated = True
+        else:
+            bodies.append(part)
+    joined_bodies = "; ".join(bodies)
+    if len(joined_bodies) > MAX_REFUSAL_CHARS:
+        return joined_bodies
+    if any_truncated:
+        return f"{joined_bodies}{_format_truncation_marker(len(joined_bodies))}"
+    return joined_bodies

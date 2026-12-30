@@ -12238,6 +12238,9 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         ("[password=secret]", "[password=[REDACTED]]"),
         ("token=Bearer superSecretToken12345 next=ok", "token=[REDACTED] next=ok"),
         ("password=[REDACTED]SecretTail next=ok", "password=[REDACTED] next=ok"),
+        ("token=pre-ghp_12345678901234567890-secretTail next=ok", "token=[REDACTED] next=ok"),
+        ("password=pre-AKIA1234567890ABCDEF-secretTail next=ok", "password=[REDACTED] next=ok"),
+        ("password=foo[REDACTED]secretTail next=ok", "password=[REDACTED] next=ok"),
     ):
         idem_out = bridge_mod._redact_secrets(idem_raw)
         assert idem_out == idem_expected, (idem_raw, idem_out, idem_expected)
@@ -12292,24 +12295,26 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
     assert bridge_mod._ASSIGNMENT_REDACTION_RE.search("timeout=30") is None
     assert bridge_mod._ASSIGNMENT_REDACTION_RE.search('{"ok": 1}') is None
 
-    # 5. Strictly O(N) linear-time behavior on 64 KiB adversarial payloads.
-    for pathological in (
-        "a" * 64000,
-        "password" * 8000,
-        ("a" * 32000) + "password" + ("a" * 32000),
-        "password" + (" " * 64000),
-        "password=" + (" " * 64000),
-        r'\"' * 32000,
-        'cookie:"a"' * 6000,
-        'authorization:"a"' * 3600,
-        ('authorization: "a"(' * 2000) + (")" * 2000),
-        "password=\n," * 5800,
+    # 5. Strictly O(N) linear-time behavior on 64,000-char adversarial payloads.
+    for pathological, expected_path in (
+        ("a" * 64000, None),
+        ("password" * 8000, None),
+        (("a" * 32000) + "password" + ("a" * 32000), None),
+        ("password" + (" " * 64000), None),
+        ("password=" + (" " * 64000), None),
+        (r'\"' * 32000, None),
+        ('cookie:"a"' * 6000, None),
+        ('authorization:"a"' * 3600, None),
+        (('authorization: "a"(' * 2000) + (")" * 2000), None),
+        ("password=\n," * 5800, None),
+        ("password=" + ("[" * 64000), "password=[REDACTED]"),
+        ("password=" + ("[REDACTED" * 7100), "password=[REDACTED]"),
     ):
         t0 = time.perf_counter()
         out = bridge_mod._redact_secrets(pathological)
         elapsed_s = time.perf_counter() - t0
         assert elapsed_s < 1.0, f"non-linear redaction ({elapsed_s:.3f}s) on len={len(pathological)}"
-        assert out == pathological
+        assert out == (pathological if expected_path is None else expected_path)
 
 
 def test_rem10_and_rem12_board_drain_payload_slug_terminate_unacked_and_shared_lock(
