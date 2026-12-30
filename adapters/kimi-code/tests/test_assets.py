@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -417,10 +418,17 @@ class ManagedAssetsTest(unittest.TestCase):
 
     def test_review_scratch_cli_help_and_sweep_dry_run_smoke(self) -> None:
         script = PLUGIN_ROOT / "scripts" / "review_scratch.py"
+        env = {
+            key: val
+            for key, val in os.environ.items()
+            if not key.startswith(("PACT_", "CLAUDE_", "DSH_", "ANTIGRAVITY_"))
+        }
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         help_res = subprocess.run(
             [sys.executable, str(script), "--help"],
             capture_output=True,
             text=True,
+            env=env,
             check=False,
         )
         self.assertEqual(help_res.returncode, 0, help_res.stderr)
@@ -444,6 +452,7 @@ class ManagedAssetsTest(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                env=env,
                 check=False,
             )
             self.assertEqual(sweep_res.returncode, 0, sweep_res.stderr)
