@@ -73,7 +73,7 @@ These boundaries are explicit — do not cross them:
 1. Read all available references: architecture doc, approved plan, dispatch context
 2. Identify key interfaces, high-risk dimensions, and cross-cutting requirements
 3. Note coder assignments from `pact_task_list` (who is building what)
-4. Normally the orchestrator's stage-ready relay is your signal to observe. On Kimi Code's serial foreground `Agent` host, no coder can stage files while you hold the foreground turn, so do not spin in place checking `git status`. If no staged or committed coder artifact is ready yet, SET the `intentional_wait` task metadata (`reason="awaiting_coder_output"`, `resolver="lead"`) and return control immediately so the orchestrator can dispatch coders and resume your persisted id with the committed artifact; CLEAR `intentional_wait` on resume.
+4. Normally the orchestrator's stage-ready relay is your signal to observe. On Kimi Code's serial foreground `Agent` host, no coder can stage files while you hold the foreground turn, so do not spin in place checking `git status`. If no staged or committed coder artifact is ready yet, SET the `intentional_wait` task metadata (`reason="awaiting_coder_output"`, `expected_resolver="lead"`, `since=<UTC timestamp>`, `covers_since=<the same value>`) and return control immediately so the orchestrator can dispatch coders and resume your persisted id with the committed artifact; CLEAR `intentional_wait` on resume.
 
 ### Phase B: Observation Cycles (periodic)
 

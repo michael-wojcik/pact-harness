@@ -43,7 +43,7 @@ The auditor operates primarily through file observation, not messaging. This min
 1. Read all available references (architecture doc, plan, dispatch context)
 2. Identify key interfaces, high-risk dimensions, cross-cutting requirements
 3. Note coder assignments from `pact_task_list`
-4. Wait for coders to produce initial output before observing. On Kimi Code's serial foreground `Agent` host, no coder can stage files while the auditor holds the foreground turn, so do not spin in place checking `git status` or end the turn with a background process as the route back (no PACT hook sends a message). If no staged or committed coder artifact is ready yet, SET `intentional_wait` (`reason="awaiting_coder_output"`, `resolver="lead"`) and return control immediately so the orchestrator can dispatch coders and resume the auditor's persisted id with the committed artifact; CLEAR `intentional_wait` on resume.
+4. Wait for coders to produce initial output before observing. On Kimi Code's serial foreground `Agent` host, no coder can stage files while the auditor holds the foreground turn, so do not spin in place checking `git status` or end the turn with a background process as the route back (no PACT hook sends a message). If no staged or committed coder artifact is ready yet, SET `intentional_wait` (`reason="awaiting_coder_output"`, `expected_resolver="lead"`, `since=<UTC timestamp>`, `covers_since=<the same value>`) and return control immediately so the orchestrator can dispatch coders and resume the auditor's persisted id with the committed artifact; CLEAR `intentional_wait` on resume.
 
 **Phase B: Observation cycles** (periodic):
 1. Check modified files: `git diff`, read changed files
