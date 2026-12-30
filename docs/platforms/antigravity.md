@@ -597,10 +597,10 @@ all `rung: CP1`, `evidenceClass: A`, `status: declared-unsupported` in
   `_antigravity_config.py` and `antigravity_bridge.py`) so `v4.9.12`
   `wait_filler_gate` Tier-3 lead denials (measured up to `4,806` chars) and
   combined `deny + turn_stop` guidance survive untruncated. Assignment secret
-  redaction in `_antigravity_config.py` uses linear-time identifier-span
-  matching so arbitrarily long key names remain redacted without quadratic
-  backtracking under the 64,000-char pre-cap (`bound * 8` for
-  `DENY_REASON_MAX_CHARS = 8000`).
+  redaction in both `_antigravity_config.py` and `_antigravity_hook_shim.py`
+  uses linear-time atomic/possessive identifier-span matching so arbitrarily
+  long key names remain redacted without quadratic backtracking under the
+  64,000-char pre-cap (`bound * 8` for `DENY_REASON_MAX_CHARS = 8000`).
   `antigravity_platform_notes()` clarifies that Antigravity's `invoke_subagent`
   schema has no `run_in_background` parameter; per upstream PACT v4.9.12's
   spawn-flag schema rule, omit `run_in_background` on Antigravity. `scripts/review_scratch.py` (including `sweep` in `pact-wrap-up`) stays

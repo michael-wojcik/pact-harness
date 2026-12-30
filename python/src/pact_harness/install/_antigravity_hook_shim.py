@@ -67,9 +67,15 @@ _SECRET_REDACTION_PATTERNS = (
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?"),
     re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE),
     re.compile(
-        r"(?im)\b([A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key|account[_-]?key)[A-Za-z0-9_-]*)"
-        r"\s*([=:])\s*"
-        r"(?:'[^'\r\n]*(?:'|$)|\"[^\"\r\n]*(?:\"|$)|[^\s,;\]})]+)"
+        r"(?im)(?<![A-Za-z0-9_-])"
+        r"(?>([A-Za-z0-9_-]*?(?:password|passwd|secret|token|api[_-]?key|account[_-]?key)[A-Za-z0-9_-]*+))"
+        r"\s*+([=:])\s*+"
+        r"(?:"
+        r"(?:'(?:[^'\\\r\n]++|\\[^\r\n]?)*+(?:'|(?=\r|$))|\"(?:[^\"\\\r\n]++|\\[^\r\n]?)*+(?:\"|(?=\r|$)))"
+        r"(?:[^\s,;\]})\['\"]++|'(?:[^'\\\r\n]++|\\[^\r\n]?)*+(?:'|(?=\r|$))|\"(?:[^\"\\\r\n]++|\\[^\r\n]?)*+(?:\"|(?=\r|$))|\[REDACTED\]|\[)*+"
+        r"|"
+        r"(?:[^\s,;\]})\[]++|\[REDACTED\]|\[)++"
+        r")"
     ),
 )
 
