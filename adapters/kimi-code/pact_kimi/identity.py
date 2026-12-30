@@ -12,7 +12,11 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .jsonutil import JsonError, dumps, loads, object_value, string
-from .render import strip_and_refresh_truncation_marker
+from .render import (
+    TRUNCATION_MARKER_RE,
+    format_truncation_marker,
+    strip_and_refresh_truncation_marker,
+)
 
 
 # Parity with runtime/decode.py::DENY_REASON_MAX_CHARS and render.MAX_REFUSAL_CHARS
@@ -25,10 +29,6 @@ MAX_DEFERRED_REASON_CHARS = 8000
 # under ensure_ascii=True.
 MAX_STATE_BYTES = 256 * 1024
 MAX_DEFERRED_JSON_BYTES = 64 * 1024
-
-_TRUNCATION_MARKER_RE = re.compile(
-    r"\n\[text truncated; showing first (0|[1-9][0-9]{0,5}) characters\]\Z"
-)
 
 
 class IdentityError(ValueError):
@@ -623,12 +623,8 @@ def _agent_id_from_result(output: Any) -> str | None:
     return match.group(1) if match else None
 
 
-def _format_truncation_marker(count: int) -> str:
-    return f"\n[text truncated; showing first {count} characters]"
-
-
 def _split_truncation_marker(value: str) -> tuple[str, int | None]:
-    match = _TRUNCATION_MARKER_RE.search(value)
+    match = TRUNCATION_MARKER_RE.search(value)
     if match is None:
         return value, None
     return value[: match.start()], int(match.group(1))
@@ -649,11 +645,11 @@ def _bound_deferred_reason(reason: str) -> str:
         return ""
     if has_marker:
         trimmed = body[:MAX_DEFERRED_REASON_CHARS]
-        return f"{trimmed}{_format_truncation_marker(len(trimmed))}"
+        return f"{trimmed}{format_truncation_marker(len(trimmed))}"
     if len(body) <= MAX_DEFERRED_REASON_CHARS:
         return body
     trimmed = body[:MAX_DEFERRED_REASON_CHARS]
-    return f"{trimmed}{_format_truncation_marker(len(trimmed))}"
+    return f"{trimmed}{format_truncation_marker(len(trimmed))}"
 
 
 def _json_byte_length(value: Any) -> int:
@@ -668,7 +664,7 @@ def _fit_deferred_item(value: str, max_json_bytes: int) -> str:
         return value
     head, marker_count = _split_truncation_marker(value)
     body = head if marker_count is not None and marker_count == len(head) else value
-    if _json_byte_length([_format_truncation_marker(0)]) > max_json_bytes:
+    if _json_byte_length([format_truncation_marker(0)]) > max_json_bytes:
         # Artificially tiny byte budget: fall back to bare head without marker.
         low = 0
         high = len(body)
@@ -683,12 +679,12 @@ def _fit_deferred_item(value: str, max_json_bytes: int) -> str:
     high = len(body)
     while low < high:
         mid = (low + high + 1) // 2
-        candidate = f"{body[:mid]}{_format_truncation_marker(mid)}"
+        candidate = f"{body[:mid]}{format_truncation_marker(mid)}"
         if _json_byte_length([candidate]) <= max_json_bytes:
             low = mid
         else:
             high = mid - 1
-    return f"{body[:low]}{_format_truncation_marker(low)}"
+    return f"{body[:low]}{format_truncation_marker(low)}"
 
 
 def _trim_deferred_to_budget(items: list[str]) -> list[str]:

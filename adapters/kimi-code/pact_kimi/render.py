@@ -9,7 +9,7 @@ from typing import Any, Mapping
 MAX_REFUSAL_CHARS = 8000
 TRUNCATION_MARKER = f"\n[text truncated; showing first {MAX_REFUSAL_CHARS} characters]"
 UNTERMINATED_CONTROL_MARKER = "[unterminated control sequence dropped]"
-_TRUNCATION_MARKER_RE = re.compile(
+TRUNCATION_MARKER_RE = re.compile(
     r"\n\[text truncated; showing first (0|[1-9][0-9]{0,5}) characters\]\Z"
 )
 # Extends runtime/decode.py's 12-char G-63 bidi/zero-width set with LRM (U+200E)
@@ -202,12 +202,13 @@ def _native_skill_routes(value: str) -> str:
     return re.sub(r'(Skill\(\s*["\'])PACT:([A-Za-z0-9_-]+)', r'\1pact-harness:\2', value)
 
 
-def _format_truncation_marker(count: int) -> str:
+def format_truncation_marker(count: int) -> str:
     return f"\n[text truncated; showing first {count} characters]"
 
 
-def _format_item_truncation_marker(count: int) -> str:
-    return f" [deferred item truncated; showing first {count} characters]"
+def _format_item_truncation_marker(count: int, *, leading_space: bool = True) -> str:
+    prefix = " " if leading_space else ""
+    return f"{prefix}[deferred item truncated; showing first {count} characters]"
 
 
 def _consume_csi(text: str, start: int) -> int | None:
@@ -304,7 +305,7 @@ def strip_format_controls(text: str) -> str:
 def strip_and_refresh_truncation_marker(
     value: str, *, strip_whitespace: bool = False
 ) -> tuple[str, bool]:
-    raw_match = _TRUNCATION_MARKER_RE.search(value)
+    raw_match = TRUNCATION_MARKER_RE.search(value)
     if raw_match is not None and int(raw_match.group(1)) == raw_match.start():
         head_stripped, head_unterminated = _strip_format_controls_with_flag(
             value[: raw_match.start()]
@@ -314,7 +315,7 @@ def strip_and_refresh_truncation_marker(
                 head_stripped = head_stripped.strip()
             return head_stripped, True
     stripped = strip_format_controls(value)
-    pre_match = _TRUNCATION_MARKER_RE.search(stripped)
+    pre_match = TRUNCATION_MARKER_RE.search(stripped)
     if pre_match is not None and int(pre_match.group(1)) == pre_match.start():
         head = stripped[: pre_match.start()]
         if strip_whitespace:
@@ -329,7 +330,7 @@ def _sanitize(value: str) -> str:
     body, has_marker = strip_and_refresh_truncation_marker(value, strip_whitespace=False)
     body = _native_skill_routes(body)
     if has_marker:
-        return f"{body}{_format_truncation_marker(len(body))}"
+        return f"{body}{format_truncation_marker(len(body))}"
     return body
 
 
@@ -338,11 +339,11 @@ def _bounded(value: str) -> str:
     body = _native_skill_routes(body)
     if has_marker:
         trimmed = body[:MAX_REFUSAL_CHARS]
-        return f"{trimmed}{_format_truncation_marker(len(trimmed))}"
+        return f"{trimmed}{format_truncation_marker(len(trimmed))}"
     if len(body) <= MAX_REFUSAL_CHARS:
         return body
     trimmed = body[:MAX_REFUSAL_CHARS]
-    return f"{trimmed}{_format_truncation_marker(len(trimmed))}"
+    return f"{trimmed}{format_truncation_marker(len(trimmed))}"
 
 
 def _join_deferred(deferred: list[str]) -> str:
@@ -358,27 +359,29 @@ def _join_deferred(deferred: list[str]) -> str:
         normalized.append((body, truncated))
     if len(normalized) == 1:
         body, truncated = normalized[0]
-        return f"{body}{_format_truncation_marker(len(body))}" if truncated else body
+        return f"{body}{format_truncation_marker(len(body))}" if truncated else body
     items = [(body, truncated) for body, truncated in normalized if body or truncated]
     if not items:
         return ""
     if len(items) == 1:
         body, truncated = items[0]
-        return f"{body}{_format_truncation_marker(len(body))}" if truncated else body
+        return f"{body}{format_truncation_marker(len(body))}" if truncated else body
     chunks: list[str] = []
     used = 0
     for body, truncated in items:
         sep = "; " if chunks else ""
         rem = MAX_REFUSAL_CHARS - used - len(sep)
         if rem <= 0:
-            return f"{''.join(chunks)}{_format_truncation_marker(used)}"
-        marker = _format_item_truncation_marker(len(body)) if truncated else ""
+            return f"{''.join(chunks)}{format_truncation_marker(used)}"
+        marker = _format_item_truncation_marker(len(body), leading_space=bool(body)) if truncated else ""
         if len(body) + len(marker) <= rem:
             chunks.append(f"{sep}{body}{marker}")
             used += len(sep) + len(body) + len(marker)
         else:
             piece = body[:rem]
+            if not piece and chunks:
+                return f"{''.join(chunks)}{format_truncation_marker(used)}"
             chunks.append(f"{sep}{piece}")
             total = used + len(sep) + len(piece)
-            return f"{''.join(chunks)}{_format_truncation_marker(total)}"
+            return f"{''.join(chunks)}{format_truncation_marker(total)}"
     return "".join(chunks)

@@ -9,17 +9,20 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from support import FakeWorker, evaluation_response, fixture_payloads
+from support import FakeWorker, evaluation_response, fixture_payloads, socket_safe_tmpdir_base
 
 from pact_kimi.config import HostConfig, scrubbed_env
 from pact_kimi.events import normalize
 from pact_kimi.jsonutil import JsonError
+from pact_kimi.render import failure_result
 from pact_kimi.transport import TransportError, WorkerClient, validate_evaluation_response
 
 
 class TransportTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.temporary = tempfile.TemporaryDirectory()
+        self.temporary = tempfile.TemporaryDirectory(
+            dir=socket_safe_tmpdir_base("state/pact-harness/worker.sock")
+        )
         root = Path(self.temporary.name)
         root.chmod(0o700)
         self.state = root / "state"
@@ -221,7 +224,10 @@ class TransportTest(unittest.TestCase):
         validated = validate_evaluation_response(valid)
         self.assertEqual(validated["protocol"], valid["protocol"])
 
-        with self.assertRaisesRegex(TransportError, "envelope v2 requires capability"):
+        with self.assertRaisesRegex(
+            TransportError,
+            r"envelope_capability_required.*envelope v2 requires capability",
+        ):
             validate_evaluation_response(
                 {
                     "type": "evaluate",
@@ -260,6 +266,39 @@ class TransportTest(unittest.TestCase):
                             "error": "worker crashed",
                         }
                     )
+
+    def test_worker_client_protocol_and_capability_error_roundtrip(self) -> None:
+        native_pre = fixture_payloads("basic.jsonl")[3]
+        ok_response = evaluation_response()
+        ok_response["protocol"] = {"envelopeVersions": [1, 2], "directives": ["turn_stop"]}
+        with FakeWorker(self.socket, response=ok_response) as worker:
+            response = WorkerClient(self.config()).evaluate(self.event)
+            self.assertEqual(response["status"], "ok")
+            self.assertEqual(response["protocol"], ok_response["protocol"])
+            evaluations = [request for request in worker.requests if request["type"] == "evaluate"]
+            self.assertEqual(len(evaluations), 1)
+
+        cap_error = {
+            "type": "evaluate",
+            "status": "error",
+            "code": "envelope_capability_required",
+            "error": "envelope v2 requires capability 'turn_stop'",
+        }
+        with FakeWorker(self.socket, response=cap_error) as worker:
+            with self.assertRaisesRegex(
+                TransportError,
+                r"envelope_capability_required.*envelope v2 requires capability",
+            ) as ctx:
+                WorkerClient(self.config()).evaluate(self.event)
+            evaluations = [request for request in worker.requests if request["type"] == "evaluate"]
+            self.assertEqual(len(evaluations), 1)
+
+        enforced = failure_result(native_pre, mode="enforce", reason=str(ctx.exception))
+        self.assertEqual(enforced.exit_code, 2)
+        self.assertIn("envelope_capability_required", enforced.stderr or "")
+        shadow = failure_result(native_pre, mode="shadow", reason=str(ctx.exception))
+        self.assertEqual(shadow.exit_code, 0)
+        self.assertIn("envelope_capability_required", (shadow.output or {}).get("systemMessage", ""))
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ import time
 import unittest
 from pathlib import Path
 
-from support import PLUGIN_ROOT, evaluation_response, fixture_payloads
+from support import PLUGIN_ROOT, evaluation_response, fixture_payloads, socket_safe_tmpdir_base
 
 from pact_kimi.identity import IdentityStore, MAX_DEFERRED_REASON_CHARS
 from pact_kimi.render import (
@@ -613,6 +613,51 @@ class RenderTest(unittest.TestCase):
             + " [deferred item truncated; showing first 4000 characters]",
         )
 
+        # R17-S1/R17-N1: Empty-body truncated deferred items never emit dangling "; " or double spaces.
+        empty_trunc = "\u200e\u200e\n[text truncated; showing first 2 characters]"
+        multi_empty_tail_overflow = render_success(
+            self.pre,
+            evaluation_response(),
+            mode="enforce",
+            deferred=["a" * 7950, empty_trunc],
+        )
+        self.assertEqual(
+            multi_empty_tail_overflow.stderr,
+            "PACT deferred refusal: "
+            + ("a" * 7950)
+            + "\n[text truncated; showing first 7950 characters]",
+        )
+        multi_empty_first = render_success(
+            self.pre,
+            evaluation_response(),
+            mode="enforce",
+            deferred=[empty_trunc, "b"],
+        )
+        self.assertEqual(
+            multi_empty_first.stderr,
+            "PACT deferred refusal: [deferred item truncated; showing first 0 characters]; b",
+        )
+        multi_empty_second = render_success(
+            self.pre,
+            evaluation_response(),
+            mode="enforce",
+            deferred=["first", empty_trunc],
+        )
+        self.assertEqual(
+            multi_empty_second.stderr,
+            "PACT deferred refusal: first; [deferred item truncated; showing first 0 characters]",
+        )
+        single_empty_trunc = render_success(
+            self.pre,
+            evaluation_response(),
+            mode="enforce",
+            deferred=["\n[text truncated; showing first 0 characters]"],
+        )
+        self.assertEqual(
+            single_empty_trunc.stderr,
+            "PACT deferred refusal: \n[text truncated; showing first 0 characters]",
+        )
+
         # Unterminated CSI/OSC/DCS sequences immediately before a matching marker drop the remainder cleanly.
         for unterm_before_marker in (
             ("x" * 10) + "\x1b[31" + "\n[text truncated; showing first 15 characters]",
@@ -635,7 +680,10 @@ class RenderTest(unittest.TestCase):
         self.assertTrue((plugin_root / "hooks" / "wait_filler_gate.py").is_file())
         self.assertTrue(entrypoint.is_file())
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(
+            prefix="pk-wfg-",
+            dir=socket_safe_tmpdir_base("s/w.sock", prefix="pk-wfg-"),
+        ) as tmp:
             root = Path(tmp)
             root.chmod(0o700)
             state = root / "s"
@@ -644,6 +692,7 @@ class RenderTest(unittest.TestCase):
             work = root / "w"
             work.mkdir(mode=0o700)
             sock = state / "w.sock"
+            stderr_log = root / "worker.stderr.log"
             session_id = "session_451ca365-499c-4cc3-924d-862209213d3a"
 
             env = {
@@ -668,29 +717,38 @@ class RenderTest(unittest.TestCase):
                 }
             )
 
-            worker = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-P",
-                    "-S",
-                    "-m",
-                    "pact_harness",
-                    "serve",
-                    "--socket",
-                    str(sock),
-                    "--plugin-root",
-                    str(plugin_root),
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env=env,
-            )
+            with stderr_log.open("wb") as stderr_file:
+                worker = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-P",
+                        "-S",
+                        "-m",
+                        "pact_harness",
+                        "serve",
+                        "--socket",
+                        str(sock),
+                        "--plugin-root",
+                        str(plugin_root),
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=stderr_file,
+                    env=env,
+                )
             try:
+                def read_worker_stderr() -> str:
+                    return stderr_log.read_text(encoding="utf-8", errors="replace") if stderr_log.is_file() else ""
+
                 deadline = time.monotonic() + 10.0
                 while not sock.exists():
-                    self.assertIsNone(worker.poll(), "real pact_harness serve exited prematurely")
-                    self.assertLess(time.monotonic(), deadline, "timed out waiting for warm worker socket")
+                    rc = worker.poll()
+                    if rc is not None:
+                        self.fail(
+                            f"real pact_harness serve exited prematurely (rc={rc}): {read_worker_stderr()}"
+                        )
+                    if time.monotonic() >= deadline:
+                        self.fail(f"timed out waiting for warm worker socket: {read_worker_stderr()}")
                     time.sleep(0.05)
 
                 health = subprocess.run(

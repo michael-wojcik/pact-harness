@@ -325,10 +325,11 @@ def validate_evaluation_response(value: Mapping[str, Any]) -> dict[str, Any]:
             required={"type", "status"},
             optional={"error", "code", "started_digest", "current_digest", "pin", "current_pin", "reason"},
         )
-        if "code" in response:
-            string(response["code"], "worker error code")
-        reason = response.get("error") or response.get("reason") or status
-        raise TransportError(f"warm worker evaluation failed: {string(reason, 'worker error')[:1000]}")
+        code = string(response["code"], "worker error code") if "code" in response else None
+        reason = string(response.get("error") or response.get("reason") or status, "worker error")[:1000]
+        if code is not None:
+            raise TransportError(f"warm worker evaluation failed ({code[:100]}): {reason}")
+        raise TransportError(f"warm worker evaluation failed: {reason}")
     exact_keys(
         response,
         "worker response",
