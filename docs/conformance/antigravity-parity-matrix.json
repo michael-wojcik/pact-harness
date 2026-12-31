@@ -3,8 +3,8 @@
   "adapter": "antigravity",
   "tier": "T2",
   "upstream": {
-    "version": "4.9.9",
-    "commit": "c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9",
+    "version": "4.9.12",
+    "commit": "1e25abdf3539feffca098786836c11925591a6dc",
     "events": 13,
     "registrations": 35,
     "registeredModules": 29,

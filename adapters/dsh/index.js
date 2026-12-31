@@ -54,7 +54,11 @@ const DSH_NAMING_NOTES = [
   '- PACT prose uses Claude Code tool names. On DSH use: TaskCreate -> team_task_create,',
   '  TaskUpdate -> team_task_update, TaskList -> team_task_list, TaskGet -> team_task_get,',
   '  SendMessage -> send_message, and Agent(subagent_type=<persona>, name=<short>,',
-  '  prompt=<task>) -> pact_agent with the same arguments.',
+  '  prompt=<task>) -> pact_agent with the same arguments. pact_agent accepts only',
+  '  {subagent_type, prompt, name, description} and has no `run_in_background` parameter;',
+  "  per upstream PACT v4.9.12's spawn-flag schema rule, omit `run_in_background` on DSH",
+  '  rather than copying `run_in_background: false` from command templates (passing',
+  '  `run_in_background` is rejected by `additionalProperties: false`).',
   '- Skill("PACT:<name>") means the skill tool with the un-namespaced name: <name> when that',
   '  skill exists, otherwise pact-<name> (PACT command bodies are registered as skills here).',
   '  User-facing commands are registered as /pact-<name>.',
@@ -432,6 +436,30 @@ export function registerCommands(ctx, settings, deps, logger) {
  * dynamically so a profile without dsh-tools degrades to a log line rather than
  * a failed activation.
  */
+const PACT_AGENT_ALLOWED_KEYS = new Set(['subagent_type', 'prompt', 'name', 'description']);
+const PACT_AGENT_MAX_REFLECTED_KEYS = 8;
+const PACT_AGENT_MAX_REFLECTED_KEY_CHARS = 64;
+
+function sanitizeReflectedKey(key) {
+  const cleaned = String(key)
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]?/g, '')
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, '')
+    .replace(/\x1b[PX^_][^\x1b]*(?:\x1b\\)?/g, '')
+    .replace(/\x1b.?/g, '')
+    .replace(/[\x00-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g, '')
+    .trim();
+  if (!cleaned) return '<empty>';
+  const wellFormed = cleaned.replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    '\uFFFD',
+  );
+  const chars = Array.from(wellFormed);
+  if (chars.length > PACT_AGENT_MAX_REFLECTED_KEY_CHARS) {
+    return chars.slice(0, PACT_AGENT_MAX_REFLECTED_KEY_CHARS - 3).join('') + '...';
+  }
+  return wellFormed;
+}
+
 export async function registerPactAgent(ctx, settings, logger, deps = {}) {
   const tools = safeService(ctx, 'tools');
   const subagents = safeService(ctx, 'subagents');
@@ -495,6 +523,37 @@ export async function registerPactAgent(ctx, settings, logger, deps = {}) {
     isConcurrencySafe: () => false,
     timeoutMs: settings.timeoutMs,
     execute: async (args, exec) => {
+      if (args !== undefined && args !== null) {
+        if (typeof args !== 'object' || Array.isArray(args)) {
+          throw new Error('pact_agent: arguments must be a plain object');
+        }
+        const proto = Object.getPrototypeOf(args);
+        if (proto !== Object.prototype && proto !== null) {
+          throw new Error('pact_agent: arguments must be a plain object');
+        }
+      }
+      if (args) {
+        const disallowed = Object.keys(args)
+          .filter((key) => !PACT_AGENT_ALLOWED_KEYS.has(key))
+          .sort();
+        if (disallowed.length > 0) {
+          const suffix = disallowed.includes('run_in_background')
+            ? '; omit run_in_background on DSH'
+            : '';
+          const shown = disallowed
+            .slice(0, PACT_AGENT_MAX_REFLECTED_KEYS)
+            .map(sanitizeReflectedKey);
+          const overflow = disallowed.length > PACT_AGENT_MAX_REFLECTED_KEYS
+            ? `, ... (+${disallowed.length - PACT_AGENT_MAX_REFLECTED_KEYS} more)`
+            : '';
+          throw new Error(
+            'pact_agent does not accept unknown parameter(s): ' +
+            shown.join(', ') +
+            overflow +
+            suffix,
+          );
+        }
+      }
       const persona = String(args && args.subagent_type ? args.subagent_type : '').trim();
       if (!persona) throw new Error('pact_agent: subagent_type is required');
       if (!exec || !exec.agent) throw new Error('pact_agent: no calling agent to parent the child');

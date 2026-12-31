@@ -121,11 +121,11 @@ def test_a_native_platform_has_nothing_to_declare() -> None:
 def test_a_drifted_count_is_a_finding() -> None:
     # One occurrence more than the ToolSearch pin, and no python3 at all: both
     # are drift, and the message names the declared and measured values.
-    findings = check_prose("dsh", ["ToolSearch " * 16])
+    findings = check_prose("dsh", ["ToolSearch " * 17])
     by_pattern = {finding.pattern: finding for finding in findings}
     assert by_pattern["ToolSearch"].kind == "drift"
-    assert "declared 15" in by_pattern["ToolSearch"].message
-    assert "measured 16" in by_pattern["ToolSearch"].message
+    assert "declared 16" in by_pattern["ToolSearch"].message
+    assert "measured 17" in by_pattern["ToolSearch"].message
     assert by_pattern["python3"].kind == "drift"
 
 

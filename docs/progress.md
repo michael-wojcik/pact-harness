@@ -78,7 +78,7 @@ reads this and [plan.md](plan.md) before touching code.
   (exit code, directive kinds, decode health) for all 24 frames; `replay`
   compares a tree against a baseline and names each changed, added or removed
   cell. The baseline for the pin is committed at
-  `harness/corpus/pact-4.9.9.json` (53 cells, 29 hooks) and a test fails if the
+  `harness/corpus/pact-4.9.12.json` (53 cells, 29 hooks) and a test fails if the
   tree stops reproducing it. `sync-upstream.sh` replays it after a bump, because
   conformance asks whether every registration is understood while replay asks
   whether any of them now answers differently. `pact upstream inspect` extracts the surface: 35
@@ -94,7 +94,7 @@ reads this and [plan.md](plan.md) before touching code.
   and matcher tokens are both compared, because grouping changes stop hooks
   running on a tool while every token survives. `pact upstream check` reads the
   repository's tags and reports how far the pin is from the latest release
-  (the pin now follows upstream's latest, 4.9.9).
+  (the pin now follows upstream's latest, 4.9.12).
   `tools/sync-upstream.sh` performs the whole absorb: fetch, checkout,
   regenerate, classify, verify, conformance, rewrite the pin — and never
   commits, so a human reviews what moved. A guard test compiles the script's
@@ -281,7 +281,7 @@ PACT turn has been proven both in CI and locally.
 
 ## Upstream absorption
 
-The harness follows upstream's releases; the pin is now PACT v4.9.9 and nothing
+The harness follows upstream's releases; the pin is now PACT v4.9.12 and nothing
 is behind.
 
 v0.1.5 absorbed v4.8.37, whose only classified change was a 20-second timeout on
@@ -372,12 +372,37 @@ reports 0 errors). Conformance exercises 35/35 registrations across 24 frames
 (53 checks) with 0 failures, corpus replay shows 0 changed cells against the
 4.9.9 baseline, and the playbook builds with unchanged counts — 13 commands, 13
 personas, 22 protocols, 3 references, 21 skills, warnings `[]`. The 4.9.9
-**verdict** corpus is committed at `harness/corpus/pact-4.9.9.json` (53 cells);
+**verdict** corpus was harvested and committed at that pin (53 cells);
 the **upstream parity corpus is a CI/recorder artifact not committed for this
 pin** (`harness/corpus/upstream/` has no `pact-4.9.9.json`): G-53 (DONE, PR #23)
 already harvests the upstream parity corpus when the optional
 `PACT_UPSTREAM_REPO` is set, and that variable was unset during this sync, so
 the recorder skipped it. The PACT v4.9.9 absorption (PR #66, pin `c56c722b`) is not itself a release and establishes no PACT v4.9.9 release parity; it is not released and not verified as a release, and v0.11.1 release evidence is not v4.9.9 release parity. There is no separate manual tag or release-close step: merging a pull request that carries the next version in all three manifests and CHANGELOG notes triggers the release lane automatically.
+
+v4.9.12 is an L2 surface change with 21 classified differences: three changed
+hook modules (`hooks/session_init.py`, `hooks/task_lifecycle_gate.py`,
+`hooks/wait_filler_gate.py`) — still 93 hashed hook modules — and eighteen
+changed artifact texts (plus an unmanifested rewrite of
+`scripts/review_scratch.py` to 406,308 bytes adding `sweep`). No new
+registrations, matchers, environment reads, events or artifact counts appear
+(35 registrations, 14 environment reads, 73 artifacts; `pact upstream verify`
+reports 0 errors). Conformance exercises 35/35 registrations across 24 frames
+(53 checks) with 0 failures, `conformance --parity` passes 53/53 with 0
+mismatches, corpus replay shows 0 changed cells against both the 4.9.9 and
+4.9.12 baselines, and the playbook compiles with unchanged counts — 13 commands,
+13 personas, 22 protocols, 3 references, 21 skills, warnings `[]`, with prose
+declarations updated to `ToolSearch`=16 (up from 15) and `python3`=135. The
+4.9.12 **verdict** corpus is committed at `harness/corpus/pact-4.9.12.json`
+(53 cells); the **upstream parity corpus is a CI/recorder artifact not
+committed for this pin** (`harness/corpus/upstream/` has no
+`pact-4.9.12.json`): G-53 (DONE, PR #23) already harvests the upstream parity
+corpus when the optional `PACT_UPSTREAM_REPO` is set, and that variable was
+unset during this sync, so the recorder skipped it. The PACT v4.9.12 absorption
+(pin `1e25abdf`) is not itself a release and establishes no PACT v4.9.12 release
+parity; it is not released and not verified as a release, and v0.11.1 release
+evidence is not v4.9.12 release parity. There is no separate manual tag or
+release-close step: merging a pull request that carries the next version in all
+three manifests and CHANGELOG notes triggers the release lane automatically.
 
 Pin-dependent tests and the corpus baseline filename follow the pin of record,
 so the next upstream bump needs no test edits; the release history stays static

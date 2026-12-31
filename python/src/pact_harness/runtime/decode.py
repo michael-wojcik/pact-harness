@@ -82,12 +82,15 @@ STDERR_TRUNCATION_MARKER = f"[stderr truncated; showing last {STDERR_TAIL_CHARS}
 STDERR_UNTRUSTED_MARKER = "[untrusted hook stderr]"
 
 #: G-66 payload channel policy bounds. These are POLICY bounds backed by the
-#: PREPARE measurements (legitimate deny 2,135 chars; context 2,211 chars), not
-#: measured maxima: a TEST-phase capture above a policy bound raises that bound
-#: with the measurement recorded instead of silently truncating legitimate text.
-DENY_REASON_MAX_CHARS = 4000  # deny + ask share; measured legitimate max 2,135
+#: PREPARE measurements (legitimate deny 2,135 chars at v4.9.9, 4,806 chars at
+#: v4.9.12 wait_filler_gate Tier-3 lead; single-advisory context 2,211 chars at
+#: v4.9.9, 4,159-4,174 chars at v4.9.12 task_lifecycle_gate _wait_arm_advisory),
+#: not measured maxima: a TEST-phase capture above a policy bound raises that
+#: bound with the measurement recorded instead of silently truncating legitimate
+#: text.
+DENY_REASON_MAX_CHARS = 8000  # deny + ask share; measured legitimate max 4,806 (v4.9.12 wait_filler_gate Tier-3 lead; was 2,135 at v4.9.9)
 BLOCK_REASON_MAX_CHARS = 4000  # POLICY-ONLY: no refusing-stop corpus frame yet
-CONTEXT_MAX_CHARS = 8000  # measured 2,211; a multi-source join that grows
+CONTEXT_MAX_CHARS = 8000  # measured single-advisory max 4,159-4,174 (v4.9.12 task_lifecycle_gate _wait_arm_advisory; was 2,211 at v4.9.9); multi-task E3 completion fan-out (>=2 unblocked tasks, ~8,320+ chars) intentionally hits the 8,000-char policy ceiling cleanly with the G-66 truncation marker
 SYSTEM_MESSAGE_MAX_CHARS = 2000  # measured 734
 COMPACT_INSTRUCTIONS_MAX_CHARS = 2000  # measured 150
 LAUNCH_ERROR_MAX_CHARS = 2000  # transport-generated text

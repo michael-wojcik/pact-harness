@@ -2,14 +2,20 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
 
 from support import fixture_payloads
 
-from pact_kimi.identity import IdentityError, IdentityStore
+from pact_kimi.identity import (
+    IdentityError,
+    IdentityStore,
+    MAX_DEFERRED_JSON_BYTES,
+    MAX_DEFERRED_REASON_CHARS,
+    MAX_STATE_BYTES,
+)
+from pact_kimi.jsonutil import dumps
 
 
 class IdentityTest(unittest.TestCase):
@@ -437,6 +443,469 @@ class IdentityTest(unittest.TestCase):
             self.assertEqual(store.deferred(self.basic[0]), ["finish HANDOFF"])
             store.consume_deferred(self.basic[0])
             self.assertEqual(store.deferred(self.basic[0]), [])
+
+    def test_deferred_refusal_preserves_tier3_length_and_truncates_over_8000(self) -> None:
+        self.assertEqual(MAX_DEFERRED_REASON_CHARS, 8000)
+        tail = " schedule_wakeup | never delivery evidence | CronCreate | own_write | other"
+        for length in (4806, 5000):
+            with self.subTest(length=length):
+                sub_root = self.root / f"deferred-{length}"
+                sub_root.mkdir(mode=0o700)
+                reason = ("d" * (length - len(tail))) + tail
+                with IdentityStore(sub_root) as store:
+                    store.defer(self.basic[0], [reason])
+                with IdentityStore(sub_root) as store:
+                    reloaded = store.deferred(self.basic[0])
+                    self.assertEqual(reloaded, [reason])
+                    self.assertEqual(len(reloaded[0]), length)
+
+        cap_root = self.root / "deferred-cap"
+        cap_root.mkdir(mode=0o700)
+        over_cap = "z" * (MAX_DEFERRED_REASON_CHARS + 1)
+        expected_over_cap = ("z" * MAX_DEFERRED_REASON_CHARS) + f"\n[text truncated; showing first {MAX_DEFERRED_REASON_CHARS} characters]"
+        with IdentityStore(cap_root) as store:
+            store.defer(self.basic[0], [over_cap, over_cap])
+        with IdentityStore(cap_root) as store:
+            reloaded = store.deferred(self.basic[0])
+            self.assertEqual(reloaded, [expected_over_cap])
+
+        state_files = list((cap_root / "pact-harness" / "kimi-code" / "sessions").glob("*.json"))
+        self.assertEqual(len(state_files), 1)
+        raw = json.loads(state_files[0].read_text())
+        raw["deferred"] = ["q" * MAX_DEFERRED_REASON_CHARS]
+        state_files[0].write_text(json.dumps(raw))
+        state_files[0].chmod(0o600)
+        with IdentityStore(cap_root) as store:
+            exact = store.deferred(self.basic[0])
+            self.assertEqual(exact, ["q" * MAX_DEFERRED_REASON_CHARS])
+
+        # Valid marked 8,000-char head (8,048 total chars) is accepted by _validate_state.
+        valid_marked = ("q" * MAX_DEFERRED_REASON_CHARS) + f"\n[text truncated; showing first {MAX_DEFERRED_REASON_CHARS} characters]"
+        raw["deferred"] = [valid_marked]
+        state_files[0].write_text(json.dumps(raw))
+        state_files[0].chmod(0o600)
+        with IdentityStore(cap_root) as store:
+            self.assertEqual(store.deferred(self.basic[0]), [valid_marked])
+
+        for invalid_deferred in (
+            ["q" * (MAX_DEFERRED_REASON_CHARS + 1)],
+            [("q" * (MAX_DEFERRED_REASON_CHARS - 10)) + f"\n[text truncated; showing first {MAX_DEFERRED_REASON_CHARS} characters]"],
+            [("q" * (MAX_DEFERRED_REASON_CHARS + 1)) + f"\n[text truncated; showing first {MAX_DEFERRED_REASON_CHARS + 1} characters]"],
+            [("a" * MAX_DEFERRED_REASON_CHARS) + "\n[text truncated; showing first " + ("0" * 4295) + "8000 characters]"],
+            [("a" * MAX_DEFERRED_REASON_CHARS) + "\n[text truncated; showing first " + ("０" * 4295) + "８０００ characters]"],
+        ):
+            with self.subTest(invalid_deferred=invalid_deferred[0][-60:]):
+                raw["deferred"] = invalid_deferred
+                state_files[0].write_text(json.dumps(raw))
+                state_files[0].chmod(0o600)
+                with self.assertRaises(IdentityError):
+                    with IdentityStore(cap_root) as store:
+                        store.deferred(self.basic[0])
+
+    def test_deferred_refusal_whitespace_prefix_dedup_sanitization_and_marker(self) -> None:
+        sub_root = self.root / "deferred-edge"
+        sub_root.mkdir(mode=0o700)
+        padded = "  " + ("a" * MAX_DEFERRED_REASON_CHARS) + "  "
+        suffix_a = ("z" * MAX_DEFERRED_REASON_CHARS) + "a"
+        suffix_b = ("z" * MAX_DEFERRED_REASON_CHARS) + "b"
+        dirty = (
+            "\x1b]0;window title\x07\x1b[31mok\x1b[0m"
+            "\x00\x07\x1b\x7f\x80\x9f\u200b\u200e\u200f\u202a\u202e\u2060\u2066\u2069\ufeff"
+            "\ud800\udfff\n\t👨\u200d👩\u200d👧 می\u200cخواهم \x1b]8;;https://example.test\x1b\\end\x1b]8;;\x1b\\"
+        )
+        marker = f"\n[text truncated; showing first {MAX_DEFERRED_REASON_CHARS} characters]"
+        marked = ("m" * MAX_DEFERRED_REASON_CHARS) + marker
+
+        with IdentityStore(sub_root) as store:
+            store.defer(self.basic[0], [padded, suffix_a, suffix_b, dirty, marked])
+        with IdentityStore(sub_root) as store:
+            reloaded = store.deferred(self.basic[0])
+
+        self.assertEqual(len(reloaded), 4)
+        self.assertEqual(reloaded[0], "a" * MAX_DEFERRED_REASON_CHARS)
+        self.assertEqual(reloaded[1], ("z" * MAX_DEFERRED_REASON_CHARS) + marker)
+        self.assertEqual(reloaded[2], "ok\ufffd\ufffd\n\t👨\u200d👩\u200d👧 می\u200cخواهم end")
+        self.assertNotIn("[31m", reloaded[2])
+        self.assertNotIn("window title", reloaded[2])
+        # Pre-marked 8,000-char decode refusal survives verbatim at 8,048 chars.
+        self.assertEqual(reloaded[3], marked)
+        self.assertEqual(len(reloaded[3]), MAX_DEFERRED_REASON_CHARS + len(marker))
+        for item in reloaded:
+            item.encode("utf-8")
+
+    def test_deferred_refusal_dynamic_truncation_markers_for_ascii_emoji_and_tiny_budget(self) -> None:
+        from pact_kimi.identity import _fit_deferred_item
+
+        # 1. Unmarked 10,000 ASCII emits exact 8,000-char dynamic marker.
+        ascii_root = self.root / "dynamic-ascii"
+        ascii_root.mkdir(mode=0o700)
+        with IdentityStore(ascii_root) as store:
+            store.defer(self.basic[0], ["x" * 10000])
+        with IdentityStore(ascii_root) as store:
+            reloaded = store.deferred(self.basic[0])
+        expected_marker = f"\n[text truncated; showing first {MAX_DEFERRED_REASON_CHARS} characters]"
+        self.assertEqual(reloaded, [("x" * MAX_DEFERRED_REASON_CHARS) + expected_marker])
+
+        # 2. Unmarked 8,000 astral emoji shrinks under 64 KiB JSON budget with accurate dynamic count.
+        emoji_root = self.root / "dynamic-emoji"
+        emoji_root.mkdir(mode=0o700)
+        raw_emoji = "😀" * MAX_DEFERRED_REASON_CHARS
+        with IdentityStore(emoji_root) as store:
+            store.defer(self.basic[0], [raw_emoji])
+        with IdentityStore(emoji_root) as store:
+            reloaded_emoji = store.deferred(self.basic[0])
+        self.assertEqual(len(reloaded_emoji), 1)
+        head, sep, suffix = reloaded_emoji[0].partition("\n[text truncated; showing first ")
+        self.assertEqual(sep, "\n[text truncated; showing first ")
+        self.assertEqual(suffix, f"{len(head)} characters]")
+        self.assertEqual(head, "😀" * len(head))
+        self.assertLess(len(head), MAX_DEFERRED_REASON_CHARS)
+        self.assertLessEqual(len(dumps(reloaded_emoji, maximum=MAX_STATE_BYTES)), MAX_DEFERRED_JSON_BYTES)
+
+        # 3. Pre-marked 8,000 astral emoji strips prior 8000 marker and re-marks accurately without doubling.
+        marked_emoji_root = self.root / "dynamic-marked-emoji"
+        marked_emoji_root.mkdir(mode=0o700)
+        with IdentityStore(marked_emoji_root) as store:
+            store.defer(self.basic[0], [raw_emoji + expected_marker])
+        with IdentityStore(marked_emoji_root) as store:
+            reloaded_marked_emoji = store.deferred(self.basic[0])
+        self.assertEqual(reloaded_marked_emoji, reloaded_emoji)
+        self.assertEqual(reloaded_marked_emoji[0].count("[text truncated;"), 1)
+
+        # 4. Artificially tiny byte budget falls back cleanly to bare head without marker,
+        #    and never strips a mismatched literal hook-quoted marker during byte-budget shrink.
+        tiny = _fit_deferred_item("hello world " * 10, 20)
+        self.assertNotIn("[text truncated;", tiny)
+        self.assertLessEqual(len(dumps([tiny], maximum=MAX_STATE_BYTES)), 20)
+
+        mismatched_literal = "😀\n[text truncated; showing first 500 characters]"
+        shrunk_literal = _fit_deferred_item(mismatched_literal, 45)
+        self.assertTrue(shrunk_literal.startswith("😀\n[text truncated; showing"))
+        self.assertGreater(len(shrunk_literal), 10)
+        self.assertLessEqual(len(dumps([shrunk_literal], maximum=MAX_STATE_BYTES)), 45)
+
+        # R8-S2 & R9-N1: Over-cap deferred refusal ending with a mismatched literal quoted marker trims at 8,000
+        # (not 7,970); genuine upstream markers refresh accurately even when head ends with literal
+        # UNTERMINATED_CONTROL_MARKER; real unterminated escapes before a marker still drop the remainder.
+        r8_root = self.root / "r8-marker-parity"
+        r8_root.mkdir(mode=0o700)
+        quoted_over_cap = ("a" * 7970) + "\n[text truncated; showing first 500 characters]"
+        lrm_8000 = ("\u200e" * 60) + ("x" * 7940) + expected_marker
+        lrm_4000 = ("\u200e" * 5) + ("x" * 3995) + "\n[text truncated; showing first 4000 characters]"
+        literal_unterm = "[unterminated control sequence dropped]"
+        lit_fill = MAX_DEFERRED_REASON_CHARS - 10 - len(literal_unterm)
+        lrm_literal_unterm = ("\u200e" * 10) + ("y" * lit_fill) + literal_unterm + expected_marker
+        real_unterm_osc = ("z" * 10) + "\x1b]0;spoof" + "\n[text truncated; showing first 19 characters]"
+        with IdentityStore(r8_root) as store:
+            store.defer(
+                self.basic[0],
+                [quoted_over_cap, lrm_8000, lrm_4000, lrm_literal_unterm, real_unterm_osc],
+            )
+        with IdentityStore(r8_root) as store:
+            r8_reloaded = store.deferred(self.basic[0])
+        self.assertEqual(
+            r8_reloaded,
+            [
+                quoted_over_cap[:MAX_DEFERRED_REASON_CHARS] + expected_marker,
+                ("x" * 7940) + "\n[text truncated; showing first 7940 characters]",
+                ("x" * 3995) + "\n[text truncated; showing first 3995 characters]",
+                ("y" * lit_fill) + literal_unterm + "\n[text truncated; showing first 7990 characters]",
+                ("z" * 10) + literal_unterm,
+            ],
+        )
+        self.assertEqual(r8_reloaded[3].count("[text truncated;"), 1)
+        self.assertNotIn("[text truncated;", r8_reloaded[4])
+
+        # 5. Adversarial 4,301+ digit, leading-zero, and fullwidth Unicode-digit markers never crash
+        #    int_max_str_digits and are bounded + canonicalized; short quoted markers stay verbatim.
+        adv_root = self.root / "dynamic-adversarial-markers"
+        adv_root.mkdir(mode=0o700)
+        huge_digits_short = "x\n[text truncated; showing first " + ("9" * 4301) + " characters]"
+        huge_digits_long = ("x" * 4000) + "\n[text truncated; showing first " + ("9" * 4301) + " characters]"
+        leading_zero_forged = ("a" * MAX_DEFERRED_REASON_CHARS) + "\n[text truncated; showing first " + ("0" * 4295) + "8000 characters]"
+        fullwidth_forged = ("b" * MAX_DEFERRED_REASON_CHARS) + "\n[text truncated; showing first " + ("０" * 4295) + "８０００ characters]"
+        short_quoted = "Hook quoted error:\n[text truncated; showing first 500 characters]"
+
+        with IdentityStore(adv_root) as store:
+            store.defer(
+                self.basic[0],
+                [huge_digits_short, huge_digits_long, leading_zero_forged, fullwidth_forged, short_quoted],
+            )
+        with IdentityStore(adv_root) as store:
+            adv_reloaded = store.deferred(self.basic[0])
+
+        self.assertEqual(len(adv_reloaded), 5)
+        self.assertEqual(adv_reloaded[0], huge_digits_short)
+        self.assertEqual(adv_reloaded[1], huge_digits_long[:MAX_DEFERRED_REASON_CHARS] + expected_marker)
+        self.assertEqual(adv_reloaded[2], ("a" * MAX_DEFERRED_REASON_CHARS) + expected_marker)
+        self.assertEqual(adv_reloaded[3], ("b" * MAX_DEFERRED_REASON_CHARS) + expected_marker)
+        self.assertEqual(adv_reloaded[4], short_quoted)
+
+        # 6. Full G-63 escape-parser parity: unterminated OSC/CSI/DCS/bare ESC drop remainder with marker;
+        #    terminated DCS/APC/PM/SOS drop escape payloads cleanly.
+        esc_root = self.root / "g63-escapes"
+        esc_root.mkdir(mode=0o700)
+        marker_unterm = "[unterminated control sequence dropped]"
+        escape_inputs = [
+            "pre\x1b]0;spoofed title",
+            "pre2\x1b[31",
+            "\x1bP1$rpayload\x1b\\ok_dcs",
+            "\x1b_apc_payload\x1b\\ok_apc",
+            "\x1b^pm_payload\x1b\\ok_pm",
+            "\x1bXsos_payload\x1b\\ok_sos",
+            "tail\x1bP1$rpayload",
+            "bare\x1b",
+        ]
+        with IdentityStore(esc_root) as store:
+            store.defer(self.basic[0], escape_inputs)
+        with IdentityStore(esc_root) as store:
+            esc_reloaded = store.deferred(self.basic[0])
+        self.assertEqual(
+            esc_reloaded,
+            [
+                f"pre{marker_unterm}",
+                f"pre2{marker_unterm}",
+                "ok_dcs",
+                "ok_apc",
+                "ok_pm",
+                "ok_sos",
+                f"tail{marker_unterm}",
+                f"bare{marker_unterm}",
+            ],
+        )
+        joined = "\n".join(esc_reloaded)
+        for leaked in ("]0;spoofed title", "[31", "P1$rpayload", "apc_payload", "pm_payload", "sos_payload", "\x1b"):
+            self.assertNotIn(leaked, joined)
+
+    def test_deferred_refusal_json_byte_budget_survives_escaped_ascii_unicode_emoji_and_full_agents(self) -> None:
+        self.assertEqual(MAX_STATE_BYTES, 256 * 1024)
+        self.assertEqual(MAX_DEFERRED_JSON_BYTES, 64 * 1024)
+
+        # 1. 16x8,000 heavily JSON-escaped ASCII ('"', '\\', '\n') + 64 persisted agents
+        #    + subsequent PreToolUse(Agent) resolve() + consume_deferred().
+        ascii_root = self.root / "budget-ascii"
+        ascii_root.mkdir(mode=0o700)
+        start = copy.deepcopy(self.parallel[0])
+        start["profile"] = "pact-orchestrator"
+        with IdentityStore(ascii_root) as store:
+            self.assertEqual(store.resolve(start).actor["role"], "lead")
+            for idx in range(64):
+                spawn = copy.deepcopy(self.parallel[3])
+                spawn["tool_call_id"] = f"call_agent_{idx:02d}"
+                spawn["tool_input"] = {
+                    "subagent_type": "pact-security-engineer",
+                    "description": f"Run {idx}",
+                    "prompt": f"PACT_BOARD_MEMBER=security-reviewer-{idx:02d}\nCheck {idx}",
+                }
+                result = copy.deepcopy(self.parallel[21])
+                result["tool_call_id"] = spawn["tool_call_id"]
+                result["tool_input"] = copy.deepcopy(spawn["tool_input"])
+                result["tool_output"] = result["tool_output"].replace("agent-1", f"agent-{idx:02d}")
+                self.assertIsNone(store.resolve(spawn).issue)
+                self.assertIsNone(store.resolve(result).issue)
+
+            escaped_reasons = [
+                f"{idx:02d}" + ('"\\\n' * ((MAX_DEFERRED_REASON_CHARS - 2) // 3))
+                for idx in range(16)
+            ]
+            store.defer(start, escaped_reasons)
+            stored = store.deferred(start)
+            self.assertGreaterEqual(len(stored), 1)
+            self.assertLessEqual(len(dumps(stored, maximum=MAX_STATE_BYTES)), MAX_DEFERRED_JSON_BYTES)
+            self.assertEqual(stored[-1], escaped_reasons[-1].strip()[:MAX_DEFERRED_REASON_CHARS])
+
+            state_files = list((ascii_root / "pact-harness" / "kimi-code" / "sessions").glob("*.json"))
+            self.assertEqual(len(state_files), 1)
+            self.assertLessEqual(state_files[0].stat().st_size, MAX_STATE_BYTES)
+
+            # Subsequent PreToolUse(Agent) resolve must succeed without hitting MAX_STATE_BYTES.
+            next_spawn = copy.deepcopy(self.parallel[3])
+            next_spawn["tool_call_id"] = "call_after_budget"
+            next_spawn["tool_input"] = {
+                "subagent_type": "pact-backend-coder",
+                "description": "Spawn after deferred budget",
+                "prompt": "PACT_BOARD_MEMBER=coder-1\nProceed",
+            }
+            decision = store.resolve(next_spawn)
+            self.assertIsNone(decision.issue)
+            self.assertEqual(decision.actor["role"], "lead")
+            store.consume_deferred(start)
+            self.assertEqual(store.deferred(start), [])
+
+        # 2. 6x8,000 BMP Unicode (em-dash / CJK: 6x JSON expansion under ensure_ascii=True).
+        bmp_root = self.root / "budget-bmp"
+        bmp_root.mkdir(mode=0o700)
+        bmp_reasons = [
+            f"{idx:02d}" + (("—" if idx % 2 == 0 else "中") * (MAX_DEFERRED_REASON_CHARS - 2))
+            for idx in range(6)
+        ]
+        with IdentityStore(bmp_root) as store:
+            store.defer(self.basic[0], bmp_reasons)
+            reloaded_bmp = store.deferred(self.basic[0])
+        self.assertGreaterEqual(len(reloaded_bmp), 1)
+        self.assertEqual(reloaded_bmp[-1], bmp_reasons[-1])
+        self.assertLessEqual(len(dumps(reloaded_bmp, maximum=MAX_STATE_BYTES)), MAX_DEFERRED_JSON_BYTES)
+
+        # 3. 3x8,000 emoji (🛡️: 2 code points per emoji, heavy JSON escaping).
+        emoji_root = self.root / "budget-emoji"
+        emoji_root.mkdir(mode=0o700)
+        emoji_reasons = [f"{idx:02d}" + ("🛡️" * 4000) for idx in range(3)]
+        with IdentityStore(emoji_root) as store:
+            store.defer(self.basic[0], emoji_reasons)
+            reloaded_emoji = store.deferred(self.basic[0])
+        self.assertEqual(len(reloaded_emoji), 1)
+        self.assertTrue(reloaded_emoji[0].startswith("02🛡️"))
+        self.assertLessEqual(len(reloaded_emoji[0]), MAX_DEFERRED_REASON_CHARS)
+        self.assertLessEqual(len(dumps(reloaded_emoji, maximum=MAX_STATE_BYTES)), MAX_DEFERRED_JSON_BYTES)
+        reloaded_emoji[0].encode("utf-8")
+
+    def test_pre_upgrade_oversized_deferred_state_is_trimmed_on_load_and_resolve(self) -> None:
+        from pact_kimi.identity import _json_byte_length, _validate_state
+
+        # 1. Valid pre-upgrade state file holding 16 legacy CJK entries (>90 KiB JSON > 64 KiB budget,
+        #    total file < 256 KiB) is FIFO-trimmed on load/resolve without calling defer().
+        legacy_root = self.root / "legacy-cjk-budget"
+        legacy_root.mkdir(mode=0o700)
+        start = copy.deepcopy(self.parallel[0])
+        start["profile"] = "pact-orchestrator"
+        with IdentityStore(legacy_root) as store:
+            store.resolve(start)
+        sessions = legacy_root / "pact-harness" / "kimi-code" / "sessions"
+        state_files = list(sessions.glob("*.json"))
+        self.assertEqual(len(state_files), 1)
+        state_path = state_files[0]
+
+        legacy_entries = [f"{idx:02d}:" + ("\u4e2d" * 1000) for idx in range(16)]
+        self.assertGreater(_json_byte_length(legacy_entries), 90 * 1024)
+        raw = json.loads(state_path.read_text())
+        raw["deferred"] = legacy_entries
+        raw_bytes = dumps(raw, maximum=MAX_STATE_BYTES)
+        self.assertLessEqual(len(raw_bytes), MAX_STATE_BYTES)
+        state_path.write_bytes(raw_bytes)
+        state_path.chmod(0o600)
+
+        spawn = copy.deepcopy(self.parallel[3])
+        spawn["tool_call_id"] = "call_legacy_resolve_1"
+        with IdentityStore(legacy_root) as store:
+            decision = store.resolve(spawn)
+            self.assertIsNone(decision.issue)
+            self.assertEqual(decision.actor["role"], "lead")
+            trimmed = store.deferred(start)
+
+        self.assertGreaterEqual(len(trimmed), 1)
+        self.assertLess(len(trimmed), len(legacy_entries))
+        self.assertEqual(trimmed[-1], legacy_entries[-1])
+        self.assertEqual(trimmed, legacy_entries[-len(trimmed) :])
+        self.assertLessEqual(_json_byte_length(trimmed), MAX_DEFERRED_JSON_BYTES)
+
+        persisted = json.loads(state_path.read_text())
+        _validate_state(persisted)
+        self.assertEqual(persisted["deferred"], trimmed)
+        self.assertLessEqual(_json_byte_length(persisted["deferred"]), MAX_DEFERRED_JSON_BYTES)
+
+        # 2. Single oversized pre-upgrade astral-emoji entry (6,000 chars <= 8,000, ~72 KiB JSON > 64 KiB)
+        #    is shrunk via _fit_deferred_item with an accurate dynamic marker on load/resolve.
+        emoji_legacy_root = self.root / "legacy-single-emoji-budget"
+        emoji_legacy_root.mkdir(mode=0o700)
+        with IdentityStore(emoji_legacy_root) as store:
+            store.resolve(start)
+        emoji_state_path = next((emoji_legacy_root / "pact-harness" / "kimi-code" / "sessions").glob("*.json"))
+        oversized_single = "\U0001f600" * 6000
+        self.assertGreater(_json_byte_length([oversized_single]), MAX_DEFERRED_JSON_BYTES)
+        raw_single = json.loads(emoji_state_path.read_text())
+        raw_single["deferred"] = [oversized_single]
+        raw_single_bytes = dumps(raw_single, maximum=MAX_STATE_BYTES)
+        self.assertLessEqual(len(raw_single_bytes), MAX_STATE_BYTES)
+        emoji_state_path.write_bytes(raw_single_bytes)
+        emoji_state_path.chmod(0o600)
+
+        spawn_single = copy.deepcopy(self.parallel[3])
+        spawn_single["tool_call_id"] = "call_legacy_resolve_2"
+        with IdentityStore(emoji_legacy_root) as store:
+            decision_single = store.resolve(spawn_single)
+            self.assertIsNone(decision_single.issue)
+            trimmed_single = store.deferred(start)
+
+        self.assertEqual(len(trimmed_single), 1)
+        self.assertLessEqual(_json_byte_length(trimmed_single), MAX_DEFERRED_JSON_BYTES)
+        head, sep, tail = trimmed_single[0].partition("\n[text truncated; showing first ")
+        self.assertEqual(sep, "\n[text truncated; showing first ")
+        self.assertEqual(tail, f"{len(head)} characters]")
+        self.assertEqual(head, "\U0001f600" * len(head))
+        self.assertLess(len(head), 6000)
+
+        persisted_single = json.loads(emoji_state_path.read_text())
+        _validate_state(persisted_single)
+        self.assertEqual(persisted_single["deferred"], trimmed_single)
+        self.assertLessEqual(_json_byte_length(persisted_single["deferred"]), MAX_DEFERRED_JSON_BYTES)
+
+    def test_control_only_deferred_refusals_fail_closed_while_blank_inputs_stay_ignored(self) -> None:
+        from pact_kimi.identity import (
+            _fit_deferred_item,
+            _trim_deferred_to_budget,
+            _valid_deferred_item,
+        )
+        from pact_kimi.render import DEFAULT_REFUSAL_REASON, format_truncation_marker
+
+        zero_marker = format_truncation_marker(0)
+        self.assertTrue(_valid_deferred_item(zero_marker))
+        self.assertTrue(_valid_deferred_item(DEFAULT_REFUSAL_REASON))
+        self.assertEqual(_fit_deferred_item(zero_marker, MAX_DEFERRED_JSON_BYTES), zero_marker)
+        self.assertEqual(
+            _fit_deferred_item(DEFAULT_REFUSAL_REASON, MAX_DEFERRED_JSON_BYTES),
+            DEFAULT_REFUSAL_REASON,
+        )
+        self.assertEqual(
+            _trim_deferred_to_budget([zero_marker, DEFAULT_REFUSAL_REASON]),
+            [zero_marker, DEFAULT_REFUSAL_REASON],
+        )
+
+        # 1. Control-only truncated reason (as emitted when runtime/decode.py preserves \u200e/\u200f)
+        #    persists format_truncation_marker(0) instead of being dropped.
+        trunc_root = self.root / "r20-b1-control-trunc"
+        trunc_root.mkdir(mode=0o700)
+        lrm_4000_marker = ("\u200e" * 4000) + "\n[text truncated; showing first 4000 characters]"
+        with IdentityStore(trunc_root) as store:
+            store.defer(self.basic[0], [lrm_4000_marker])
+        with IdentityStore(trunc_root) as store:
+            self.assertEqual(store.deferred(self.basic[0]), [zero_marker])
+
+        # 2. Bare \u200e\u200f and terminated ANSI \x1b[31m\x1b[0m persist DEFAULT_REFUSAL_REASON.
+        bare_root = self.root / "r20-b1-control-bare"
+        bare_root.mkdir(mode=0o700)
+        with IdentityStore(bare_root) as store:
+            store.defer(self.basic[0], ["\u200e\u200f", "\x1b[31m\x1b[0m"])
+        with IdentityStore(bare_root) as store:
+            self.assertEqual(store.deferred(self.basic[0]), [DEFAULT_REFUSAL_REASON])
+
+        # 3. Genuinely empty or ASCII space/tab/newline inputs stay ignored, while C0/C1
+        #    Unicode-whitespace controls stripped by G-63 fail closed to DEFAULT_REFUSAL_REASON.
+        blank_root = self.root / "r20-b1-blank"
+        blank_root.mkdir(mode=0o700)
+        with IdentityStore(blank_root) as store:
+            store.defer(self.basic[0], ["", "  \t\n "])
+            self.assertEqual(store.deferred(self.basic[0]), [])
+
+        for idx, ctrl_ws in enumerate(("\x1c\x1d\x1e\x1f", "\x85", "\x0b", "\x0c", "\r")):
+            ctrl_ws_root = self.root / f"r21-n1-ctrl-ws-{idx}"
+            ctrl_ws_root.mkdir(mode=0o700)
+            with IdentityStore(ctrl_ws_root) as store:
+                store.defer(self.basic[0], [ctrl_ws])
+            with IdentityStore(ctrl_ws_root) as store:
+                self.assertEqual(store.deferred(self.basic[0]), [DEFAULT_REFUSAL_REASON], repr(ctrl_ws))
+
+        # 4. Pre-upgrade state file carrying raw ["\u200e\u200f"] loads cleanly without error.
+        legacy_ctrl_root = self.root / "r20-b1-legacy-ctrl"
+        legacy_ctrl_root.mkdir(mode=0o700)
+        with IdentityStore(legacy_ctrl_root) as store:
+            store.resolve(self.basic[0])
+        legacy_state = next((legacy_ctrl_root / "pact-harness" / "kimi-code" / "sessions").glob("*.json"))
+        raw = json.loads(legacy_state.read_text())
+        raw["deferred"] = ["\u200e\u200f"]
+        legacy_state.write_text(json.dumps(raw))
+        legacy_state.chmod(0o600)
+        with IdentityStore(legacy_ctrl_root) as store:
+            self.assertEqual(store.deferred(self.basic[0]), ["\u200e\u200f"])
 
     def test_state_root_and_ancestor_symlinks_are_refused(self) -> None:
         outside = Path(self.temporary.name) / "outside"

@@ -1091,6 +1091,9 @@ test('the persona carries the DSH naming map for PACT prose', () => {
   assert.match(text, /pact_agent/);
   assert.match(text, /pact-<name>/);
   assert.match(text, /pact_task_metadata/);
+  assert.match(text, /no `run_in_background` parameter/);
+  assert.match(text, /omit `run_in_background` on DSH/);
+  assert.match(text, /additionalProperties: false/);
 });
 
 test('a missing system prompt service is reported, not thrown', () => {

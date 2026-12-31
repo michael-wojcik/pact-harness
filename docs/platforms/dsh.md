@@ -373,6 +373,25 @@ omit the prefix or list the directory. They also record that DSH `grep` is
 lines for the anchored pattern are counted instead. Upstream skill, persona
 and protocol prose stays unmodified; the DSH notes supply the host spelling.
 
+**PACT v4.9.12 absorption notes.** `runtime/decode.py` raises
+`DENY_REASON_MAX_CHARS = 8000` (inherited automatically by DSH `decidePre`
+while `ADVISORY_TEXT_MAX_CHARS = 4000` stays unchanged), so `v4.9.12`
+`wait_filler_gate` Tier-3 lead denials (measured up to `4,806` chars) pass
+through untruncated. `pact_agent` keeps its fail-closed schema
+(`additionalProperties: false`, `{subagent_type, prompt, name, description}`,
+no `run_in_background` property), paired with a runtime plain-object and
+sanitized/bounded unknown-parameter guard in `pact_agent.execute()`, and
+`_PLATFORM_NOTES["dsh"]` remains byte-exact unchanged; `DSH_NAMING_NOTES` in
+`adapters/dsh/index.js` instructs models to omit `run_in_background` per
+upstream's spawn-flag schema rule.
+`v4.9.12` `task_lifecycle_gate._wait_arm_advisory` (`4,174` chars) passes
+through DSH `PostToolUse` (`injectionsOf` path under `CONTEXT_MAX_CHARS = 8000`)
+untruncated. All 9 upstream hook files in `tools/parity_evidence/boundaries.py`
+(`PINNED_EXPECTED_SHA256`) are verified `0/9` changed (byte-identical from
+`v4.9.9` to `v4.9.12`); the opt-in macOS real-host boundary lane
+(`python/evidence/test_real_host_boundaries.py`) was not re-run on this Linux
+host.
+
 Historical Round-20 record, superseded by Round-21 and later rounds and retained for provenance only: at
 that earlier freeze Round-20 corrected two further landed product seams with no
 installed-host patch and no gate verdict or promotion change. For project-memory
@@ -1532,7 +1551,7 @@ throwaway DSH install (G-61 historical evidence), covering stop/wake,
 pause/resume/refresh, host transitions (G-41: release/reassign and the declared
 frame omission), worktrees, agent memory, doctor and live isolation, with a
 completeness guard and an abort seam. That recorded result is historical: it is
-not a fresh lane run on the current pinned v4.9.9 tree, and this document makes
+not a fresh lane run on the current pinned v4.9.12 tree, and this document makes
 no current green-run claim. Declared residuals: **G-51** (headless SessionEnd delivery at-most-once; a lost end is synthesized at the next adoption) and **G-69** (when an adopted lead session's journal last lifecycle event is a close, the bridge synthesizes the missing start -- source=adopted, synthesized=true -- so the anchor stream is complete only from that adoption forward; historical journals stay incomplete, and the synthesized start also flips the vendor liveness predicate so realign/resume-census consumers treat the session as live until G-51 reconciles the lost end, a fail-safe direction).
 
 ## Warm worker and plugin-tree identity

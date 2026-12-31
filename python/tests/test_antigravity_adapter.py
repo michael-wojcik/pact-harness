@@ -121,7 +121,12 @@ from pact_harness.contract import (
 )
 from pact_harness.playbook.compile import compile_playbook
 from pact_harness.playbook.prose_declarations import declarations_for
-from pact_harness.runtime.decode import CONTEXT_MAX_CHARS, SYSTEM_MESSAGE_MAX_CHARS
+from pact_harness.runtime.decode import (
+    CONTEXT_MAX_CHARS,
+    DENY_REASON_MAX_CHARS,
+    DIRECTIVE_TRUNCATION_MARKER,
+    SYSTEM_MESSAGE_MAX_CHARS,
+)
 from pact_harness.runtime.env import build_hook_env
 from pact_harness.runtime.warm import (
     RESPONSE_GRACE_S,
@@ -342,7 +347,7 @@ def test_playbook_compile_antigravity_zero_warnings() -> None:
     assert "ToolSearch" in playbook.platform_notes
     assert "Tier T2" in playbook.platform_notes
     by_pattern = {d.pattern: d.expected_count for d in declarations_for("antigravity")}
-    assert by_pattern == {"ToolSearch": 15, "python3": 135}
+    assert by_pattern == {"ToolSearch": 16, "python3": 135}
 
 
 def test_legacy_stdin_and_hook_env_match_abi_spec(tmp_path: Path) -> None:
@@ -12195,6 +12200,197 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
     for leaked in secrets:
         assert leaked not in err_text, f"secret leaked in stderr: {leaked}"
     assert "[REDACTED]" in err_text
+
+    # Strictly O(N) atomic/possessive _ASSIGNMENT_REDACTION_RE regressions:
+    # 1. Arbitrarily long secret key names (no key-length bypass).
+    long_prefix_key = ("x" * 65) + "_password"
+    long_suffix_key = "password_" + ("x" * 65)
+    long_secret_key = ("x" * 200) + "_secret"
+    for long_case, kept_tail in (
+        (f"{long_prefix_key}=TopSecretValue123 normal_key=keep_me", "normal_key=keep_me"),
+        (f"{long_suffix_key}=TopSecretValue123 timeout=30", "timeout=30"),
+        (f"{long_secret_key}: TopSecretValue123 normal_key=keep_me", "normal_key=keep_me"),
+    ):
+        redacted_long = bridge_mod._redact_secrets(long_case)
+        assert "TopSecretValue123" not in redacted_long, (long_case, redacted_long)
+        assert "[REDACTED]" in redacted_long, (long_case, redacted_long)
+        assert kept_tail in redacted_long, (long_case, redacted_long)
+        assert bridge_mod._redact_secrets(redacted_long) == redacted_long
+
+    # 2. Parenthesized, quoted, escaped-quote, concatenated-quote, and unclosed-quote values.
+    for raw_case, expected_out in (
+        ("password=(REAL_SECRET_123)", "password=[REDACTED])"),
+        ('password=("REAL_SECRET_123")', "password=[REDACTED])"),
+        ("api_key: (REAL_SECRET_123)", "api_key:[REDACTED])"),
+        ("password='my secret pass' next=ok", "password=[REDACTED] next=ok"),
+        ('password="my secret pass" next=ok', "password=[REDACTED] next=ok"),
+        ('password="unclosed\nnext', "password=[REDACTED]\nnext"),
+        ('password="unclosed\rnext', "password=[REDACTED]\rnext"),
+        ('password="unclosed', "password=[REDACTED]"),
+        ('password="foo\\"bar" next=ok', "password=[REDACTED] next=ok"),
+        ("password='foo\\'bar' next=ok", "password=[REDACTED] next=ok"),
+        ('password="foo\\\\" next=ok', "password=[REDACTED] next=ok"),
+        ('password="foo\\\\\\"" next=ok', "password=[REDACTED] next=ok"),
+        ('password="foo\\', "password=[REDACTED]"),
+        ('password="foo\\\nnext', "password=[REDACTED]\nnext"),
+        ('password="foo\\\rnext', "password=[REDACTED]\rnext"),
+        ('password="a"b next=ok', "password=[REDACTED] next=ok"),
+        ('password="part1"\'part2\' next=ok', "password=[REDACTED] next=ok"),
+        ('password="ghp_12345678901234567890"tail next=ok', "password=[REDACTED] next=ok"),
+        ('password="secret", next=ok', "password=[REDACTED], next=ok"),
+        ('(password="secret")', "(password=[REDACTED])"),
+        ('[password="secret"]', "[password=[REDACTED]]"),
+        ('password=("my secret pass")', "password=[REDACTED])"),
+        ("password=('my secret pass')", "password=[REDACTED])"),
+        ('password=("foo\\"bar baz")', "password=[REDACTED])"),
+        ('password=prefix"my secret pass" next=ok', "password=[REDACTED] next=ok"),
+        ('password=prefix"my \\"secret\\" pass"tail next=ok', "password=[REDACTED] next=ok"),
+        ('password=(("my secret pass"))', "password=[REDACTED]))"),
+        ("password=(('my secret pass'))", "password=[REDACTED]))"),
+        ("password=((('Bearer mySecretToken12345 extra')))", "password=[REDACTED])))"),
+        ("password=(('foo\\'bar baz'))", "password=[REDACTED]))"),
+        ("token: don't skip the gate", "token:[REDACTED] skip the gate"),
+    ):
+        out_case = bridge_mod._redact_secrets(raw_case)
+        assert out_case == expected_out, (raw_case, out_case, expected_out)
+        assert bridge_mod._redact_secrets(out_case) == out_case
+
+    # 3. Pass-2 idempotency on direct and live double-redaction paths.
+    for idem_raw, idem_expected in (
+        ("password=secret", "password=[REDACTED]"),
+        ("[password=secret]", "[password=[REDACTED]]"),
+        ("token=Bearer superSecretToken12345 next=ok", "token=[REDACTED] next=ok"),
+        ("password=[REDACTED]SecretTail next=ok", "password=[REDACTED] next=ok"),
+        ("token=pre-ghp_12345678901234567890-secretTail next=ok", "token=[REDACTED] next=ok"),
+        ("password=pre-AKIA1234567890ABCDEF-secretTail next=ok", "password=[REDACTED] next=ok"),
+        ("password=foo[REDACTED]secretTail next=ok", "password=[REDACTED] next=ok"),
+    ):
+        idem_out = bridge_mod._redact_secrets(idem_raw)
+        assert idem_out == idem_expected, (idem_raw, idem_out, idem_expected)
+        assert bridge_mod._redact_secrets(idem_out) == idem_out
+
+    enforced_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check", "wait_filler_gate"),
+        default_role="lead",
+        state_root=tmp_path / "state_enforced",
+    )
+    double_res = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            toolCall={"id": "t_dbl", "name": "run_command", "args": {"CommandLine": "sleep 5"}},
+        ),
+        enforced_cfg,
+        evaluator=lambda _ev: [
+            Directive.deny(
+                'Blocked request token=Bearer superSecretToken12345 password="SuperSecret123" action=run_pact_wait',
+                rule="wait_filler_gate",
+            ),
+            Directive.turn_stop("Stop filler loop.", gate="wait_filler_gate"),
+        ],
+    )
+    assert double_res["decision"] == "deny"
+    assert "superSecretToken12345" not in double_res["reason"]
+    assert "SuperSecret123" not in double_res["reason"]
+    assert "action=run_pact_wait" in double_res["reason"]
+    assert "Stop filler loop." in double_res["reason"]
+    assert bridge_mod._redact_secrets(double_res["reason"]) == double_res["reason"]
+
+    cli_err = io.StringIO()
+    cli_parser = bridge_mod._build_cli_parser(out_stream=io.StringIO(), err_stream=cli_err)
+    with pytest.raises(SystemExit):
+        cli_parser.parse_args(
+            ['--bogus=password=SuperSecret123 detail=keep-this-flag-error']
+        )
+    cli_err_text = cli_err.getvalue()
+    assert "SuperSecret123" not in cli_err_text
+    assert "detail=keep-this-flag-error" in cli_err_text
+    assert bridge_mod._redact_secrets(cli_err_text) == cli_err_text
+
+    # 4. Facade re-export compatibility and secret-only \1/\2 substitution contract.
+    from pact_harness.adapters import _antigravity_config as cfg_mod
+
+    assert bridge_mod._ASSIGNMENT_REDACTION_RE is cfg_mod._ASSIGNMENT_REDACTION_RE
+    assert (
+        bridge_mod._ASSIGNMENT_REDACTION_RE.sub(r"\1\2[REDACTED]", 'password="secret" timeout=30')
+        == "password=[REDACTED] timeout=30"
+    )
+    assert bridge_mod._ASSIGNMENT_REDACTION_RE.search("timeout=30") is None
+    assert bridge_mod._ASSIGNMENT_REDACTION_RE.search('{"ok": 1}') is None
+
+    # 5. Strictly O(N) linear-time behavior on 64,000-char adversarial payloads.
+    for pathological, expected_path in (
+        ("a" * 64000, None),
+        ("password" * 8000, None),
+        (("a" * 32000) + "password" + ("a" * 32000), None),
+        ("password" + (" " * 64000), None),
+        ("password=" + (" " * 64000), None),
+        (r'\"' * 32000, None),
+        (r"\\" * 32000, None),
+        ('"' * 32000, None),
+        ('cookie:"a"' * 6000, None),
+        ('authorization:"a"' * 3600, None),
+        (('authorization: "a"(' * 2000) + (")" * 2000), None),
+        ("password=\n," * 5800, None),
+        ("password=" + ("[" * 64000), "password=[REDACTED]"),
+        ("password=" + ("[REDACTED" * 7100), "password=[REDACTED]"),
+        ("password=" + ('"' * 32000), "password=[REDACTED]"),
+        ("password=" + (r'\"' * 32000), "password=[REDACTED]"),
+        ("password=" + (r"\\" * 32000), "password=[REDACTED]"),
+        ("password=(" + ("a" * 64000), "password=[REDACTED]"),
+        ("password=" + ("(" * 64000), "password=[REDACTED]"),
+        ("password=" + ("(" * 64000) + "a", "password=[REDACTED]"),
+        ("password=" + ("(" * 64000) + "'a", "password=[REDACTED]"),
+        ("password=p" + ('"' * 32000), "password=[REDACTED]"),
+        ("password=p" + (r'\"' * 32000), "password=[REDACTED]"),
+    ):
+        t0 = time.perf_counter()
+        out = bridge_mod._redact_secrets(pathological)
+        elapsed_s = time.perf_counter() - t0
+        assert elapsed_s < 1.0, f"non-linear redaction ({elapsed_s:.3f}s) on len={len(pathological)}"
+        assert out == (pathological if expected_path is None else expected_path)
+
+    # 6. R22-N1 + R23-S1 + R24-S1: Standalone hook shim parity, idempotency, and strictly O(N) timing.
+    from pact_harness.install import _antigravity_hook_shim as shim_mod
+
+    assert shim_mod._SECRET_REDACTION_PATTERNS[-1].pattern == cfg_mod._ASSIGNMENT_REDACTION_RE.pattern
+    for shim_raw, shim_expected in (
+        ("password=[REDACTED]", "password=[REDACTED]"),
+        ("token=Bearer superSecretToken12345 next=ok", "token=[REDACTED] next=ok"),
+        ('password="foo\\"bar" next=ok', "password=[REDACTED] next=ok"),
+        ('password="a"b next=ok', "password=[REDACTED] next=ok"),
+        ('password=("my secret pass")', "password=[REDACTED])"),
+        ("password=('my secret pass')", "password=[REDACTED])"),
+        ('password=("foo\\"bar baz")', "password=[REDACTED])"),
+        ('password=prefix"my secret pass" next=ok', "password=[REDACTED] next=ok"),
+        ('password=prefix"my \\"secret\\" pass"tail next=ok', "password=[REDACTED] next=ok"),
+        ('password=(("my secret pass"))', "password=[REDACTED]))"),
+        ("password=(('my secret pass'))", "password=[REDACTED]))"),
+        ("password=((('Bearer mySecretToken12345 extra')))", "password=[REDACTED])))"),
+        ("password=(('foo\\'bar baz'))", "password=[REDACTED]))"),
+        ("token: don't skip the gate", "token:[REDACTED] skip the gate"),
+        (f"{long_prefix_key}=TopSecret123 next=ok", f"{long_prefix_key}=[REDACTED] next=ok"),
+    ):
+        shim_out = shim_mod._sanitize_error_detail(RuntimeError(shim_raw))
+        assert shim_out == shim_expected, (shim_raw, shim_out, shim_expected)
+        assert shim_mod._sanitize_error_detail(RuntimeError(shim_out)) == shim_out
+
+    for shim_path in (
+        "a" * 64000,
+        "password=" + ("[" * 64000),
+        "password=" + (r'\"' * 32000),
+        "password=(" + ("a" * 64000),
+        "password=" + ("(" * 64000),
+        "password=" + ("(" * 64000) + "a",
+        "password=" + ("(" * 64000) + "'a",
+        "password=p" + ('"' * 32000),
+        "password=p" + (r'\"' * 32000),
+    ):
+        t0 = time.perf_counter()
+        shim_out = shim_mod._sanitize_error_detail(RuntimeError(shim_path))
+        elapsed_s = time.perf_counter() - t0
+        assert elapsed_s < 0.5, f"non-linear shim redaction ({elapsed_s:.3f}s) on len={len(shim_path)}"
+        assert shim_out == ("password=[REDACTED]" if shim_path.startswith("password=") else shim_path)
 
 
 def test_rem10_and_rem12_board_drain_payload_slug_terminate_unacked_and_shared_lock(
@@ -32926,3 +33122,133 @@ def test_roles_state_rejects_nonfinite_and_bool_until_updated_at_and_pinned_at(
     exist_doc = json.loads(r121_roles_file.read_text(encoding="utf-8"))
     assert exist_doc["sessions"]["child-r121-exist"]["projectDir"] == expected_valid_proj
     assert "\ufffd" not in r121_roles_file.read_text(encoding="utf-8")
+
+
+def test_v4912_wait_filler_gate_tier3_deny_and_turn_stop_untruncated(tmp_path: Path) -> None:
+    """C1 / D-01: Antigravity bridge inherits DENY_REASON_MAX_CHARS=8000 for live Tier-3 deny and deny+turn_stop."""
+    assert DENY_REASON_MAX_CHARS == 8000
+
+    harness_root = paths.find_harness_root()
+    assert harness_root is not None, "must run inside the harness checkout"
+    plugin_dir = paths.resolve_plugin_root(env={}, harness_root=harness_root)
+    assert plugin_dir is not None and plugin_dir.is_dir(), "vendored submodule must be checked out"
+    assert (plugin_dir / "hooks" / "wait_filler_gate.py").is_file()
+
+    conv_id = "49120001-1111-4111-8111-000000000001"
+    team = f"session-{conv_id[:8]}"
+    proj_dir = tmp_path / "proj-v4912-tier3"
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    state_root = tmp_path / "state-v4912-tier3"
+    cfg = BridgeConfig(
+        mode="enforce",
+        default_role="lead",
+        plugin_root=plugin_dir,
+        state_root=state_root,
+        python=sys.executable,
+        warm_worker=False,
+    )
+
+    tail_clauses = (
+        "schedule_wakeup",
+        "never delivery evidence",
+        "CronCreate",
+        "something only YOU can write",
+        "anything else (a user reply, a message)",
+        "a reply or message arrives as its own turn",
+    )
+
+    # 1. Unmocked real-seam pass: SessionStart + 3x PreToolUse(run_command, sleep 5)
+    #    through real handle_hook_payload -> evaluate_event -> vendored wait_filler_gate.py
+    #    -> decode_hook_output -> antigravity_bridge (NO evaluator stub).
+    ss_frame = _base_frame(
+        "SessionStart",
+        conversationId=conv_id,
+        rootConversationId=conv_id,
+        workspacePaths=[str(proj_dir)],
+        transcriptPath=str(proj_dir / "transcript.jsonl"),
+        cwd=str(proj_dir),
+    )
+    handle_hook_payload(ss_frame, cfg, stderr=io.StringIO())
+    # wait_identity requires the team's live task directory to emit the lead PACT-WAIT-OUTLET arm command.
+    (state_root / "tasks" / team).mkdir(parents=True, exist_ok=True)
+
+    res_live: dict[str, Any] = {}
+    for attempt in range(1, 4):
+        live_frame = _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            rootConversationId=conv_id,
+            workspacePaths=[str(proj_dir)],
+            transcriptPath=str(proj_dir / "transcript.jsonl"),
+            cwd=str(proj_dir),
+            toolCall={
+                "id": f"tc-v4912-{attempt}",
+                "name": "run_command",
+                "args": {"CommandLine": "sleep 5"},
+            },
+        )
+        res_live = handle_hook_payload(live_frame, cfg, stderr=io.StringIO())
+
+    assert set(res_live) == {"decision", "reason"}
+    assert res_live["decision"] == "deny"
+    rendered = res_live["reason"]
+    assert len(rendered) > 4000, f"expected live Tier-3 denial > 4000 chars, got {len(rendered)}"
+    assert len(rendered) < DENY_REASON_MAX_CHARS
+    assert "[text truncated;" not in rendered
+    assert "FILLER-LOCK:" in rendered
+    assert "PACT-WAIT-OUTLET:" in rendered
+    for clause in tail_clauses:
+        assert clause in rendered, f"missing tail clause {clause!r} in live unmocked deny"
+
+    frame = _base_frame(
+        "PreToolUse",
+        conversationId=conv_id,
+        rootConversationId=conv_id,
+        workspacePaths=[str(proj_dir)],
+        transcriptPath=str(proj_dir / "transcript.jsonl"),
+        cwd=str(proj_dir),
+        toolCall={"id": "tc-v4912-synth", "name": "run_command", "args": {"CommandLine": "sleep 5"}},
+    )
+
+    # 2. Combined enforced deny + enforced turn_stop appends guidance without truncating Tier-3 tail.
+    err_combo = io.StringIO()
+    stop_reason = "Repeated filler command denied; wait structurally for teammate deliverable."
+    res_combo = handle_hook_payload(
+        frame,
+        cfg,
+        evaluator=lambda _ev: (
+            Directive.deny(rendered, rule="wait_filler_gate"),
+            Directive.turn_stop(stop_reason, gate="wait_filler_gate"),
+        ),
+        stderr=err_combo,
+    )
+    assert set(res_combo) == {"decision", "reason"}
+    assert res_combo["decision"] == "deny"
+    assert "[text truncated;" not in res_combo["reason"]
+    assert rendered in res_combo["reason"]
+    assert f"Turn stop requested by wait_filler_gate: {stop_reason}" in res_combo["reason"]
+    for clause in tail_clauses:
+        assert clause in res_combo["reason"], f"missing tail clause {clause!r} in deny+turn_stop"
+
+    # 3. Exact cap boundary (8,000 chars) passes untruncated; over-cap (8,001 chars) head-truncates cleanly.
+    exact_reason = "E" * DENY_REASON_MAX_CHARS
+    res_exact = handle_hook_payload(
+        frame,
+        cfg,
+        evaluator=lambda _ev: (Directive.deny(exact_reason, rule="wait_filler_gate"),),
+        stderr=io.StringIO(),
+    )
+    assert res_exact["decision"] == "deny"
+    assert res_exact["reason"] == exact_reason
+    assert "[text truncated;" not in res_exact["reason"]
+
+    over_reason = "T" * (DENY_REASON_MAX_CHARS + 1)
+    res_over = handle_hook_payload(
+        frame,
+        cfg,
+        evaluator=lambda _ev: (Directive.deny(over_reason, rule="wait_filler_gate"),),
+        stderr=io.StringIO(),
+    )
+    assert res_over["decision"] == "deny"
+    assert res_over["reason"].startswith("T" * DENY_REASON_MAX_CHARS)
+    assert DIRECTIVE_TRUNCATION_MARKER.format(bound=DENY_REASON_MAX_CHARS) in res_over["reason"]

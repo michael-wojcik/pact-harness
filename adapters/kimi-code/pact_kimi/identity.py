@@ -12,6 +12,24 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .jsonutil import JsonError, dumps, loads, object_value, string
+from .render import (
+    DEFAULT_REFUSAL_REASON,
+    TRUNCATION_MARKER_RE,
+    format_truncation_marker,
+    strip_and_refresh_truncation_marker,
+)
+
+
+# Parity with runtime/decode.py::DENY_REASON_MAX_CHARS and render.MAX_REFUSAL_CHARS
+# (v4.9.12 wait_filler_gate Tier-3 lead max: 4,806 chars).
+MAX_DEFERRED_REASON_CHARS = 8000
+
+# Serialized session state byte ceiling and deferred-list JSON budget.
+# Capping deferred at 64 KiB inside MAX_STATE_BYTES leaves >=192 KiB of headroom
+# for normal agents (<=64), pending (<=16), active, and last_finished state
+# under ensure_ascii=True.
+MAX_STATE_BYTES = 256 * 1024
+MAX_DEFERRED_JSON_BYTES = 64 * 1024
 
 
 class IdentityError(ValueError):
@@ -60,12 +78,17 @@ class IdentityStore:
             string(native.get("cwd"), "cwd"),
         )
         with self._locked(key, deadline) as state:
-            deferred = state["deferred"]
+            deferred = list(state["deferred"])
             for reason in reasons:
-                clean = reason.strip()
-                if clean and clean not in deferred:
-                    deferred.append(clean[:4000])
-            state["deferred"] = deferred[-16:]
+                bounded = _bound_deferred_reason(reason)
+                if not bounded:
+                    continue
+                bounded = _fit_deferred_item(bounded, MAX_DEFERRED_JSON_BYTES)
+                if not bounded or bounded in deferred:
+                    continue
+                deferred.append(bounded)
+                deferred = _trim_deferred_to_budget(deferred)
+            state["deferred"] = _trim_deferred_to_budget(deferred)
 
     def deferred(self, native: Mapping[str, Any], *, deadline: float | None = None) -> list[str]:
         key = self._key(
@@ -461,27 +484,30 @@ class _LockedState:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
                 raise IdentityError("identity state is not a private regular file")
-            if info.st_size > 256 * 1024:
+            if info.st_size > MAX_STATE_BYTES:
                 raise IdentityError("identity state exceeds its size bound")
             data = b""
-            while len(data) <= 256 * 1024:
+            while len(data) <= MAX_STATE_BYTES:
                 chunk = os.read(fd, 65536)
                 if not chunk:
                     break
                 data += chunk
-            if len(data) > 256 * 1024:
+            if len(data) > MAX_STATE_BYTES:
                 raise IdentityError("identity state exceeds its size bound")
         finally:
             os.close(fd)
         try:
-            value = object_value(loads(data, maximum=256 * 1024), "identity state")
+            value = object_value(loads(data, maximum=MAX_STATE_BYTES), "identity state")
             _validate_state(value)
+            value["deferred"] = _trim_deferred_to_budget(value["deferred"])
             return value
         except (JsonError, ValueError) as exc:
             raise IdentityError(f"invalid identity state: {exc}") from exc
 
     def _write(self, state: Mapping[str, Any]) -> None:
-        data = dumps(state, maximum=256 * 1024)
+        payload = dict(state)
+        payload["deferred"] = _trim_deferred_to_budget(list(state["deferred"]))
+        data = dumps(payload, maximum=MAX_STATE_BYTES)
         temporary = f"{self.key}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         fd = os.open(temporary, flags, 0o600, dir_fd=self.directory_fd)
@@ -555,7 +581,7 @@ def _validate_state(value: dict[str, Any]) -> None:
     if (
         not isinstance(value["deferred"], list)
         or len(value["deferred"]) > 16
-        or any(not isinstance(item, str) or len(item) > 4000 for item in value["deferred"])
+        or any(not _valid_deferred_item(item) for item in value["deferred"])
     ):
         raise ValueError("deferred refusal list is invalid")
 
@@ -596,6 +622,82 @@ def _agent_id_from_result(output: Any) -> str | None:
         return None
     match = re.search(r"(?m)^agent_id: ([A-Za-z0-9_-]{1,64})$", output)
     return match.group(1) if match else None
+
+
+def _split_truncation_marker(value: str) -> tuple[str, int | None]:
+    match = TRUNCATION_MARKER_RE.search(value)
+    if match is None:
+        return value, None
+    return value[: match.start()], int(match.group(1))
+
+
+def _valid_deferred_item(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    if len(value) <= MAX_DEFERRED_REASON_CHARS:
+        return True
+    head, marker_count = _split_truncation_marker(value)
+    return marker_count is not None and len(head) <= MAX_DEFERRED_REASON_CHARS and marker_count == len(head)
+
+
+def _bound_deferred_reason(reason: str) -> str:
+    if not reason.strip(" \t\n"):
+        return ""
+    body, has_marker = strip_and_refresh_truncation_marker(reason, strip_whitespace=True)
+    if not body:
+        return format_truncation_marker(0) if has_marker else DEFAULT_REFUSAL_REASON
+    if has_marker:
+        trimmed = body[:MAX_DEFERRED_REASON_CHARS]
+        return f"{trimmed}{format_truncation_marker(len(trimmed))}"
+    if len(body) <= MAX_DEFERRED_REASON_CHARS:
+        return body
+    trimmed = body[:MAX_DEFERRED_REASON_CHARS]
+    return f"{trimmed}{format_truncation_marker(len(trimmed))}"
+
+
+def _json_byte_length(value: Any) -> int:
+    # Measure serialized UTF-8/ASCII JSON length with headroom above MAX_STATE_BYTES
+    # so pre-eviction measurement never raises on an oversized transient list;
+    # _LockedState._write still enforces maximum=MAX_STATE_BYTES strictly.
+    return len(dumps(value, maximum=MAX_STATE_BYTES * 8))
+
+
+def _fit_deferred_item(value: str, max_json_bytes: int) -> str:
+    if _json_byte_length([value]) <= max_json_bytes:
+        return value
+    head, marker_count = _split_truncation_marker(value)
+    body = head if marker_count is not None and marker_count == len(head) else value
+    if _json_byte_length([format_truncation_marker(0)]) > max_json_bytes:
+        # Artificially tiny byte budget: fall back to bare head without marker.
+        low = 0
+        high = len(body)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if _json_byte_length([body[:mid]]) <= max_json_bytes:
+                low = mid
+            else:
+                high = mid - 1
+        return body[:low]
+    low = 0
+    high = len(body)
+    while low < high:
+        mid = (low + high + 1) // 2
+        candidate = f"{body[:mid]}{format_truncation_marker(mid)}"
+        if _json_byte_length([candidate]) <= max_json_bytes:
+            low = mid
+        else:
+            high = mid - 1
+    return f"{body[:low]}{format_truncation_marker(low)}"
+
+
+def _trim_deferred_to_budget(items: list[str]) -> list[str]:
+    deferred = [item for item in items if item][-16:]
+    while len(deferred) > 1 and _json_byte_length(deferred) > MAX_DEFERRED_JSON_BYTES:
+        deferred.pop(0)
+    if len(deferred) == 1 and _json_byte_length(deferred) > MAX_DEFERRED_JSON_BYTES:
+        fitted = _fit_deferred_item(deferred[0], MAX_DEFERRED_JSON_BYTES)
+        deferred = [fitted] if fitted else []
+    return deferred
 
 
 def _digest(value: str) -> str:

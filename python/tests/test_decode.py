@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import ast
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
+from pact_harness import paths
 from pact_harness.contract import Directive
 from pact_harness.runtime import decode as decode_module
 from pact_harness.runtime.decode import (
@@ -898,3 +902,164 @@ def test_a_nested_additional_context_that_sanitizes_to_empty_falls_back() -> Non
         }
     )
     assert [(d.kind, d.text) for d in decoded.directives] == [("inject", "legitimate advisory")]
+
+
+def test_v4912_wait_filler_gate_tier3_lead_reason_is_not_truncated(tmp_path: Path) -> None:
+    """C1 / D-01: real v4.9.12 wait_filler_gate subprocess Tier-3 lead denial (>4,000 chars) passes untruncated."""
+    assert DENY_REASON_MAX_CHARS == 8000
+    assert BLOCK_REASON_MAX_CHARS == 4000
+
+    harness_root = paths.find_harness_root()
+    assert harness_root is not None, "must run inside the harness checkout"
+    plugin_root = paths.resolve_plugin_root(env={}, harness_root=harness_root)
+    assert plugin_root is not None and plugin_root.is_dir(), "vendored submodule must be checked out"
+
+    hook_path = plugin_root / "hooks" / "wait_filler_gate.py"
+    assert hook_path.is_file(), f"missing vendored hook: {hook_path}"
+
+    state_root = tmp_path / "state"
+    home_dir = tmp_path / "home"
+    proj_dir = tmp_path / "proj"
+    home_dir.mkdir(mode=0o700)
+    proj_dir.mkdir(parents=True, exist_ok=True)
+
+    session_id = "49120002-2222-4222-8222-000000000002"
+    team = f"session-{session_id[:8]}"
+    (state_root / "teams" / team).mkdir(parents=True, exist_ok=True)
+    (state_root / "teams" / team / "config.json").write_text(
+        json.dumps(
+            {
+                "name": team,
+                "createdAt": 0,
+                "leadSessionId": session_id,
+                "leadAgentId": "team-lead",
+                "members": [{"name": "team-lead", "agentType": "pact-orchestrator"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (state_root / "tasks" / team).mkdir(parents=True, exist_ok=True)
+    sess_dir = state_root / "pact-sessions" / proj_dir.name / session_id
+    sess_dir.mkdir(parents=True, exist_ok=True)
+    (sess_dir / "pact-session-context.json").write_text(
+        json.dumps(
+            {
+                "team_name": team,
+                "session_id": session_id,
+                "project_dir": str(proj_dir),
+                "plugin_root": str(plugin_root),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    hook_env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("PACT_") and not k.startswith("CLAUDE_")
+    }
+    hook_env.update(
+        {
+            "HOME": str(home_dir),
+            "CLAUDE_CONFIG_DIR": str(state_root),
+            "PACT_HOME": str(state_root),
+            "CLAUDE_PLUGIN_ROOT": str(plugin_root),
+            "CLAUDE_PROJECT_DIR": str(proj_dir),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+    )
+    frame_bytes = json.dumps(
+        {
+            "session_id": session_id,
+            "cwd": str(proj_dir),
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "sleep 5"},
+        }
+    ).encode("utf-8")
+
+    proc: subprocess.CompletedProcess[bytes] | None = None
+    for _ in range(3):
+        proc = subprocess.run(
+            [sys.executable, str(hook_path)],
+            input=frame_bytes,
+            capture_output=True,
+            cwd=str(proj_dir),
+            env=hook_env,
+            timeout=30,
+            check=False,
+        )
+        assert proc.returncode == 2, f"unexpected wait_filler_gate exit {proc.returncode}: {proc.stderr!r}"
+
+    assert proc is not None
+    decoded_live = decode_hook_output(
+        hook="wait_filler_gate",
+        exit_code=proc.returncode,
+        stdout=proc.stdout,
+        stderr=proc.stderr,
+    )
+    assert decoded_live.directives[0].kind == "deny"
+    rendered = decoded_live.directives[0].reason or ""
+    assert len(rendered) > 4000, f"expected live v4.9.12 Tier-3 lead denial > 4000 chars, got {len(rendered)}"
+    assert len(rendered) < DENY_REASON_MAX_CHARS
+    assert "[text truncated;" not in rendered
+    assert "FILLER-LOCK:" in rendered
+    assert "PACT-WAIT-OUTLET:" in rendered
+
+    tail_clauses = (
+        "schedule_wakeup",
+        "never delivery evidence",
+        "CronCreate",
+        "something only YOU can write",
+        "do NOT arm and do not wait: write it now",
+        "anything else (a user reply, a message)",
+        "a reply or message arrives as its own turn",
+    )
+    for tail_clause in tail_clauses:
+        assert tail_clause in rendered, f"missing tail clause {tail_clause!r} in live deny reason"
+
+    # ask shares DENY_REASON_MAX_CHARS with deny; feed the same real Tier-3 denial payload.
+    decoded_ask = run(
+        exit_code=0,
+        stdout={
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "ask",
+                "permissionDecisionReason": rendered,
+            }
+        },
+    )
+    assert decoded_ask.directives[0].kind == "ask"
+    ask_reason = decoded_ask.directives[0].reason or ""
+    assert ask_reason == rendered
+    assert "[text truncated;" not in ask_reason
+    for tail_clause in tail_clauses:
+        assert tail_clause in ask_reason, f"missing tail clause {tail_clause!r} in ask reason"
+
+    exact = "E" * DENY_REASON_MAX_CHARS
+    decoded_exact = run(
+        exit_code=2,
+        stdout={
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": exact,
+            }
+        },
+    )
+    assert decoded_exact.directives[0].reason == exact
+
+    over = "W" * (DENY_REASON_MAX_CHARS + 1)
+    decoded_over = run(
+        exit_code=2,
+        stdout={
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": over,
+            }
+        },
+    )
+    over_reason = decoded_over.directives[0].reason or ""
+    assert over_reason.startswith("W" * DENY_REASON_MAX_CHARS)
+    assert DIRECTIVE_TRUNCATION_MARKER.format(bound=DENY_REASON_MAX_CHARS) in over_reason

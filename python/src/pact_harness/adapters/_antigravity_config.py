@@ -375,9 +375,20 @@ _SECRET_REDACTION_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
+# Strictly O(N) linear-time identifier-span assignment redaction (atomic key
+# group + possessive quantifiers; requires Python >= 3.11) so arbitrarily
+# long key names stay redacted without quadratic backtracking under the
+# 64,000-char pre-cap (bound * 8 for DENY_REASON_MAX_CHARS = 8000).
 _ASSIGNMENT_REDACTION_RE = re.compile(
-    r"(?im)\b([A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key|account[_-]?key)"
-    r"[A-Za-z0-9_-]*)\s*([=:])\s*(?:'[^'\r\n]*(?:'|$)|\"[^\"\r\n]*(?:\"|$)|[^\s,;\]})]+)"
+    r"(?im)(?<![A-Za-z0-9_-])"
+    r"(?>([A-Za-z0-9_-]*?(?:password|passwd|secret|token|api[_-]?key|account[_-]?key)[A-Za-z0-9_-]*+))"
+    r"\s*+([=:])\s*+"
+    r"(?:"
+    r"\(*+(?:'(?:[^'\\\r\n]++|\\[^\r\n]?)*+(?:'|(?=\r|$))|\"(?:[^\"\\\r\n]++|\\[^\r\n]?)*+(?:\"|(?=\r|$)))"
+    r"(?:[^\s,;\]})\['\"]++|'(?:[^'\\\r\n]++|\\[^\r\n]?)*+(?:'|(?=\r|$))|\"(?:[^\"\\\r\n]++|\\[^\r\n]?)*+(?:\"|(?=\r|$))|\[REDACTED\]|\[)*+"
+    r"|"
+    r"(?:[^\s,;\]})\[\"]++|\"(?:[^\"\\\r\n]++|\\[^\r\n]?)*+(?:\"|(?=\r|$))|\[REDACTED\]|\[)++"
+    r")"
 )
 
 

@@ -4,6 +4,7 @@ import json
 import os
 import socket
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -47,6 +48,27 @@ def evaluation_response(
     if host is not None:
         response["host"] = {"directives": host}
     return response
+
+
+def socket_safe_tmpdir_base(subpath: str, prefix: str = "tmp") -> str | None:
+    # Match HostConfig.from_env()'s strict `< 100`-byte os.fsencode(socket_path) cap.
+    max_socket_bytes = 99
+
+    def fits(base: str) -> bool:
+        try:
+            raw = os.path.join(os.path.abspath(base), f"{prefix}XXXXXXXX", subpath)
+            resolved = os.path.join(os.path.realpath(base), f"{prefix}XXXXXXXX", subpath)
+        except OSError:
+            return False
+        return max(len(os.fsencode(raw)), len(os.fsencode(resolved))) <= max_socket_bytes
+
+    if fits(tempfile.gettempdir()):
+        return None
+    candidates = ("/private/tmp", "/tmp") if sys.platform == "darwin" else ("/tmp", "/private/tmp")
+    for base in candidates:
+        if os.path.isdir(base) and os.access(base, os.W_OK | os.X_OK) and fits(base):
+            return base
+    return None
 
 
 class FakeWorker:

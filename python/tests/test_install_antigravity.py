@@ -19405,3 +19405,62 @@ def test_cycle52_r52_c_s1_double_slash_and_r52_c_n1_1mib_shim_peek(
             target="~/proj",
             home=sandbox_home,
         ) == sandbox_home / "proj" / ".agents" / "plugins" / PLUGIN_NAME
+
+
+def test_v4912_review_scratch_unbundled_and_skill_split_invariants(tmp_path: Path) -> None:
+    """C5 / D-08 / D-09 / D-11: unbundled review_scratch.py refs, sweep, spawn-flag note, and 11 splits."""
+    source = pin_plugin_root()
+
+    global_home = tmp_path / "agy-v4912-global"
+    global_state = tmp_path / "state-v4912-global"
+    global_res = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=global_home,
+        state_root=global_state,
+    )
+
+    ws_dir = tmp_path / "ws-v4912"
+    ws_dir.mkdir(parents=True, exist_ok=True)
+    ws_res = install_antigravity(source, scope="workspace", target=ws_dir)
+
+    expected_spawn_flag_note = (
+        "Antigravity's `invoke_subagent` schema has no `run_in_background` parameter; per "
+        "upstream PACT v4.9.12's spawn-flag schema rule, omit `run_in_background` on Antigravity."
+    )
+    review_scratch_cmds = ("pact-pause", "pact-refresh", "pact-peer-review", "pact-wrap-up")
+
+    for scope_label, res, expected_script_ref in (
+        ("global", global_res, "{plugin_root}/scripts/review_scratch.py"),
+        ("workspace", ws_res, "${PACT_PLUGIN_ROOT}/scripts/review_scratch.py"),
+    ):
+        pdir = res.plugin_dir
+        assert not (pdir / "scripts" / "review_scratch.py").exists(), scope_label
+
+        # Rules file stays well below 24,000 B; orchestrator carries v4.9.12 spawn-flag note.
+        rules_bytes = res.rules_path.read_bytes()
+        assert len(rules_bytes) <= MAX_RULE_BYTES, (scope_label, len(rules_bytes))
+        orch_md = (pdir / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
+        assert expected_spawn_flag_note in orch_md, scope_label
+
+        # Exact 11 wrapped skills (4 vendored + 7 commands), 0 full-skill.md, 0 symlinks, all <= 24KB.
+        manifest = json.loads((pdir / MANIFEST_NAME).read_text(encoding="utf-8"))
+        assert len(manifest["wrappedVendoredSkillNames"]) == 4, scope_label
+        assert len(manifest["wrappedSkillNames"]) == 11, (scope_label, manifest["wrappedSkillNames"])
+        assert list((pdir / "skills").glob("*/references/full-skill.md")) == [], scope_label
+        symlinks = [p for p in pdir.rglob("*") if p.is_symlink()]
+        assert symlinks == [], (scope_label, symlinks)
+        for skill_md in sorted((pdir / "skills").glob("*/SKILL.md")):
+            assert skill_md.stat().st_size <= MAX_SKILL_BODY_BYTES, (scope_label, skill_md)
+
+        # D-08: pause, refresh, peer-review, wrap-up reference unbundled scripts/review_scratch.py
+        # (plus Portable workspace note on workspace installs), and wrap-up carries v4.9.12 sweep.
+        for cmd in review_scratch_cmds:
+            skill_text = (pdir / "skills" / cmd / "SKILL.md").read_text(encoding="utf-8")
+            full_ref = pdir / "skills" / cmd / "references" / "full.md"
+            active_body = full_ref.read_text(encoding="utf-8") if full_ref.is_file() else skill_text
+            assert expected_script_ref in active_body, (scope_label, cmd)
+            if scope_label == "workspace":
+                assert "Portable workspace note" in skill_text, cmd
+            if cmd == "pact-wrap-up":
+                assert f'{expected_script_ref}" sweep' in active_body, scope_label

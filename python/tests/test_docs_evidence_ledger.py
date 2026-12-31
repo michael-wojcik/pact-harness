@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 2953  # freshly re-measured after rebasing the Antigravity adapter PR #38 onto origin/main v0.12.4 (00c5be5, PR #72 + PR #70 + v4.9.9; 119 declared skip sites): pytest --collect-only -q python/tests -p no:cacheprovider reported 2953 tests collected
+P8_COLLECTED = 2956  # freshly re-measured on absorb-upstream-v4.9.12 (post-U0-U3 PACT v4.9.12 pin 1e25abdf atop v0.13.1 / f2194a3; +3 U1 tests, 119 declared skip sites): pytest --collect-only -q python/tests -p no:cacheprovider reported 2956 tests collected
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is

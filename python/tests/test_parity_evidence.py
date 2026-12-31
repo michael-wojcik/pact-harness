@@ -1676,7 +1676,7 @@ def test_baseline_pact_version_derives_from_canonical_pin():
     from pact_harness.vendor import load_pin
     pin = load_pin(ROOT)
     baseline = receipts._baseline(ROOT)
-    assert baseline["pactVersion"] == pin.pact_version == "4.9.9"
+    assert baseline["pactVersion"] == pin.pact_version == "4.9.12"
 
 
 def test_baseline_pact_version_tracks_pin_not_hardcoded(monkeypatch):
