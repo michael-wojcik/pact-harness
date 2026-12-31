@@ -449,10 +449,15 @@ function sanitizeReflectedKey(key) {
     .replace(/[\x00-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g, '')
     .trim();
   if (!cleaned) return '<empty>';
-  if (cleaned.length > PACT_AGENT_MAX_REFLECTED_KEY_CHARS) {
-    return cleaned.slice(0, PACT_AGENT_MAX_REFLECTED_KEY_CHARS - 3) + '...';
+  const wellFormed = cleaned.replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    '\uFFFD',
+  );
+  const chars = Array.from(wellFormed);
+  if (chars.length > PACT_AGENT_MAX_REFLECTED_KEY_CHARS) {
+    return chars.slice(0, PACT_AGENT_MAX_REFLECTED_KEY_CHARS - 3).join('') + '...';
   }
-  return cleaned;
+  return wellFormed;
 }
 
 export async function registerPactAgent(ctx, settings, logger, deps = {}) {

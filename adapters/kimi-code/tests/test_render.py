@@ -1390,25 +1390,27 @@ class RenderTest(unittest.TestCase):
         self.assertNotIn("\x1b", dirty_ask.output["systemMessage"])
         self.assertNotIn("\u202e", dirty_ask.output["systemMessage"])
 
-        ctrl_only_event = {"hook_event_name": "\u200e\u200f"}
-        ctrl_deny = render_success(
-            ctrl_only_event,
-            evaluation_response([{"kind": "deny", "reason": "blocked", "rule": "test_gate"}]),
-            mode="enforce",
-        )
-        self.assertEqual(
-            ctrl_deny.output["systemMessage"],
-            "PACT refusal is observation-only for unknown: blocked",
-        )
-        ctrl_ask = render_success(
-            ctrl_only_event,
-            evaluation_response([{"kind": "ask", "reason": "confirm"}]),
-            mode="enforce",
-        )
-        self.assertEqual(
-            ctrl_ask.output["systemMessage"],
-            "PACT approval request is observation-only for unknown",
-        )
+        for fallback_event in ({"hook_event_name": "\u200e\u200f"}, {}, {"hook_event_name": None}):
+            fallback_deny = render_success(
+                fallback_event,
+                evaluation_response([{"kind": "deny", "reason": "blocked", "rule": "test_gate"}]),
+                mode="enforce",
+            )
+            self.assertEqual(
+                fallback_deny.output["systemMessage"],
+                "PACT refusal is observation-only for unknown: blocked",
+            )
+            self.assertNotIn("None", fallback_deny.output["systemMessage"])
+            fallback_ask = render_success(
+                fallback_event,
+                evaluation_response([{"kind": "ask", "reason": "confirm"}]),
+                mode="enforce",
+            )
+            self.assertEqual(
+                fallback_ask.output["systemMessage"],
+                "PACT approval request is observation-only for unknown",
+            )
+            self.assertNotIn("None", fallback_ask.output["systemMessage"])
 
 
 if __name__ == "__main__":

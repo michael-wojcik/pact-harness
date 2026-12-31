@@ -454,6 +454,37 @@ test('D-06: pact_agent stays fail-closed without run_in_background and DSH_NAMIN
       return true;
     },
   );
+  // R24-N1: reflected unknown key names replace lone UTF-16 surrogates with U+FFFD and slice
+  // by Unicode code points so astral emoji never split into lone surrogates across index 61.
+  const loneSurrogateRe = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  const emojiFitsIntact = 'a'.repeat(60) + '\u{1F600}\u{1F600}x';
+  const emojiOverBound = 'a'.repeat(60) + '\u{1F600}'.repeat(10);
+  const preExistingLone = 'bad_\uD800_\uDC00_key';
+  await assert.rejects(
+    () => definition.execute(
+      {
+        subagent_type: 'pact-preparer',
+        prompt: 'hi',
+        [emojiFitsIntact]: 1,
+        [emojiOverBound]: 2,
+        [preExistingLone]: 3,
+      },
+      { agent: leadAgentFor(fx.projectDir), signal: 'sig' },
+    ),
+    (err) => {
+      assert.ok(!loneSurrogateRe.test(err.message), `lone surrogate leaked: ${JSON.stringify(err.message)}`);
+      const reflectedPart = err.message.replace(/^pact_agent does not accept unknown parameter\(s\): /, '');
+      const tokens = reflectedPart.split(', ');
+      assert.equal(tokens.length, 3);
+      for (const token of tokens) {
+        assert.ok(Array.from(token).length <= 64, `reflected key exceeded 64 code points: ${Array.from(token).length}`);
+      }
+      assert.ok(tokens.includes(emojiFitsIntact), '63-code-point astral key must fit intact');
+      assert.ok(tokens.includes('a'.repeat(60) + '\u{1F600}...'), '70-code-point astral key must slice cleanly by code point');
+      assert.ok(tokens.includes('bad_\uFFFD_\uFFFD_key'), 'pre-existing lone surrogates must become U+FFFD');
+      return true;
+    },
+  );
   assert.equal(activations.length, 1, 'rejected execute() calls must not start subagent activations');
 
   // DSH_NAMING_NOTES appended to the orchestrator persona explicitly documents
