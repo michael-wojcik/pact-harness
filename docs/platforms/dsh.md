@@ -379,9 +379,11 @@ while `ADVISORY_TEXT_MAX_CHARS = 4000` stays unchanged), so `v4.9.12`
 `wait_filler_gate` Tier-3 lead denials (measured up to `4,806` chars) pass
 through untruncated. `pact_agent` keeps its fail-closed schema
 (`additionalProperties: false`, `{subagent_type, prompt, name, description}`,
-no `run_in_background` property) and `_PLATFORM_NOTES["dsh"]` remains
-byte-exact unchanged; `DSH_NAMING_NOTES` in `adapters/dsh/index.js` instructs
-models to omit `run_in_background` per upstream's spawn-flag schema rule.
+no `run_in_background` property), paired with a runtime plain-object and
+sanitized/bounded unknown-parameter guard in `pact_agent.execute()`, and
+`_PLATFORM_NOTES["dsh"]` remains byte-exact unchanged; `DSH_NAMING_NOTES` in
+`adapters/dsh/index.js` instructs models to omit `run_in_background` per
+upstream's spawn-flag schema rule.
 `v4.9.12` `task_lifecycle_gate._wait_arm_advisory` (`4,174` chars) passes
 through DSH `PostToolUse` (`injectionsOf` path under `CONTEXT_MAX_CHARS = 8000`)
 untruncated. All 9 upstream hook files in `tools/parity_evidence/boundaries.py`

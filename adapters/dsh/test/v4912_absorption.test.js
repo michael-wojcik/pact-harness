@@ -412,6 +412,48 @@ test('D-06: pact_agent stays fail-closed without run_in_background and DSH_NAMIN
       return true;
     },
   );
+  // R23-N1: reflected unknown key names are sanitized (no raw ESC/C0/bidi controls),
+  // truncated to <= 64 chars, and capped at 8 reflected keys with (+N more) overflow.
+  const dirtyOversizedKey =
+    '\x1b[31m\x1b]0;spoof\x07\x00\u202ebad_' + 'k'.repeat(500);
+  await assert.rejects(
+    () => definition.execute(
+      {
+        subagent_type: 'pact-preparer',
+        prompt: 'hi',
+        [dirtyOversizedKey]: 1,
+        '\x1b[31m\x07\x00\u202e': 2,
+      },
+      { agent: leadAgentFor(fx.projectDir), signal: 'sig' },
+    ),
+    (err) => {
+      assert.doesNotMatch(err.message, /[\x00-\x1f\x7f-\x9f\u202e]/);
+      assert.match(err.message, /<empty>/);
+      const reflectedPart = err.message.replace(/^pact_agent does not accept unknown parameter\(s\): /, '');
+      for (const token of reflectedPart.split(', ')) {
+        assert.ok(token.length <= 64, `reflected key exceeded 64 chars: ${token.length}`);
+      }
+      assert.match(err.message, /bad_k+\.\.\./);
+      return true;
+    },
+  );
+  const manyUnknown = { subagent_type: 'pact-preparer', prompt: 'hi', run_in_background: true };
+  for (let i = 1; i <= 11; i += 1) {
+    manyUnknown[`k${String(i).padStart(2, '0')}`] = i;
+  }
+  await assert.rejects(
+    () => definition.execute(
+      manyUnknown,
+      { agent: leadAgentFor(fx.projectDir), signal: 'sig' },
+    ),
+    (err) => {
+      assert.match(
+        err.message,
+        /^pact_agent does not accept unknown parameter\(s\): k01, k02, k03, k04, k05, k06, k07, k08, \.\.\. \(\+4 more\); omit run_in_background on DSH$/,
+      );
+      return true;
+    },
+  );
   assert.equal(activations.length, 1, 'rejected execute() calls must not start subagent activations');
 
   // DSH_NAMING_NOTES appended to the orchestrator persona explicitly documents

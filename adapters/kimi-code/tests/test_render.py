@@ -1361,6 +1361,55 @@ class RenderTest(unittest.TestCase):
             f"PACT host failure (shadow): PACT worker hook failure: {exact_8000}",
         )
 
+        # 3. R23-N2: Direct callers passing ANSI/bidi controls in hook_event_name never leak raw
+        #    controls into observation-only refusal or approval notices.
+        dirty_event = {"hook_event_name": "\x1b[31mCustomEvent\x1b[0m\u202e"}
+        dirty_deny = render_success(
+            dirty_event,
+            evaluation_response([{"kind": "deny", "reason": "blocked", "rule": "test_gate"}]),
+            mode="enforce",
+        )
+        self.assertEqual(dirty_deny.exit_code, 0)
+        self.assertEqual(
+            dirty_deny.output["systemMessage"],
+            "PACT refusal is observation-only for CustomEvent: blocked",
+        )
+        self.assertNotIn("\x1b", dirty_deny.output["systemMessage"])
+        self.assertNotIn("\u202e", dirty_deny.output["systemMessage"])
+
+        dirty_ask = render_success(
+            dirty_event,
+            evaluation_response([{"kind": "ask", "reason": "confirm"}]),
+            mode="enforce",
+        )
+        self.assertEqual(dirty_ask.exit_code, 0)
+        self.assertEqual(
+            dirty_ask.output["systemMessage"],
+            "PACT approval request is observation-only for CustomEvent",
+        )
+        self.assertNotIn("\x1b", dirty_ask.output["systemMessage"])
+        self.assertNotIn("\u202e", dirty_ask.output["systemMessage"])
+
+        ctrl_only_event = {"hook_event_name": "\u200e\u200f"}
+        ctrl_deny = render_success(
+            ctrl_only_event,
+            evaluation_response([{"kind": "deny", "reason": "blocked", "rule": "test_gate"}]),
+            mode="enforce",
+        )
+        self.assertEqual(
+            ctrl_deny.output["systemMessage"],
+            "PACT refusal is observation-only for unknown: blocked",
+        )
+        ctrl_ask = render_success(
+            ctrl_only_event,
+            evaluation_response([{"kind": "ask", "reason": "confirm"}]),
+            mode="enforce",
+        )
+        self.assertEqual(
+            ctrl_ask.output["systemMessage"],
+            "PACT approval request is observation-only for unknown",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

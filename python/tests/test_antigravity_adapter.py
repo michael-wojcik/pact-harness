@@ -12240,6 +12240,12 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         ('password="secret", next=ok', "password=[REDACTED], next=ok"),
         ('(password="secret")', "(password=[REDACTED])"),
         ('[password="secret"]', "[password=[REDACTED]]"),
+        ('password=("my secret pass")', "password=[REDACTED])"),
+        ("password=('my secret pass')", "password=[REDACTED])"),
+        ('password=("foo\\"bar baz")', "password=[REDACTED])"),
+        ('password=prefix"my secret pass" next=ok', "password=[REDACTED] next=ok"),
+        ('password=prefix"my \\"secret\\" pass"tail next=ok', "password=[REDACTED] next=ok"),
+        ('password=(("my secret pass"))', "password=[REDACTED]))"),
         ("token: don't skip the gate", "token:[REDACTED] skip the gate"),
     ):
         out_case = bridge_mod._redact_secrets(raw_case)
@@ -12328,6 +12334,10 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         ("password=" + ('"' * 32000), "password=[REDACTED]"),
         ("password=" + (r'\"' * 32000), "password=[REDACTED]"),
         ("password=" + (r"\\" * 32000), "password=[REDACTED]"),
+        ("password=(" + ("a" * 64000), "password=[REDACTED]"),
+        ("password=" + ("(" * 64000), "password=[REDACTED]"),
+        ("password=p" + ('"' * 32000), "password=[REDACTED]"),
+        ("password=p" + (r'\"' * 32000), "password=[REDACTED]"),
     ):
         t0 = time.perf_counter()
         out = bridge_mod._redact_secrets(pathological)
@@ -12335,7 +12345,7 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         assert elapsed_s < 1.0, f"non-linear redaction ({elapsed_s:.3f}s) on len={len(pathological)}"
         assert out == (pathological if expected_path is None else expected_path)
 
-    # 6. R22-N1: Standalone hook shim parity, idempotency, and strictly O(N) timing.
+    # 6. R22-N1 + R23-S1: Standalone hook shim parity, idempotency, and strictly O(N) timing.
     from pact_harness.install import _antigravity_hook_shim as shim_mod
 
     assert shim_mod._SECRET_REDACTION_PATTERNS[-1].pattern == cfg_mod._ASSIGNMENT_REDACTION_RE.pattern
@@ -12344,6 +12354,13 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         ("token=Bearer superSecretToken12345 next=ok", "token=[REDACTED] next=ok"),
         ('password="foo\\"bar" next=ok', "password=[REDACTED] next=ok"),
         ('password="a"b next=ok', "password=[REDACTED] next=ok"),
+        ('password=("my secret pass")', "password=[REDACTED])"),
+        ("password=('my secret pass')", "password=[REDACTED])"),
+        ('password=("foo\\"bar baz")', "password=[REDACTED])"),
+        ('password=prefix"my secret pass" next=ok', "password=[REDACTED] next=ok"),
+        ('password=prefix"my \\"secret\\" pass"tail next=ok', "password=[REDACTED] next=ok"),
+        ('password=(("my secret pass"))', "password=[REDACTED]))"),
+        ("token: don't skip the gate", "token:[REDACTED] skip the gate"),
         (f"{long_prefix_key}=TopSecret123 next=ok", f"{long_prefix_key}=[REDACTED] next=ok"),
     ):
         shim_out = shim_mod._sanitize_error_detail(RuntimeError(shim_raw))
@@ -12354,6 +12371,10 @@ def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Pa
         "a" * 64000,
         "password=" + ("[" * 64000),
         "password=" + (r'\"' * 32000),
+        "password=(" + ("a" * 64000),
+        "password=" + ("(" * 64000),
+        "password=p" + ('"' * 32000),
+        "password=p" + (r'\"' * 32000),
     ):
         t0 = time.perf_counter()
         shim_out = shim_mod._sanitize_error_detail(RuntimeError(shim_path))

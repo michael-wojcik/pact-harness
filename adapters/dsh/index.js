@@ -436,6 +436,25 @@ export function registerCommands(ctx, settings, deps, logger) {
  * dynamically so a profile without dsh-tools degrades to a log line rather than
  * a failed activation.
  */
+const PACT_AGENT_ALLOWED_KEYS = new Set(['subagent_type', 'prompt', 'name', 'description']);
+const PACT_AGENT_MAX_REFLECTED_KEYS = 8;
+const PACT_AGENT_MAX_REFLECTED_KEY_CHARS = 64;
+
+function sanitizeReflectedKey(key) {
+  const cleaned = String(key)
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]?/g, '')
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, '')
+    .replace(/\x1b[PX^_][^\x1b]*(?:\x1b\\)?/g, '')
+    .replace(/\x1b.?/g, '')
+    .replace(/[\x00-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g, '')
+    .trim();
+  if (!cleaned) return '<empty>';
+  if (cleaned.length > PACT_AGENT_MAX_REFLECTED_KEY_CHARS) {
+    return cleaned.slice(0, PACT_AGENT_MAX_REFLECTED_KEY_CHARS - 3) + '...';
+  }
+  return cleaned;
+}
+
 export async function registerPactAgent(ctx, settings, logger, deps = {}) {
   const tools = safeService(ctx, 'tools');
   const subagents = safeService(ctx, 'subagents');
@@ -509,17 +528,23 @@ export async function registerPactAgent(ctx, settings, logger, deps = {}) {
         }
       }
       if (args) {
-        const allowedKeys = new Set(['subagent_type', 'prompt', 'name', 'description']);
         const disallowed = Object.keys(args)
-          .filter((key) => !allowedKeys.has(key))
+          .filter((key) => !PACT_AGENT_ALLOWED_KEYS.has(key))
           .sort();
         if (disallowed.length > 0) {
           const suffix = disallowed.includes('run_in_background')
             ? '; omit run_in_background on DSH'
             : '';
+          const shown = disallowed
+            .slice(0, PACT_AGENT_MAX_REFLECTED_KEYS)
+            .map(sanitizeReflectedKey);
+          const overflow = disallowed.length > PACT_AGENT_MAX_REFLECTED_KEYS
+            ? `, ... (+${disallowed.length - PACT_AGENT_MAX_REFLECTED_KEYS} more)`
+            : '';
           throw new Error(
             'pact_agent does not accept unknown parameter(s): ' +
-            disallowed.join(', ') +
+            shown.join(', ') +
+            overflow +
             suffix,
           );
         }

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -9,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from support import FakeWorker, evaluation_response, fixture_payloads, socket_safe_tmpdir_base
+from support import FakeWorker, PLUGIN_ROOT, evaluation_response, fixture_payloads, socket_safe_tmpdir_base
 
 from pact_kimi.config import HostConfig, scrubbed_env
 from pact_kimi.events import normalize
@@ -322,6 +323,258 @@ class TransportTest(unittest.TestCase):
                     self.assertIsNotNone(chosen)
                     derived_sock = os.path.join(str(chosen), f"{prefix}XXXXXXXX", subpath)
                     self.assertLess(len(os.fsencode(derived_sock)), 100)
+
+    def test_live_worker_protocol_and_envelope_capability_required_roundtrip(self) -> None:
+        repo_root = PLUGIN_ROOT.parents[1]
+        plugin_root = repo_root / "vendor" / "pact-plugin" / "pact-plugin"
+        python_src = repo_root / "python" / "src"
+        entrypoint = PLUGIN_ROOT / "hooks" / "pact_kimi_hook.py"
+        self.assertTrue((plugin_root / "hooks" / "wait_filler_gate.py").is_file())
+        self.assertTrue(entrypoint.is_file())
+
+        with tempfile.TemporaryDirectory(
+            prefix="pk-cap-",
+            dir=socket_safe_tmpdir_base("s/w.sock", prefix="pk-cap-"),
+        ) as tmp:
+            root = Path(tmp)
+            root.chmod(0o700)
+            state = root / "s"
+            state.mkdir(mode=0o700)
+            state.chmod(0o700)
+            work = root / "w"
+            work.mkdir(mode=0o700)
+            sock = state / "w.sock"
+            stderr_log = root / "worker.stderr.log"
+            transcript = root / "transcript.jsonl"
+            transcript.write_text(
+                json.dumps(
+                    {
+                        "type": "user",
+                        "uuid": "turn-cap-1",
+                        "message": {"role": "user", "content": "check status"},
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            session_id = "session_451ca365-499c-4cc3-924d-862209213d3a"
+
+            env = {
+                key: val
+                for key, val in os.environ.items()
+                if not key.startswith(("PACT_", "CLAUDE_", "DSH_", "ANTIGRAVITY_"))
+            }
+            env.update(
+                {
+                    "HOME": str(root),
+                    "PACT_PYTHON": sys.executable,
+                    "PACT_PLUGIN_ROOT": str(plugin_root),
+                    "PACT_HOME": str(state),
+                    "CLAUDE_CONFIG_DIR": str(state),
+                    "PACT_KIMI_SOCKET": str(sock),
+                    "PACT_KIMI_MODE": "enforce",
+                    "PACT_KIMI_MAIN_AGENT": "pact-orchestrator",
+                    "PACT_KIMI_TIMEOUT_S": "15",
+                    "PACT_KIMI_START_TIMEOUT_S": "10",
+                    "PYTHONPATH": str(python_src),
+                    "PYTHONDONTWRITEBYTECODE": "1",
+                }
+            )
+
+            with stderr_log.open("wb") as stderr_file:
+                worker = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-P",
+                        "-S",
+                        "-m",
+                        "pact_harness",
+                        "serve",
+                        "--socket",
+                        str(sock),
+                        "--plugin-root",
+                        str(plugin_root),
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=stderr_file,
+                    env=env,
+                )
+            try:
+                def read_worker_stderr() -> str:
+                    return stderr_log.read_text(encoding="utf-8", errors="replace") if stderr_log.is_file() else ""
+
+                deadline = time.monotonic() + 10.0
+                while not sock.exists():
+                    rc = worker.poll()
+                    if rc is not None:
+                        self.fail(
+                            f"real pact_harness serve exited prematurely (rc={rc}): {read_worker_stderr()}"
+                        )
+                    if time.monotonic() >= deadline:
+                        self.fail(f"timed out waiting for warm worker socket: {read_worker_stderr()}")
+                    time.sleep(0.05)
+
+                def run_hook(payload: dict, *, mode: str = "enforce") -> subprocess.CompletedProcess[bytes]:
+                    call_env = dict(env)
+                    call_env["PACT_KIMI_MODE"] = mode
+                    return subprocess.run(
+                        [sys.executable, "-P", "-S", str(entrypoint)],
+                        input=json.dumps(payload).encode("utf-8"),
+                        capture_output=True,
+                        env=call_env,
+                        timeout=20,
+                        check=False,
+                    )
+
+                start = run_hook(
+                    {
+                        "hook_event_name": "SessionStart",
+                        "session_id": session_id,
+                        "cwd": str(work),
+                        "profile": "pact-orchestrator",
+                    }
+                )
+                self.assertEqual(start.returncode, 0, start.stderr.decode("utf-8", errors="replace"))
+
+                ctx_path = state / "pact-sessions" / "w" / session_id / "pact-session-context.json"
+                self.assertTrue(ctx_path.is_file(), ctx_path)
+                team_name = json.loads(ctx_path.read_text(encoding="utf-8"))["team_name"]
+                team_dir = state / "teams" / team_name
+                team_dir.mkdir(parents=True, exist_ok=True)
+                (team_dir / "config.json").write_text(
+                    json.dumps(
+                        {
+                            "name": team_name,
+                            "leadSessionId": session_id,
+                            "leadAgentId": "team-lead",
+                            "members": [
+                                {"name": "team-lead", "agentId": "team-lead", "agentType": "pact-orchestrator"},
+                                {
+                                    "name": "backend-coder",
+                                    "agentId": "coder-1",
+                                    "agentType": "pact-backend-coder",
+                                    "isActive": True,
+                                },
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                (state / "tasks" / team_name).mkdir(parents=True, exist_ok=True)
+
+                live_cfg = HostConfig(
+                    python=sys.executable,
+                    plugin_root=plugin_root,
+                    state_root=state,
+                    socket_path=sock,
+                    mode="enforce",
+                    timeout_s=15.0,
+                    start_timeout_s=10.0,
+                )
+                client = WorkerClient(live_cfg)
+
+                # 1. Normal allowed evaluation over live socket carries the worker's protocol banner.
+                ok_native = {
+                    "hook_event_name": "PreToolUse",
+                    "session_id": session_id,
+                    "cwd": str(work),
+                    "transcript_path": str(transcript),
+                    "tool_name": "Bash",
+                    "tool_call_id": "call_ok_1",
+                    "tool_input": {"command": "ls"},
+                }
+                ok_resp = client.evaluate(normalize(ok_native, actor={"role": "lead"}))
+                self.assertEqual(ok_resp["status"], "ok")
+                self.assertIn("protocol", ok_resp)
+                self.assertEqual(ok_resp["protocol"]["envelopeVersions"], [1, 2])
+                self.assertIn("turn_stop", ok_resp["protocol"]["directives"])
+                self.assertFalse(
+                    any(d["kind"] == "deny" for d in ok_resp["envelope"]["directives"])
+                )
+
+                # 2. First filler denial in this turn records prior=1 (still envelope v1 ok).
+                filler_1 = {
+                    "hook_event_name": "PreToolUse",
+                    "session_id": session_id,
+                    "cwd": str(work),
+                    "transcript_path": str(transcript),
+                    "tool_name": "Bash",
+                    "tool_call_id": "call_sleep_cap_1",
+                    "tool_input": {"command": "sleep 5"},
+                }
+                first_resp = client.evaluate(normalize(filler_1, actor={"role": "lead"}))
+                self.assertEqual(first_resp["status"], "ok")
+                self.assertIn("protocol", first_resp)
+                self.assertTrue(
+                    any(d["kind"] == "deny" for d in first_resp["envelope"]["directives"])
+                )
+
+                # 3. Second filler denial in the same turn triggers real wait_filler_gate END-R
+                #    (continue: false -> Directive.turn_stop -> envelope v2), so the live worker
+                #    returns envelope_capability_required and WorkerClient raises TransportError.
+                filler_2 = {
+                    "hook_event_name": "PreToolUse",
+                    "session_id": session_id,
+                    "cwd": str(work),
+                    "transcript_path": str(transcript),
+                    "tool_name": "Bash",
+                    "tool_call_id": "call_sleep_cap_2",
+                    "tool_input": {"command": "sleep 5"},
+                }
+                with self.assertRaisesRegex(
+                    TransportError,
+                    r"envelope_capability_required.*turn_stop",
+                ) as ctx:
+                    client.evaluate(normalize(filler_2, actor={"role": "lead"}))
+                self.assertNotIsInstance(ctx.exception, JsonError)
+
+                # 4. End-to-end pact_kimi_hook.py rendering against the same live worker:
+                #    enforce exits 2 with envelope_capability_required; shadow exits 0 with systemMessage.
+                enforced = run_hook(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "session_id": session_id,
+                        "cwd": str(work),
+                        "transcript_path": str(transcript),
+                        "tool_name": "Bash",
+                        "tool_call_id": "call_sleep_cap_3",
+                        "tool_input": {"command": "sleep 5"},
+                    },
+                    mode="enforce",
+                )
+                self.assertEqual(enforced.returncode, 2, enforced.stderr.decode("utf-8", errors="replace"))
+                enforced_stderr = enforced.stderr.decode("utf-8", errors="replace")
+                enforced_out = json.loads(enforced.stdout)
+                self.assertIn("envelope_capability_required", enforced_stderr)
+                self.assertIn(
+                    "envelope_capability_required",
+                    enforced_out["hookSpecificOutput"]["permissionDecisionReason"],
+                )
+
+                shadow = run_hook(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "session_id": session_id,
+                        "cwd": str(work),
+                        "transcript_path": str(transcript),
+                        "tool_name": "Bash",
+                        "tool_call_id": "call_sleep_cap_4",
+                        "tool_input": {"command": "sleep 5"},
+                    },
+                    mode="shadow",
+                )
+                self.assertEqual(shadow.returncode, 0, shadow.stderr.decode("utf-8", errors="replace"))
+                shadow_out = json.loads(shadow.stdout)
+                self.assertIn("envelope_capability_required", shadow_out["systemMessage"])
+            finally:
+                if worker.poll() is None:
+                    worker.terminate()
+                    try:
+                        worker.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        worker.kill()
+                        worker.wait(timeout=5)
 
 
 if __name__ == "__main__":

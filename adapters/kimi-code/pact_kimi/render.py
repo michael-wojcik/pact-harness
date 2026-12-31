@@ -55,14 +55,16 @@ def render_success(
                 f"PACT SubagentStop refusal {label}: {_bounded_or_fallback(str(item.get('reason') or ''))}"
             )
         elif item["kind"] in {"deny", "block", "cancel"} and event not in {"PreToolUse", "UserPromptSubmit", "Stop", "SubagentStop"}:
+            safe_event = _bounded_or_fallback(str(event), fallback="unknown")
             notices.append(
-                f"PACT refusal is observation-only for {event}: "
+                f"PACT refusal is observation-only for {safe_event}: "
                 f"{_bounded_or_fallback(str(item.get('reason') or item['kind']))}"
             )
         elif item["kind"] == "ask" and event == "PreToolUse":
             notices.append("PACT requests approval; deferring to Kimi's native permission decision")
         elif item["kind"] == "ask" and event not in {"UserPromptSubmit", "Stop"}:
-            notices.append(f"PACT approval request is observation-only for {event}")
+            safe_event = _bounded_or_fallback(str(event), fallback="unknown")
+            notices.append(f"PACT approval request is observation-only for {safe_event}")
         elif item["kind"] == "hook_error":
             if item.get("fatal"):
                 return failure_result(
